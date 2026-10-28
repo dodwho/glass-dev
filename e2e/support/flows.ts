@@ -3,7 +3,7 @@ import { expect, Page, test, TestInfo } from "@playwright/test";
 import { expectRecordsMatchFile } from "./accuracy";
 import { attachFiles, continueButton, deleteTestUploads, waitForIdle } from "./app";
 import { ModuleKey, modules } from "./config";
-import { get, getTestUploadIds, takeSnapshot } from "./dhis2";
+import { get, getTestUploadIds, getUploads, isTestUpload, takeSnapshot } from "./dhis2";
 import { risIndividualFungalFile } from "./fixtures";
 import { expectGolden } from "./golden";
 import { runServerCycle } from "./servers";
@@ -59,6 +59,17 @@ export async function importInBrowser(page: Page): Promise<string[]> {
     return [];
 }
 
+/* The browser saves the list of errors first and sets the status after it, in the background (the summary step is
+   already showing), so a snapshot taken at once can still see the status the upload had before. */
+async function expectStatusSettled(module: ModuleKey) {
+    await expect
+        .poll(async () => (await getUploads(module)).filter(isTestUpload).map(upload => upload.values.status), {
+            message: `${modules[module].name}: status of the test upload`,
+            timeout: 60_000,
+        })
+        .toEqual(["VALIDATED"]);
+}
+
 /** Clicks Continue for a file too large to import in the browser: it is queued for the async-uploads server. */
 export async function queueForServer(page: Page) {
     await expect(continueButton(page)).toBeEnabled(tenMinutes);
@@ -100,6 +111,7 @@ export function describeRisIndividualFungal(module: "AMR_INDIVIDUAL" | "AMR_FUNG
             );
             expect(await importInBrowser(page), "blocking errors").toEqual([]);
             await expectRecordsMatchFile(module, file);
+            await expectStatusSettled(module);
             await expectGolden(`${name}-small`, await takeSnapshot(module), testInfo);
         });
 

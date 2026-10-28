@@ -1,9 +1,9 @@
 {
   "uploads": {
     "count": 1,
-    "sha256": "5c7d0b642f19a2ce78b1feef79f13a5ab099df60d756aee80270595d42eb36e6",
+    "sha256": "fc20e52584f14705be0a9b0bb6d579c7b03c96848416e58d434690bc9409b153",
     "lines": [
-      "RIS Fungal | UPLOADED | 150 | E2E_TEST_KOR_{YEAR}_Fungal_RIS_small.csv | DS1"
+      "RIS Fungal | VALIDATED | 150 | E2E_TEST_KOR_{YEAR}_Fungal_RIS_small.csv | DS1"
     ]
   },
   "records": {
