@@ -25,14 +25,46 @@ function getSecretEnv(name: string): string | undefined {
 
 const warnedLegacyNames = new Set<string>();
 
+/** PROD, PREPROD and DEV close a kept-alive connection after 3.5-4 s idle (measured 27 Oct 2026). */
+export const MAX_REUSE_IDLE_MS = 2000;
+
+type AgentInternals = {
+    addRequest(request: http.ClientRequest, options: http.ClientRequestArgs): void;
+};
+
 /**
- * One connection per request, as on Node 16. Node 19+ keeps idle connections for reuse, and DHIS2's front end closes
- * them after 3-4 s idle. While a script maps a large file, Node is too busy to see that close, so the next request goes
- * out on the closed connection: "socket hang up" (PREPROD and DEV, 14,000+ data values, 26 Oct 2026). A new connection
- * costs ~90 ms per request. d2-api's fetch backend uses node-fetch, which takes these default agents.
+ * Reusing connections (keep-alive, Node 19+ default) saves ~90 ms per request. But while a script maps a large file,
+ * Node is too busy to see DHIS2 close an idle connection, so the next request went out on the closed one: "socket hang
+ * up" (PREPROD and DEV, 14,000+ data values, 26 Oct 2026). So when a request picks a connection, those idle longer than
+ * maxIdleMs are dropped first; a timer could not do it, as timers do not run while Node is busy. addRequest is the
+ * agent's (undocumented) entry point for every request; the connections test fails if a Node version changes it.
  */
-http.globalAgent = new http.Agent({ keepAlive: false });
-https.globalAgent = new https.Agent({ keepAlive: false });
+export function limitIdleReuse<T extends http.Agent>(agent: T, maxIdleMs: number): T {
+    const freedAt = new WeakMap<object, number>();
+    agent.on("free", socket => freedAt.set(socket, Date.now()));
+    const internals = agent as unknown as AgentInternals;
+    const addRequest = internals.addRequest.bind(agent);
+    internals.addRequest = (request, options) => {
+        const free = agent.freeSockets[agent.getName(options)] ?? [];
+        for (const socket of [...free])
+            if (Date.now() - (freedAt.get(socket) ?? 0) > maxIdleMs) {
+                free.splice(free.indexOf(socket), 1);
+                socket.destroy();
+            }
+        addRequest(request, options);
+    };
+    return agent;
+}
+
+// d2-api's fetch backend uses node-fetch, which takes these default agents. Options as Node 24's own default agents.
+http.globalAgent = limitIdleReuse(
+    new http.Agent({ keepAlive: true, scheduling: "lifo", timeout: 5000 }),
+    MAX_REUSE_IDLE_MS
+);
+https.globalAgent = limitIdleReuse(
+    new https.Agent({ keepAlive: true, scheduling: "lifo", timeout: 5000 }),
+    MAX_REUSE_IDLE_MS
+);
 
 export function getD2Api(url: string): D2Api {
     const token = getSecretEnv("DHIS2_TOKEN");

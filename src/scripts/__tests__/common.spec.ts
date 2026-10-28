@@ -1,14 +1,58 @@
 import { vi } from "vitest";
 import http from "node:http";
-import https from "node:https";
+import { AddressInfo } from "node:net";
 import { getD2APiFromInstance } from "../../utils/d2-api";
-import { getEnvVars, getInstance, getTokenMismatchWarning } from "../common";
+import { getEnvVars, getInstance, getTokenMismatchWarning, limitIdleReuse, MAX_REUSE_IDLE_MS } from "../common";
 
 describe("connections", () => {
-    it("opens a new connection per request (a reused one may have been closed by DHIS2 while the script was busy)", () => {
-        const keepAlive = (agent: http.Agent) => (agent as http.Agent & { keepAlive: boolean }).keepAlive;
-        expect(keepAlive(http.globalAgent)).toBe(false);
-        expect(keepAlive(https.globalAgent)).toBe(false);
+    let server: http.Server;
+    let url: string;
+
+    beforeAll(async () => {
+        server = http.createServer((_request, response) => response.end("ok"));
+        server.keepAliveTimeout = 10_000;
+        await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+        url = `http://127.0.0.1:${(server.address() as AddressInfo).port}/`;
+    });
+    afterAll(() => new Promise<void>(resolve => server.close(() => resolve())));
+
+    const get = (agent: http.Agent) =>
+        new Promise<boolean>((resolve, reject) => {
+            const request = http.get(url, { agent }, response => {
+                response.resume();
+                response.on("end", () => resolve(request.reusedSocket));
+            });
+            request.on("error", reject);
+        });
+    // Blocks Node as mapping a large file does: no timer or socket event runs meanwhile.
+    const busyFor = (ms: number) => {
+        const end = Date.now() + ms;
+        while (Date.now() < end);
+    };
+
+    it("reuses a connection used moments ago", async () => {
+        const agent = limitIdleReuse(new http.Agent({ keepAlive: true }), 200);
+        await get(agent);
+        expect(await get(agent)).toBe(true);
+        agent.destroy();
+    });
+
+    it("opens a new connection when the free one sat idle too long, even while Node was busy", async () => {
+        const agent = limitIdleReuse(new http.Agent({ keepAlive: true }), 200);
+        await get(agent);
+        await new Promise(resolve => setTimeout(resolve, 20)); // the connection is handed back to the agent
+        busyFor(300);
+        expect(await get(agent)).toBe(false);
+        agent.destroy();
+    });
+
+    it("is what the scripts' default agents do, with a limit below DHIS2's 3.5 s", async () => {
+        expect(MAX_REUSE_IDLE_MS).toBeLessThan(3500);
+        await get(http.globalAgent);
+        expect(await get(http.globalAgent)).toBe(true);
+        await new Promise(resolve => setTimeout(resolve, 20));
+        busyFor(MAX_REUSE_IDLE_MS + 100);
+        expect(await get(http.globalAgent)).toBe(false);
     });
 });
 
