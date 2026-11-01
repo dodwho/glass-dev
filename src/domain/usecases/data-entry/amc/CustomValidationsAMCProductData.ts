@@ -127,9 +127,9 @@ export class CustomValidationsAMCProductData {
             teis.map(tei => {
                 const curErrors = [];
                 // enrolledAt string format is "2023-01-01T00:00"
-                const eventDate = tei.enrollments?.[0]?.enrolledAt
-                    ? new Date(tei.enrollments?.[0].enrolledAt)
-                    : new Date();
+                // A blank date is an error: it used to count as today, so it passed for the current year.
+                const enrolledAt = tei.enrollments?.[0]?.enrolledAt;
+                const eventYear = enrolledAt ? new Date(enrolledAt).getFullYear().toString() : "";
 
                 const atcCode = tei.attributes?.find(attr => attr.attribute === AMR_GLASS_AMC_TEA_ATC)?.value;
                 const combinationCode = tei.attributes?.find(
@@ -149,7 +149,7 @@ export class CustomValidationsAMCProductData {
                         line: tei.trackedEntity ? parseInt(tei.trackedEntity) + 6 : -1,
                     });
                 }
-                if (eventDate.getFullYear().toString() !== period) {
+                if (eventYear !== period) {
                     curErrors.push({
                         error: i18n.t(
                             `Event date is incorrect: Selected period : ${period}, date in file: ${

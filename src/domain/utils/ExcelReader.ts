@@ -151,8 +151,10 @@ export class ExcelReader {
 
             const orgUnit = await this.readCellValue(template, dataSource.orgUnit, cell);
 
+            // A row with data but no date is kept with an empty period, so the date check blocks the upload;
+            // it used to be dropped here, and the rest of the file was imported without it.
             const period = await this.readCellValue(template, dataSource.period, cell);
-            if (!period) return undefined;
+            if (!period && String(value).trim() === "") return undefined;
 
             const dataElement = await this.readCellValue(template, dataSource.dataElement, cell);
             if (!dataElement) return undefined;
@@ -173,7 +175,7 @@ export class ExcelReader {
                 dataForm: this.formatValue(dataFormId),
                 id: eventId ? this.formatValue(eventId) : undefined,
                 orgUnit: this.formatValue(orgUnit),
-                period: this.formatValue(period),
+                period: period ? this.formatValue(period) : "",
                 attribute: attribute ? this.formatValue(attribute) : undefined,
                 coordinate: hasCoordinate
                     ? {
@@ -241,15 +243,19 @@ export class ExcelReader {
         const values = await promiseMap(attributeValuesByRow, async ([row, attributeValues]) => {
             const rowIdx = parseInt(row);
 
+            const teiIdValue = await this.getCellValue(template, dataSource.teiId, rowIdx);
+            const orgUnitText = String(await this.getCellValue(template, dataSource.orgUnit, rowIdx)).trim();
+            const enrollmentDate = parseDate(await this.getCellValue(template, dataSource.enrollmentDate, rowIdx));
+            if (!teiIdValue && !orgUnitText && !enrollmentDate) return undefined;
+
             // Generate random one UID for TEI if empty.
-            const teiId = (await this.getCellValue(template, dataSource.teiId, rowIdx)) || generateUid();
-            const orgUnitId = await this.getFormulaValue(template, dataSource.orgUnit, rowIdx);
+            const teiId = teiIdValue || generateUid();
+            // An org unit not found in the drop-down list keeps its text, so the country check blocks the upload
+            // and names the line; such rows used to be dropped here and the rest of the file imported without them.
+            const orgUnitId = (await this.getFormulaValue(template, dataSource.orgUnit, rowIdx)) || orgUnitText;
             const geometryExcelValue = await this.getCellValue(template, dataSource.geometry, rowIdx);
             const geometry = getGeometryFromString(dataForm.trackedEntityType, geometryExcelValue.toString());
-            const enrollmentDate = parseDate(await this.getCellValue(template, dataSource.enrollmentDate, rowIdx));
             const incidentDate = parseDate(await this.getCellValue(template, dataSource.incidentDate, rowIdx));
-
-            if (!teiId || !orgUnitId || !enrollmentDate) return undefined;
 
             const trackedEntityInstance: TrackedEntityInstance = {
                 program: { id: String(programId) },
@@ -447,7 +453,9 @@ export class ExcelReader {
             const cocId = await this.getFormulaValue(template, dataSource.categoryOptionCombo, rowIdx);
             const eventId = await this.getCellValue(template, dataSource.eventId, rowIdx);
             const date = parseDate(await this.getCellValue(template, dataSource.date, rowIdx));
-            if (!teiId || !date) return [];
+            // A row without a date is kept: AMC product consumption is dated 1 January of the upload's year anyway.
+            // Blank or unknown TEIIds are blocked earlier (checkTeiIdIntegrity).
+            if (!teiId) return [];
 
             const tei = teiById[String(teiId)];
             if (!tei) return [];

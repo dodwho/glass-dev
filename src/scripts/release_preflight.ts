@@ -9,7 +9,8 @@ depends on, before the app is installed there:
      (including the audit-trail "deletion requested by / at / reason" ones: without them every
      deletion stops with "Error occurred when recording the deletion request").
   2. Every id in GlassMetadataReferences exists (programs, stages, data elements, data sets,
-     category combos, tracked entity types and attributes).
+     category combos, tracked entity types and attributes). The default category combination is checked
+     by name, because DHIS2 gives it a different uid on every instance.
   3. Every GLASS module id is in the `glass/modules` DataStore key, and prints the upload settings
      of AMR - Individual and AMR - Fungal.
 
@@ -85,7 +86,7 @@ async function main(): Promise<void> {
         findMissing(uploadDataElements, await getUploadStageDataElementIds(api))
     );
 
-    const { metadataIds, moduleIds } = collectReferenceIds(references);
+    const { metadataIds, moduleIds, instanceSpecificIds } = collectReferenceIds(references);
     const metadataOk = report(
         `All ${metadataIds.length} ids in GlassMetadataReferences exist`,
         findMissing(
@@ -95,6 +96,17 @@ async function main(): Promise<void> {
                 metadataIds.map(({ id }) => id)
             )
         )
+    );
+
+    // The default category combination has a different uid on every instance: check it by name instead.
+    const { categoryCombos: defaultCombos } = await api
+        .get<{ categoryCombos: { id: string }[] }>("/categoryCombos", { filter: "name:eq:default", fields: "id" })
+        .getData();
+    const defaultComboOk = report(
+        `The instance has a "default" category combination (the app's ${instanceSpecificIds
+            .map(({ id }) => id)
+            .join(", ")} is instance-specific and is not compared by id)`,
+        defaultCombos.length === 1 ? [] : [{ name: `found ${defaultCombos.length}`, id: "default" }]
     );
 
     const modules = await api.get<GlassModule[]>("/dataStore/glass/modules").getData();
@@ -117,7 +129,7 @@ async function main(): Promise<void> {
             )
         );
 
-    if (!(uploadsOk && metadataOk && modulesOk)) {
+    if (!(uploadsOk && metadataOk && defaultComboOk && modulesOk)) {
         console.log("\nNOT READY: import the missing metadata before installing this version.");
         process.exitCode = 1;
     } else {

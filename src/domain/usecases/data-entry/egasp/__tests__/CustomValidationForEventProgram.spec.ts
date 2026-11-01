@@ -97,6 +97,24 @@ describe("CustomValidationForEventProgram (EGASP)", () => {
         ]);
     });
 
+    it("blocks rows with no date, or a value that is not a date, with their line numbers", async () => {
+        const { validate } = setup();
+
+        const result = await validate([
+            event(6, { egaspId: "E1" }),
+            event(7, { egaspId: "E2" }, { occurredAt: "" }),
+            event(8, { egaspId: "E3" }, { occurredAt: "not a date" }),
+        ]);
+
+        expect(result.blockingErrors).toEqual([
+            {
+                error: "The date is missing or not a date in these rows: fill in the date column and upload the file again",
+                count: 2,
+                lines: [7, 8],
+            },
+        ]);
+    });
+
     describe("EGASP ID must be unique within a clinic", () => {
         it("blocks the same EGASP ID twice in the file", async () => {
             const { validate } = setup();

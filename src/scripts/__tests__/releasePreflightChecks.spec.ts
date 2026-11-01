@@ -19,6 +19,19 @@ describe("collectReferenceIds", () => {
         ]);
     });
 
+    it("keeps instance-specific ids out of the ids checked on the server", () => {
+        const { metadataIds, instanceSpecificIds } = collectReferenceIds({
+            DEFAULT_CATEGORY_COMBO_ID: "bjDvmb4bfuf",
+            EAR_PROGRAM_ID: "SQe26z0smFP",
+        });
+
+        expect(instanceSpecificIds).toEqual([{ name: "DEFAULT_CATEGORY_COMBO_ID", id: "bjDvmb4bfuf" }]);
+        expect(metadataIds).toEqual([{ name: "EAR_PROGRAM_ID", id: "SQe26z0smFP" }]);
+        expect(collectReferenceIds(references).metadataIds.map(({ name }) => name)).not.toContain(
+            "DEFAULT_CATEGORY_COMBO_ID"
+        );
+    });
+
     it("finds every id in GlassMetadataReferences, including the 4 module ids", () => {
         const { metadataIds, moduleIds } = collectReferenceIds(references);
 
