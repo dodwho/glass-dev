@@ -152,6 +152,14 @@ export class CustomValidationForEventProgram {
         const errors = _(
             events.map(event => {
                 const eventDate = new Date(event.occurredAt);
+                if (!event.occurredAt || isNaN(eventDate.getTime())) {
+                    return {
+                        error: i18n.t(
+                            "The date is missing or not a date in these rows: fill in the date column and upload the file again"
+                        ),
+                        line: parseInt(event.event),
+                    };
+                }
                 if (eventDate.getUTCFullYear().toString() !== period) {
                     return {
                         error: i18n.t(

@@ -148,6 +148,21 @@ describe("CustomValidationsAMCProductData", () => {
             ]);
         });
 
+        it("blocks a blank enrolment date, also when the period is the current year", async () => {
+            const thisYear = new Date().getFullYear().toString();
+            const teis = [product(0, {}, {}, ""), product(1, {}, {}, "")];
+
+            const errors = (await validate(teis, [], thisYear)).blockingErrors;
+
+            expect(errors).toEqual([
+                {
+                    error: `Event date is incorrect: Selected period : ${thisYear}, date in file: `,
+                    count: 2,
+                    lines: [6, 7],
+                },
+            ]);
+        });
+
         it("blocks a file whose rows have different enrolment dates", async () => {
             const teis = [product(0, {}, {}, "2024-01-01T00:00"), product(1, {}, {}, "2024-06-01T00:00")];
 

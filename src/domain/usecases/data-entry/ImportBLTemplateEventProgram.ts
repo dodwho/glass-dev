@@ -337,14 +337,17 @@ export class ImportBLTemplateEventProgram {
         encryptionData?: EncryptionData
     ): TrackerEvent[] {
         return dataPackage.dataEntries.map(
-            ({ id, orgUnit, period, attribute, dataValues, dataForm, coordinate }, index) => {
+            ({ group, orgUnit, period, attribute, dataValues, dataForm, coordinate }, index) => {
                 const occurredAt =
-                    dataForm === AMC_RAW_SUBSTANCE_CONSUMPTION_PROGRAM_ID
+                    dataForm === AMC_RAW_SUBSTANCE_CONSUMPTION_PROGRAM_ID && period
                         ? moment(new Date(new Date(period).getFullYear(), 0, 1)).format("YYYY-MM-DD") ?? period
                         : period;
 
                 return {
-                    event: id || (index + 6).toString(),
+                    // The row number: the checks key events and report lines by it, and the import gives each event
+                    // a new id. Column A (event id) is not used: a value repeated on every row (e.g. the country
+                    // code) folded the whole file into one event.
+                    event: group ? String(group) : (index + 6).toString(),
                     program: dataForm,
                     programStage: "",
                     status: "COMPLETED",
