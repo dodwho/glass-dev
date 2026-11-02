@@ -32,8 +32,6 @@ import {
 } from "../../../entities/GlassMetadataReferences";
 
 const FILE_CHUNK_SIZE = 5000;
-// Line 1 of the file is the header row.
-const FIRST_DATA_LINE = 2;
 
 type Params = {
     uploadId: Id;
@@ -152,13 +150,10 @@ export class AsyncImportRISIndividualFungalFile {
             specimenPathogen: glassModule.consistencyChecks?.specimenPathogen,
         };
         let blockingErrors: ConsistencyError[] = [];
-        let firstLine = FIRST_DATA_LINE;
 
         return this.repositories.risIndividualFungalRepository
-            .getFromBlobInChunks(dataColumns, inputBlob, FILE_CHUNK_SIZE, rows => {
-                const chunkFirstLine = firstLine;
-                firstLine += rows.length;
-                return validateRISIndividualFungalRows(rows, validationContext, chunkFirstLine).flatMap(errors => {
+            .getFromBlobInChunks(dataColumns, inputBlob, FILE_CHUNK_SIZE, fileRows => {
+                return validateRISIndividualFungalRows(fileRows, validationContext).flatMap(errors => {
                     blockingErrors = mergeConsistencyErrors(blockingErrors, errors);
                     return context.tracker.heartbeat().map(() => true);
                 });
@@ -173,13 +168,9 @@ export class AsyncImportRISIndividualFungalFile {
         const summaries: ImportSummary[] = [];
         const trackedEntityIds: Id[] = [];
         let rejected = false;
-        let firstLine = FIRST_DATA_LINE;
 
         return this.repositories.risIndividualFungalRepository
-            .getFromBlobInChunks(dataColumns, inputBlob, FILE_CHUNK_SIZE, rows => {
-                const chunkFirstLine = firstLine;
-                firstLine += rows.length;
-
+            .getFromBlobInChunks(dataColumns, inputBlob, FILE_CHUNK_SIZE, ({ rows, lines }) => {
                 return mapIndividualFungalDataItemsToEntities(
                     rows,
                     orgUnitId,
@@ -201,7 +192,7 @@ export class AsyncImportRISIndividualFungalFile {
                                 metadataRepository: this.repositories.metadataRepository,
                                 skipSideEffects: true,
                                 maxConcurrency: context.maxConcurrency,
-                                lineNumbers: getLineNumbersByTrackerId(trackedEntities, chunkFirstLine),
+                                lineNumbers: getLineNumbersByTrackerId(trackedEntities, lines),
                             })
                         )
                         .map(result => {
@@ -210,7 +201,7 @@ export class AsyncImportRISIndividualFungalFile {
                             trackedEntityIds.push(...trackedEntities.map(({ trackedEntity }) => trackedEntity));
                             if (result.hasBlockingErrors) {
                                 consoleLogger.error(
-                                    `DHIS2 rejected rows of upload ${uploadId} from line ${chunkFirstLine}: stopping`
+                                    `DHIS2 rejected rows of upload ${uploadId} from line ${lines[0]}: stopping`
                                 );
                                 rejected = true;
                             }

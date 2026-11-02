@@ -1,6 +1,6 @@
 import { TextDecoder } from "node:util";
 import * as XLSX from "xlsx";
-import { SpreadsheetXlsxDataSource } from "../SpreadsheetXlsxDefaultRepository";
+import { getFileLine, SpreadsheetXlsxDataSource } from "../SpreadsheetXlsxDefaultRepository";
 
 // The jsdom environment has no TextDecoder; browsers and Node do.
 Object.assign(global, { TextDecoder });
@@ -59,6 +59,41 @@ describe("SpreadsheetXlsxDataSource text encoding", () => {
         const { row } = await readFirstRow(bytesToArrayBuffer(xlsx));
 
         expect(row).toEqual({ DISKLOAD: "30µg", X: 1 });
+    });
+});
+
+describe("getFileLine", () => {
+    // Header on line 1, data on line 2, a blank line 3, data on line 4, a row of empty cells on line 5
+    // (a spreadsheet cell can hold ""), data on line 6: the rows read are those on lines 2, 4 and 6.
+    const csv = ["ID,X", "a,1", "", "b,2", ",", "c,3"].join("\n");
+
+    async function readLines(data: ArrayBuffer) {
+        const spreadsheet = await new SpreadsheetXlsxDataSource().readFromArrayBuffer(data);
+        return spreadsheet.sheets[0]?.rows.map(row => ({ id: row["ID"], line: getFileLine(row) }));
+    }
+
+    it("gives the real file line of a CSV row, counting the header and the blank lines", async () => {
+        expect(await readLines(csvToArrayBuffer(csv))).toEqual([
+            { id: "a", line: 2 },
+            { id: "b", line: 4 },
+            { id: "c", line: 6 },
+        ]);
+    });
+
+    it("gives the real sheet row of an xlsx row, counting the header and the blank rows", async () => {
+        const workbook = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(
+            workbook,
+            XLSX.utils.aoa_to_sheet([["ID", "X"], ["a", 1], [], ["b", 2], [], ["c", 3]]),
+            "Data"
+        );
+        const xlsx: Buffer = XLSX.write(workbook, { type: "buffer", bookType: "xlsx" });
+
+        expect(await readLines(bytesToArrayBuffer(xlsx))).toEqual([
+            { id: "a", line: 2 },
+            { id: "b", line: 4 },
+            { id: "c", line: 6 },
+        ]);
     });
 });
 

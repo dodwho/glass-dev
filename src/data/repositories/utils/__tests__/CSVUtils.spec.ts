@@ -1,5 +1,11 @@
 import { Blob as NodeBlob } from "node:buffer";
-import { getDateValue, getNumberValue, parseCsvBlobInChunks, toNumberOrUndefined } from "../CSVUtils";
+import {
+    getDateValue,
+    getNumberValue,
+    getRowCountAndSelectDistinctFromCsv,
+    parseCsvBlobInChunks,
+    toNumberOrUndefined,
+} from "../CSVUtils";
 import { Row } from "../../../../domain/repositories/SpreadsheetXlsxRepository";
 
 describe("getNumberValue", () => {
@@ -56,6 +62,90 @@ describe("parseCsvBlobInChunks", () => {
 
         expect(values).toHaveLength(rowCount);
         expect(values.filter(value => value !== "30µg")).toEqual([]);
+    });
+
+    describe("file lines", () => {
+        const columns = [
+            { key: "A", type: "string" as const },
+            { key: "B", type: "string" as const },
+        ];
+
+        async function readAll(csv: string, chunkSize: number) {
+            const blob = new NodeBlob([csv]) as unknown as Blob;
+            const rows: string[] = [];
+            const lines: number[] = [];
+            const chunkLengths: number[] = [];
+            await parseCsvBlobInChunks<Array<{ value: unknown }>>(
+                columns,
+                blob,
+                chunkSize,
+                async (chunk, chunkLines) => {
+                    chunkLengths.push(chunk.length);
+                    expect(chunkLines).toHaveLength(chunk.length);
+                    rows.push(...chunk.map(row => `${row[0]?.value}|${row[1]?.value}`));
+                    lines.push(...chunkLines);
+                    return true;
+                }
+            );
+            return { rows, lines, chunkLengths };
+        }
+
+        it("gives each row its real line: blank lines are not rows but are counted", async () => {
+            // line 1 header, 2 row, 3 blank, 4 row, 5 only commas (a row of empty cells, kept as today),
+            // 6 quoted comma, 7 blank, 8 blank, 9 row; the final newline adds no row. Three columns, as PapaParse
+            // only detects the delimiter when the lines average about two fields or more (blank lines count as one).
+            const csv = 'A,B,C\n1,x,c\n\n2,y,c\n,,\n3,"y,z",c\n\n\n4,µ,c\n';
+
+            const { rows, lines } = await readAll(csv, 2);
+
+            expect(rows).toEqual(["1|x", "2|y", "|", "3|y,z", "4|µ"]);
+            expect(lines).toEqual([2, 4, 5, 6, 9]);
+        });
+
+        it.each([
+            ["LF", "\n\nA,B,C\n1,x,c\n\n2,y,c\n"],
+            ["CRLF", "\r\n\r\nA,B,C\r\n1,x,c\r\n\r\n2,y,c\r\n"],
+            ["a byte order mark and LF", "\uFEFF\n\nA,B,C\n1,x,c\n\n2,y,c\n"],
+        ])("takes the header after blank lines at the top of the file (%s), counting them", async (_name, csv) => {
+            const { rows, lines } = await readAll(csv, 2);
+
+            expect(rows).toEqual(["1|x", "2|y"]);
+            expect(lines).toEqual([4, 6]);
+        });
+
+        it("keeps counting across chunks of rows and drops blank lines at the chunk edges", async () => {
+            const csv = "A,B,C\n1,a,c\n2,b,c\n\n3,c,c\n4,d,c\n\n5,e,c\n";
+
+            const { rows, lines, chunkLengths } = await readAll(csv, 2);
+
+            expect(rows).toEqual(["1|a", "2|b", "3|c", "4|d", "5|e"]);
+            expect(lines).toEqual([2, 3, 5, 6, 8]);
+            expect(chunkLengths).toEqual([2, 2, 1]);
+        });
+
+        it("keeps counting across the 1 MB read boundary and returns the same rows as before", async () => {
+            // 100-byte rows, a blank line after every 1,000 rows: 10,600 rows and 10 blank lines, so the last row
+            // is on line 1 + 10,600 + 10 = 10,611, and the file is read in two 1 MB slices.
+            const header = "A,B\n";
+            const row = `1,${"x".repeat(97)}\n`;
+            const rowCount = 10_600;
+            const csv =
+                header +
+                Array.from(
+                    { length: rowCount },
+                    (_row, index) => (index > 0 && index % 1000 === 0 ? "\n" : "") + row
+                ).join("");
+
+            const { rows, lines } = await readAll(csv, 5000);
+
+            expect(rows).toHaveLength(rowCount);
+            expect(lines[0]).toBe(2);
+            expect(lines[lines.length - 1]).toBe(rowCount + 10 + 1);
+            expect(new Set(lines).size).toBe(rowCount);
+            // Same row count the header/row-count check (skipEmptyLines: true) reports for this file.
+            const blob = new NodeBlob([csv]) as unknown as Blob;
+            expect((await getRowCountAndSelectDistinctFromCsv(blob, ["A"])).rows).toBe(rowCount);
+        });
     });
 });
 

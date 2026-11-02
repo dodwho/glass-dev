@@ -20,10 +20,11 @@ const WARNING_SHARE = 0.25;
  * (zeros and empty results left out, so a row of only zeros is never compared). A file whose every row is already
  * stored under one other dataset is blocked; a quarter or more of its rows stored under any dataset gives a warning
  * with their lines.
- * `fileRows` holds the data values of each file line, in file order.
+ * `fileRows` holds the data values of each file row, in file order; `lines` the file line of each of them.
  */
 export function checkCopiedBatch(
     fileRows: DataValue[][],
+    lines: number[],
     storedValues: DataValue[],
     dataSet_CC: CategoryCombo,
     batchId: string
@@ -72,7 +73,7 @@ export function checkCopiedBatch(
     const linesByBatch = new Map<string, number[]>();
     fileKeys.forEach((key, index) => {
         for (const batch of (key && batchesByRow.get(key)) || [])
-            linesByBatch.set(batch, [...(linesByBatch.get(batch) ?? []), index + 1]);
+            linesByBatch.set(batch, [...(linesByBatch.get(batch) ?? []), lines[index] ?? 0]);
     });
 
     const blockingErrors: ConsistencyError[] = [];

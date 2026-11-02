@@ -15,6 +15,10 @@ import { ProgramRulesMetadataRepository } from "../../../../repositories/program
 import { downloadIdsAndDeleteTrackedEntities } from "../../utils/downloadIdsAndDeleteTrackedEntities";
 import { ImportAMCProductLevelData } from "../ImportAMCProductLevelData";
 import { readTemplate } from "../../ImportBLTemplateEventProgram";
+import { DataPackage } from "../../../../entities/data-entry/DataPackage";
+import { TrackedEntityInstance, TrackerTrackedEntity } from "../../../../entities/TrackedEntityInstance";
+import { AMR_GLASS_AMC_TEA_PRODUCT_ID } from "../../../../entities/data-entry/amc/amcProgramIds";
+import { ProgramRuleValidationForBLEventProgram } from "../../../program-rules-processing/ProgramRuleValidationForBLEventProgram";
 
 // Reading the Excel template and deleting the product tracked entities have their own code and tests; here they are
 // replaced, to test what this use case does around them.
@@ -45,13 +49,23 @@ const substanceDeleteResult = (status: TrackerImportResult["status"], deleted: n
         bundleReport: { typeReportMap: { EVENT: { objectReports: [] }, TRACKED_ENTITY: { objectReports: [] } } },
     } as TrackerImportResult);
 
-function setup(options: { integrityErrors?: { error: string; count: number }[]; productDelete?: ImportSummary } = {}) {
-    const { integrityErrors = [], productDelete = summary("SUCCESS", 3) } = options;
+function setup(
+    options: {
+        integrityErrors?: { error: string; count: number }[];
+        productDelete?: ImportSummary;
+        dataPackage?: DataPackage;
+    } = {}
+) {
+    const {
+        integrityErrors = [],
+        productDelete = summary("SUCCESS", 3),
+        dataPackage = { type: "trackerPrograms" } as never,
+    } = options;
 
     vi.mocked(downloadIdsAndDeleteTrackedEntities).mockReset();
     vi.mocked(downloadIdsAndDeleteTrackedEntities).mockReturnValue(Future.success(productDelete));
     vi.mocked(readTemplate).mockReset();
-    vi.mocked(readTemplate).mockReturnValue(Future.success({ type: "trackerPrograms" } as never));
+    vi.mocked(readTemplate).mockReturnValue(Future.success(dataPackage));
 
     const loadTemplate = vi.fn((_buffer: ArrayBuffer, _programId: string) => Future.success("template"));
     const deleteCalculated = vi.fn((_ids: string[]) => Future.success(substanceDeleteResult("OK", 2)));
@@ -60,16 +74,26 @@ function setup(options: { integrityErrors?: { error: string; count: number }[]; 
     const useCase = new ImportAMCProductLevelData(
         { loadTemplateFromArrayBuffer: loadTemplate } as unknown as ExcelRepository,
         { getProgram: () => Future.success({}) } as unknown as InstanceRepository,
-        { import: trackerImport } as unknown as TrackerRepository,
+        {
+            import: trackerImport,
+            getProgramMetadata: () =>
+                Future.success({
+                    programAttributes: [{ id: AMR_GLASS_AMC_TEA_PRODUCT_ID, valueType: "TEXT", optionSetValue: false }],
+                    programStageDataElements: [{ id: "quantity" }],
+                }),
+        } as unknown as TrackerRepository,
         {
             download: () => Future.success(new Blob([JSON.stringify(["calc-1", "calc-2"])])),
         } as unknown as GlassDocumentsRepository,
         {} as GlassUploadsRepository,
         { getD2Ids: () => Future.success([]) } as unknown as MetadataRepository,
         {} as ProgramRulesMetadataRepository,
-        {} as GlassATCRepository,
+        {
+            getCurrentAtcVersion: () => Future.success({ atcs: [], combinations: [], changes: [] }),
+        } as unknown as GlassATCRepository,
         {
             checkTeiIdIntegrityFromArrayBuffer: () => Future.success(integrityErrors),
+            getTrackedEntityProductIdsByOUAndPeriod: () => Future.success([]),
         } as unknown as AMCProductDataRepository,
         { deleteCalculatedSubstanceConsumptionDataById: deleteCalculated } as unknown as AMCSubstanceDataRepository
     );
@@ -101,6 +125,118 @@ describe("ImportAMCProductLevelData.importAMCProductFileAsBuffer", () => {
         expect(data).toEqual(summary("ERROR", 0, { blockingErrors: integrityErrors }));
         expect(loadTemplate).not.toHaveBeenCalled();
         expect(trackerImport).not.toHaveBeenCalled();
+    });
+
+    it("reports the file line of each product, also after a skipped row, to the checks and to the program rules", async () => {
+        const product = (id: string, line: number, orgUnit: string): TrackedEntityInstance => ({
+            program: { id: "program" },
+            id,
+            line,
+            orgUnit: { id: orgUnit },
+            disabled: false,
+            attributeValues: [{ attribute: { id: AMR_GLASS_AMC_TEA_PRODUCT_ID, valueType: "TEXT" }, value: id }],
+            enrollment: { enrollmentDate: "2023-01-01", incidentDate: "2023-01-01" },
+            relationships: [],
+            geometry: { type: "none" },
+        });
+        const consumption = (tei: string) => ({
+            dataForm: "program",
+            orgUnit: "orgUnit1",
+            period: "2023",
+            trackedEntityInstance: tei,
+            dataValues: [{ dataElement: "quantity", value: "10" }],
+        });
+        // Line 8 of the product sheet is empty, so the reader skipped it.
+        const dataPackage: DataPackage = {
+            type: "trackerPrograms",
+            trackedEntityInstances: [product("P1", 6, "orgUnit1"), product("P2", 9, "ITA")],
+            dataEntries: [consumption("P1"), consumption("P2")],
+        };
+        const rules = vi
+            .spyOn(ProgramRuleValidationForBLEventProgram.prototype, "getValidatedTeisAndEvents")
+            .mockImplementation((_programId, _events, teis) =>
+                Future.success({ teis, blockingErrors: [], nonBlockingErrors: [] })
+            );
+        const { run, trackerImport } = setup({ dataPackage });
+
+        const { data } = await run("CREATE_AND_UPDATE");
+
+        expect(data?.blockingErrors).toEqual([
+            {
+                error: "Selected Country is incorrect: Selected country : Korea, country in file: ITA",
+                count: 1,
+                lines: [9],
+            },
+        ]);
+        expect(trackerImport).not.toHaveBeenCalled();
+        // A rule error reports parseInt(event.event) (see ProgramRuleValidationForBLEventProgram.spec): each event
+        // carries its product's line. The products keep an empty id, so the rules' ASSIGN actions stay off as before.
+        const teisForRules = rules.mock.calls[0]?.[2] ?? [];
+        expect(
+            teisForRules.map(tei => [tei.trackedEntity, tei.enrollments?.flatMap(e => e.events.map(ev => ev.event))])
+        ).toEqual([
+            ["", ["6"]],
+            ["", ["9"]],
+        ]);
+        rules.mockRestore();
+    });
+
+    it("sends the products to DHIS2 without the temporary ids the checks used", async () => {
+        const product: TrackedEntityInstance = {
+            program: { id: "program" },
+            id: "P1",
+            line: 6,
+            orgUnit: { id: "orgUnit1" },
+            disabled: false,
+            attributeValues: [{ attribute: { id: AMR_GLASS_AMC_TEA_PRODUCT_ID, valueType: "TEXT" }, value: "P1" }],
+            enrollment: { enrollmentDate: "2023-01-01", incidentDate: "2023-01-01" },
+            relationships: [],
+            geometry: { type: "none" },
+        };
+        const consumption = {
+            dataForm: "program",
+            orgUnit: "orgUnit1",
+            period: "2023",
+            trackedEntityInstance: "P1",
+            dataValues: [{ dataElement: "quantity", value: "10" }],
+        };
+        const dataPackage: DataPackage = {
+            type: "trackerPrograms",
+            trackedEntityInstances: [product],
+            dataEntries: [consumption, consumption],
+        };
+        const rules = vi
+            .spyOn(ProgramRuleValidationForBLEventProgram.prototype, "getValidatedTeisAndEvents")
+            .mockImplementation((_programId, _events, teis) =>
+                Future.success({ teis, blockingErrors: [], nonBlockingErrors: [] })
+            );
+        const { run, trackerImport } = setup({ dataPackage });
+
+        await run("CREATE_AND_UPDATE");
+
+        const sent = (trackerImport.mock.calls[0] as unknown[] | undefined)?.[0] as {
+            trackedEntities: TrackerTrackedEntity[];
+        };
+        expect(
+            sent.trackedEntities.map(tei => [
+                tei.trackedEntity,
+                tei.enrollments?.map(e => [e.enrollment, e.events.map(ev => [ev.event, ev.trackedEntity])]),
+            ])
+        ).toEqual([
+            [
+                "",
+                [
+                    [
+                        "",
+                        [
+                            ["", ""],
+                            ["", ""],
+                        ],
+                    ],
+                ],
+            ],
+        ]);
+        rules.mockRestore();
     });
 
     describe("when deleting", () => {

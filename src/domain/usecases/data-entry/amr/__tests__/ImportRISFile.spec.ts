@@ -72,6 +72,7 @@ const module = {
 
 function risRow(overrides: Partial<RISData> = {}): RISData {
     return {
+        line: 2,
         COUNTRY: "KOR",
         YEAR: 2025,
         SPECIMEN: "BLOOD",
@@ -209,10 +210,11 @@ describe("ImportRISFile", () => {
     });
 
     it("writes nothing and lists every blocking error when a row breaks the rules", async () => {
+        // Line 4 of the file is blank.
         const { run, save } = setup([
             risRow({ YEAR: 2024 }),
-            risRow({ ANTIBIOTIC: "MEM" }),
-            risRow({ ANTIBIOTIC: "CIP", BATCHIDDS: "DS2" }),
+            risRow({ ANTIBIOTIC: "MEM", line: 3 }),
+            risRow({ ANTIBIOTIC: "CIP", BATCHIDDS: "DS2", line: 5 }),
         ]);
 
         const summary = await run();
@@ -223,9 +225,9 @@ describe("ImportRISFile", () => {
         const errors = summary.blockingErrors.map(e => `${e.error} [${e.lines}]`);
         expect(errors).toEqual(
             expect.arrayContaining([
-                "Year is different: Selected Data Submission Year : 2025, Year in file: 2024 [1]",
-                expect.stringContaining("Specimen BLOOD, Pathogen ESCCOL, Antibiotic MEM [2]"),
-                "Batchid is different: Selectd batchId to upload: DS1, batchId in file: DS2 [3]",
+                "Year is different: Selected Data Submission Year : 2025, Year in file: 2024 [2]",
+                expect.stringContaining("Specimen BLOOD, Pathogen ESCCOL, Antibiotic MEM [3]"),
+                "Batchid is different: Selectd batchId to upload: DS1, batchId in file: DS2 [5]",
                 expect.stringContaining('not found for codes: "ESCCOL,MEM,DS1"'),
             ])
         );
@@ -240,13 +242,13 @@ describe("ImportRISFile", () => {
             UNKNOWN_NO_AST: null,
             UNKNOWN_NO_BREAKPOINTS: null,
         };
-        const { run, save } = setup([risRow(), risRow({ ANTIBIOTIC: "CIP", ...blank })]);
+        const { run, save } = setup([risRow(), risRow({ ANTIBIOTIC: "CIP", line: 4, ...blank })]);
 
         const summary = await run();
 
         expect(save).not.toHaveBeenCalled();
         expect(summary.blockingErrors).toEqual([
-            { error: "The AST results provided are not valid (they are all empty)", count: 1, lines: [2] },
+            { error: "The AST results provided are not valid (they are all empty)", count: 1, lines: [4] },
         ]);
     });
 
@@ -265,7 +267,7 @@ describe("ImportRISFile", () => {
     });
 
     it("blocks a result that is not a whole number 0 or higher, before saving anything", async () => {
-        const { run, save } = setup([risRow(), risRow({ ANTIBIOTIC: "CIP", INTERMEDIATE: NaN })]);
+        const { run, save } = setup([risRow(), risRow({ ANTIBIOTIC: "CIP", INTERMEDIATE: NaN, line: 4 })]);
 
         const summary = await run();
 
@@ -274,18 +276,18 @@ describe("ImportRISFile", () => {
             {
                 error: "INTERMEDIATE must be a whole number 0 or higher, such as 0, 25 or 1,234",
                 count: 1,
-                lines: [2],
+                lines: [4],
             },
         ]);
     });
 
     it("blocks duplicate rows", async () => {
-        const { run, save } = setup([risRow(), risRow()]);
+        const { run, save } = setup([risRow(), risRow({ line: 4 })]);
 
         const summary = await run();
 
         expect(save).not.toHaveBeenCalled();
-        expect(summary.blockingErrors).toEqual([expect.objectContaining({ count: 2, lines: [1, 2] })]);
+        expect(summary.blockingErrors).toEqual([expect.objectContaining({ count: 2, lines: [2, 4] })]);
     });
 
     it("deletes without running the consistency checks", async () => {

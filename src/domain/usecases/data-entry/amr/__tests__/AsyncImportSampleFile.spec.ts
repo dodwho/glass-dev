@@ -44,6 +44,7 @@ const dataSet: DataSet = {
     })),
 };
 const row = (overrides: Partial<SampleData> = {}): SampleData => ({
+    line: 2,
     COUNTRY: "KOR",
     YEAR: 2025,
     SPECIMEN: "BLOOD",

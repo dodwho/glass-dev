@@ -120,6 +120,7 @@ const sampleDataSet: DataSet = {
 
 function risRow(overrides: Partial<RISData> = {}): RISData {
     return {
+        line: 2,
         COUNTRY: "KOR",
         YEAR: 2025,
         SPECIMEN: "BLOOD",
@@ -142,6 +143,7 @@ function risRow(overrides: Partial<RISData> = {}): RISData {
 
 function sampleRow(overrides: Partial<SampleData> = {}): SampleData {
     return {
+        line: 2,
         COUNTRY: "KOR",
         YEAR: 2025,
         SPECIMEN: "BLOOD",

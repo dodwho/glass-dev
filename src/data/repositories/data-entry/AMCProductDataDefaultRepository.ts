@@ -1,7 +1,7 @@
 import _ from "lodash";
 import { D2Api, MetadataPick, SelectedPick } from "@eyeseetea/d2-api/2.41";
 import { Future, FutureData } from "../../../domain/entities/Future";
-import { SpreadsheetXlsxDataSource } from "../SpreadsheetXlsxDefaultRepository";
+import { getFileLine, SpreadsheetXlsxDataSource } from "../SpreadsheetXlsxDefaultRepository";
 import { Spreadsheet, Row } from "../../../domain/repositories/SpreadsheetXlsxRepository";
 import i18n from "../../../locales";
 import { D2TrackerTrackedEntitySchema, TrackedEntitiesGetResponse } from "@eyeseetea/d2-api/api/trackerTrackedEntities";
@@ -174,12 +174,12 @@ export class AMCProductDataDefaultRepository implements AMCProductDataRepository
         // A missing TEIid/TEIId column entirely is already reported by validate()/validateFileBuffer().
         if (!teiIdKey || !productTeiIdKey) return [];
 
-        // rows[0] is the header row; data starts at rows[1]. "line" here is the 1-based data-row number
-        // (row 1 = first product/consumption row after the header), for a readable error message.
-        const teiRows = teiSheet.rows.slice(1).map((row, i) => ({ id: sanitize(row[teiIdKey]), line: i + 1 }));
+        // rows[0] is the header row; data starts at rows[1]. "line" is the row's line in its tab, as in the
+        // other AMC product errors.
+        const teiRows = teiSheet.rows.slice(1).map(row => ({ id: sanitize(row[teiIdKey]), line: getFileLine(row) }));
         const productRows = productSheet.rows
             .slice(1)
-            .map((row, i) => ({ id: sanitize(row[productTeiIdKey]), line: i + 1 }));
+            .map(row => ({ id: sanitize(row[productTeiIdKey]), line: getFileLine(row) }));
 
         const errors: ConsistencyError[] = [];
 

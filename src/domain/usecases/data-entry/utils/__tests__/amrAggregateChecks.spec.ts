@@ -9,7 +9,7 @@ import { checkASTResults } from "../checkASTResults";
 import { checkBatchId } from "../checkBatchId";
 import { checkCountry } from "../checkCountry";
 import { checkDuplicateRowsRIS, checkDuplicateRowsSAMPLE } from "../checkDuplicateRows";
-import { checkSpecimenPathogen } from "../checkSpecimenPathogen";
+import { checkSpecimenPathogen, checkSpecimenPathogenFromDataColumns } from "../checkSpecimenPathogen";
 import { checkWholeNumbers } from "../checkWholeNumbers";
 import { checkYear } from "../checkYear";
 import { getCategoryOptionComboByDataElement, getCategoryOptionComboByOptionCodes } from "../getCategoryOptionCombo";
@@ -17,6 +17,7 @@ import { includeBlockingErrors } from "../includeBlockingErrors";
 
 function risRow(overrides: Partial<RISData> = {}): RISData {
     return {
+        line: 2,
         COUNTRY: "KOR",
         YEAR: 2025,
         SPECIMEN: "BLOOD",
@@ -39,6 +40,7 @@ function risRow(overrides: Partial<RISData> = {}): RISData {
 
 function sampleRow(overrides: Partial<SampleData> = {}): SampleData {
     return {
+        line: 2,
         COUNTRY: "KOR",
         YEAR: 2025,
         SPECIMEN: "BLOOD",
@@ -52,6 +54,11 @@ function sampleRow(overrides: Partial<SampleData> = {}): SampleData {
     };
 }
 
+/** Puts each row on its file line: a gap between two numbers is a blank line in the file. */
+function onLines<T extends { line: number }>(rows: T[], lines: number[]): T[] {
+    return rows.map((row, index) => ({ ...row, line: lines[index] ?? 0 }));
+}
+
 describe("AMR aggregate file checks", () => {
     describe("checkYear", () => {
         it("accepts a file whose rows all have the submission year", () => {
@@ -59,18 +66,22 @@ describe("AMR aggregate file checks", () => {
         });
 
         it("groups rows with the same wrong year into one error with their line numbers", () => {
-            const rows = [risRow(), risRow({ YEAR: 2024 }), risRow(), risRow({ YEAR: 2024 }), risRow({ YEAR: 2023 })];
+            // Line 3 of the file is blank.
+            const rows = onLines(
+                [risRow(), risRow({ YEAR: 2024 }), risRow(), risRow({ YEAR: 2024 }), risRow({ YEAR: 2023 })],
+                [2, 4, 5, 6, 7]
+            );
 
             expect(checkYear(rows, "2025")).toEqual([
                 {
                     error: "Year is different: Selected Data Submission Year : 2025, Year in file: 2024",
                     count: 2,
-                    lines: [2, 4],
+                    lines: [4, 6],
                 },
                 {
                     error: "Year is different: Selected Data Submission Year : 2025, Year in file: 2023",
                     count: 1,
-                    lines: [5],
+                    lines: [7],
                 },
             ]);
         });
@@ -81,12 +92,13 @@ describe("AMR aggregate file checks", () => {
     });
 
     describe("checkCountry", () => {
-        it("reports every row of another country, keeping lines 1-based", () => {
-            expect(checkCountry([sampleRow({ COUNTRY: "JPN" }), sampleRow()], "KOR")).toEqual([
+        it("reports the file line of every row of another country", () => {
+            const rows = onLines([sampleRow(), sampleRow({ COUNTRY: "JPN" })], [2, 5]);
+            expect(checkCountry(rows, "KOR")).toEqual([
                 {
                     error: "Country is different: Selected Data Submission Country : KOR, Country in file: JPN",
                     count: 1,
-                    lines: [1],
+                    lines: [5],
                 },
             ]);
         });
@@ -94,13 +106,13 @@ describe("AMR aggregate file checks", () => {
 
     describe("checkBatchId", () => {
         it("reports rows whose batch differs from the batch chosen on the upload screen", () => {
-            const errors = checkBatchId([risRow(), risRow({ BATCHIDDS: "DS2" })], "DS1");
+            const errors = checkBatchId(onLines([risRow(), risRow({ BATCHIDDS: "DS2" })], [2, 4]), "DS1");
 
             expect(errors).toEqual([
                 {
                     error: "Batchid is different: Selectd batchId to upload: DS1, batchId in file: DS2",
                     count: 1,
-                    lines: [2],
+                    lines: [4],
                 },
             ]);
         });
@@ -117,8 +129,8 @@ describe("AMR aggregate file checks", () => {
         } as unknown as Partial<RISData>;
 
         it("blocks a row whose six AST results are all null", () => {
-            expect(checkASTResults([risRow(), risRow(allEmpty)])).toEqual([
-                { error: "The AST results provided are not valid (they are all empty)", count: 1, lines: [2] },
+            expect(checkASTResults(onLines([risRow(), risRow(allEmpty)], [2, 4]))).toEqual([
+                { error: "The AST results provided are not valid (they are all empty)", count: 1, lines: [4] },
             ]);
         });
 
@@ -146,17 +158,20 @@ describe("AMR aggregate file checks", () => {
 
         // DHIS2 ignores these values (INTEGER_ZERO_OR_POSITIVE) after the rest of the file has been saved.
         it("reports text, negative and decimal values by column, with their lines", () => {
-            const rows = [risRow({ RESISTANT: NaN }), risRow(), risRow({ RESISTANT: -1, SUSCEPTIBLE: 2.5 })];
+            const rows = onLines(
+                [risRow({ RESISTANT: NaN }), risRow(), risRow({ RESISTANT: -1, SUSCEPTIBLE: 2.5 })],
+                [2, 3, 6]
+            );
             expect(checkWholeNumbers(rows, [...columns])).toEqual([
                 {
                     error: "RESISTANT must be a whole number 0 or higher, such as 0, 25 or 1,234",
                     count: 2,
-                    lines: [1, 3],
+                    lines: [2, 6],
                 },
                 {
                     error: "SUSCEPTIBLE must be a whole number 0 or higher, such as 0, 25 or 1,234",
                     count: 1,
-                    lines: [3],
+                    lines: [6],
                 },
             ]);
         });
@@ -169,25 +184,25 @@ describe("AMR aggregate file checks", () => {
 
     describe("duplicate rows", () => {
         it("RIS: rows with the same specimen, pathogen, demography, antibiotic and batch are duplicates", () => {
-            const rows = [risRow(), risRow({ ANTIBIOTIC: "CIP" }), risRow({ RESISTANT: 99 })];
+            const rows = onLines([risRow(), risRow({ ANTIBIOTIC: "CIP" }), risRow({ RESISTANT: 99 })], [2, 3, 6]);
 
             expect(checkDuplicateRowsRIS(rows)).toEqual([
                 {
                     error: "Duplicate rows found for combination : BLOOD, ESCCOL, M, UNK, 15-24, AMP, DS1",
                     count: 2,
-                    lines: [1, 3],
+                    lines: [2, 6],
                 },
             ]);
         });
 
         it("SAMPLE: the key has no pathogen or antibiotic", () => {
-            const rows = [sampleRow(), sampleRow({ NUMINFECTED: 1 }), sampleRow({ GENDER: "M" })];
+            const rows = onLines([sampleRow(), sampleRow({ NUMINFECTED: 1 }), sampleRow({ GENDER: "M" })], [2, 4, 5]);
 
             expect(checkDuplicateRowsSAMPLE(rows)).toEqual([
                 {
                     error: "Duplicate rows found for combination : BLOOD, F, A, 25-34, DS1",
                     count: 2,
-                    lines: [1, 2],
+                    lines: [2, 4],
                 },
             ]);
         });
@@ -202,29 +217,50 @@ describe("AMR aggregate file checks", () => {
 
         it("accepts combinations in the module's list", () => {
             const rows = [
-                { SPECIMEN: "BLOOD", PATHOGEN: "ESCCOL", ANTIBIOTIC: "CIP" },
-                { SPECIMEN: "BLOOD", PATHOGEN: "KLEPNE", ANTIBIOTIC: "MEM" },
+                { line: 2, SPECIMEN: "BLOOD", PATHOGEN: "ESCCOL", ANTIBIOTIC: "CIP" },
+                { line: 3, SPECIMEN: "BLOOD", PATHOGEN: "KLEPNE", ANTIBIOTIC: "MEM" },
             ];
             expect(checkSpecimenPathogen(rows, allowed)).toEqual([]);
         });
 
         it("blocks an unknown specimen, an unknown pathogen and an antibiotic not allowed for the pathogen", () => {
             const rows = [
-                { SPECIMEN: "URINE", PATHOGEN: "ESCCOL", ANTIBIOTIC: "AMP" },
-                { SPECIMEN: "BLOOD", PATHOGEN: "SALSPP", ANTIBIOTIC: "AMP" },
-                { SPECIMEN: "BLOOD", PATHOGEN: "KLEPNE", ANTIBIOTIC: "AMP" },
+                { line: 2, SPECIMEN: "URINE", PATHOGEN: "ESCCOL", ANTIBIOTIC: "AMP" },
+                { line: 3, SPECIMEN: "BLOOD", PATHOGEN: "SALSPP", ANTIBIOTIC: "AMP" },
+                { line: 4, SPECIMEN: "BLOOD", PATHOGEN: "KLEPNE", ANTIBIOTIC: "AMP" },
             ];
 
             expect(checkSpecimenPathogen(rows, allowed)).toEqual([
-                { error: message("URINE", "ESCCOL", "AMP"), count: 1, lines: [1] },
-                { error: message("BLOOD", "SALSPP", "AMP"), count: 1, lines: [2] },
-                { error: message("BLOOD", "KLEPNE", "AMP"), count: 1, lines: [3] },
+                { error: message("URINE", "ESCCOL", "AMP"), count: 1, lines: [2] },
+                { error: message("BLOOD", "SALSPP", "AMP"), count: 1, lines: [3] },
+                { error: message("BLOOD", "KLEPNE", "AMP"), count: 1, lines: [4] },
             ]);
         });
 
-        it("numbers lines from firstLine (used when a file is checked in chunks)", () => {
-            const rows = [{ SPECIMEN: "URINE", PATHOGEN: "ESCCOL", ANTIBIOTIC: "AMP" }];
-            expect(checkSpecimenPathogen(rows, allowed, 501)[0]?.lines).toEqual([501]);
+        it("reports the file line of the row, not its position (a blank line sits above it)", () => {
+            const rows = [{ line: 5, SPECIMEN: "URINE", PATHOGEN: "ESCCOL", ANTIBIOTIC: "AMP" }];
+            expect(checkSpecimenPathogen(rows, allowed)[0]?.lines).toEqual([5]);
+        });
+
+        it("reports the file lines of Individual/Fungal rows, which carry their lines beside the columns", () => {
+            const column = (key: string, value: string) => ({ key, type: "string" as const, value });
+            const rows = [
+                [column("SPECIMEN", "BLOOD"), column("PATHOGEN", "ESCCOL"), column("ANTIBIOTIC", "AMP")],
+                [column("SPECIMEN", "URINE"), column("PATHOGEN", "ESCCOL"), column("ANTIBIOTIC", "AMP")],
+                [column("SPECIMEN", "BLOOD"), column("PATHOGEN", "KLEPNE"), column("ANTIBIOTIC", "AMP")],
+            ];
+
+            expect(checkSpecimenPathogenFromDataColumns(rows, allowed, [2, 4, 7])).toEqual([
+                { error: message("URINE", "ESCCOL", "AMP"), count: 1, lines: [4] },
+                { error: message("BLOOD", "KLEPNE", "AMP"), count: 1, lines: [7] },
+            ]);
+        });
+
+        it("does not throw when rows and lines differ in number: the missing line is reported as 0", () => {
+            const rows = [[{ key: "SPECIMEN", type: "string" as const, value: "URINE" }]];
+
+            expect(() => checkSpecimenPathogenFromDataColumns(rows, allowed, [])).not.toThrow();
+            expect(checkSpecimenPathogenFromDataColumns(rows, allowed, [])[0]?.lines).toEqual([0]);
         });
     });
 

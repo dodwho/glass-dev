@@ -56,6 +56,7 @@ const dataSet: DataSet = {
 
 function sampleRow(overrides: Partial<SampleData> = {}): SampleData {
     return {
+        line: 2,
         COUNTRY: "KOR",
         YEAR: 2025,
         SPECIMEN: "BLOOD",
@@ -125,7 +126,7 @@ describe("ImportSampleFile", () => {
     });
 
     it("blocks a count that is not a whole number 0 or higher, before saving anything", async () => {
-        const { run, save } = setup([sampleRow({ NUMSAMPLEDPATIENTS: NaN })]);
+        const { run, save } = setup([sampleRow({ NUMSAMPLEDPATIENTS: NaN, line: 5 })]); // lines 3 and 4 are blank
 
         const summary = await run();
 
@@ -134,7 +135,7 @@ describe("ImportSampleFile", () => {
             {
                 error: "NUMSAMPLEDPATIENTS must be a whole number 0 or higher, such as 0, 25 or 1,234",
                 count: 1,
-                lines: [1],
+                lines: [5],
             },
         ]);
     });
@@ -160,7 +161,10 @@ describe("ImportSampleFile", () => {
     });
 
     it("reports an unknown combination once, with every line it occurs on", async () => {
-        const { run } = setup([sampleRow({ AGEGROUP: "99+" }), sampleRow({ AGEGROUP: "99+", GENDER: "F " })]);
+        const { run } = setup([
+            sampleRow({ AGEGROUP: "99+" }),
+            sampleRow({ AGEGROUP: "99+", GENDER: "F ", line: 4 }), // line 3 is blank
+        ]);
 
         const summary = await run();
 
@@ -169,7 +173,7 @@ describe("ImportSampleFile", () => {
             {
                 error: 'Combination of Specimen, gender, origin, age group not found for codes: "BLOOD,F,A,99+"',
                 count: 2,
-                lines: [1, 2],
+                lines: [2, 4],
             },
         ]);
     });

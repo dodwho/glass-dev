@@ -52,6 +52,9 @@ export {
     AMR_GLASS_AMC_TET_PRODUCT_REGISTER,
 };
 
+/** The products read from a file, and the file line of each (lines[i] is the line of teis[i]). */
+type FileTeis = { teis: TrackerTrackedEntity[]; lines: number[] };
+
 export class ImportAMCProductLevelData {
     constructor(
         private excelRepository: ExcelRepository,
@@ -128,14 +131,14 @@ export class ImportAMCProductLevelData {
                                     orgUnitName,
                                     period,
                                     allCountries
-                                ).flatMap(entities => {
-                                    if (!entities.length)
+                                ).flatMap(fileTeis => {
+                                    if (!fileTeis.teis.length)
                                         return Future.error("The file is empty or failed while reading the file.");
                                     console.log(
                                         "Mapped Tracked Entities from AMC Product Data, validating TEIs and Events..."
                                     );
                                     return this.validateTEIsAndEvents(
-                                        entities,
+                                        fileTeis,
                                         orgUnitId,
                                         orgUnitName,
                                         period,
@@ -274,14 +277,14 @@ export class ImportAMCProductLevelData {
                                 orgUnitName,
                                 period,
                                 allCountries
-                            ).flatMap(entities => {
-                                if (!entities.length)
+                            ).flatMap(fileTeis => {
+                                if (!fileTeis.teis.length)
                                     return Future.error("The file is empty or failed while reading the file.");
                                 console.log(
                                     "Mapped Tracked Entities from AMC Product Data, validating TEIs and Events..."
                                 );
                                 return this.validateTEIsAndEvents(
-                                    entities,
+                                    fileTeis,
                                     orgUnitId,
                                     orgUnitName,
                                     period,
@@ -369,7 +372,7 @@ export class ImportAMCProductLevelData {
         orgUnitName: string,
         period: string,
         allCountries: Country[]
-    ): FutureData<TrackerTrackedEntity[]> {
+    ): FutureData<FileTeis> {
         return this.trackerRepository
             .getProgramMetadata(AMC_PRODUCT_REGISTER_PROGRAM_ID, AMC_RAW_PRODUCT_CONSUMPTION_STAGE_ID)
             .flatMap(metadata => {
@@ -489,12 +492,13 @@ export class ImportAMCProductLevelData {
                     return entity;
                 });
                 console.log("Total TEIs mapped for import:", trackedEntities.length);
-                return Future.success(trackedEntities);
+                const lines = amcProductData.trackedEntityInstances.map(tei => tei.line ?? -1);
+                return Future.success({ teis: trackedEntities, lines });
             });
     }
 
     private validateTEIsAndEvents(
-        teis: TrackerTrackedEntity[],
+        { teis, lines }: FileTeis,
         orgUnitId: string,
         orgUnitName: string,
         period: string,
@@ -502,30 +506,40 @@ export class ImportAMCProductLevelData {
         allCountries: Country[]
     ): FutureData<ValidationResult> {
         //1. Before running validations, add ids to tei, enrollement and event so thier relationships can be processed.
+        //   A TEI's id is its line in the file, so the checks can report that line.
         const teisWithId = teis?.map((tei, teiIndex) => {
+            const line = String(lines[teiIndex]);
             const enrollmentsWithId = tei.enrollments?.map((enrollment, enrollmentIndex) => {
                 const eventsWithIds = enrollment.events.map((ev, eventIndex) => {
                     return {
                         ...ev,
                         event: eventIndex.toString(),
                         enrollment: enrollmentIndex.toString(),
-                        trackedEntity: teiIndex.toString(),
+                        trackedEntity: line,
                     };
                 });
                 return { ...enrollment, enrollment: enrollmentIndex.toString(), events: eventsWithIds };
             });
 
-            return { ...tei, enrollments: enrollmentsWithId, trackedEntity: teiIndex.toString() };
+            return { ...tei, enrollments: enrollmentsWithId, trackedEntity: line };
         });
 
-        //2. Run Program Rule Validations
+        //2. Run Program Rule Validations. The rules get the TEIs without ids, as before: a TEI id would let their
+        //   ASSIGN actions change the TEIs. Only each event gets an id, its TEI's line, which a rule error reports.
         const programRuleValidations = new ProgramRuleValidationForBLEventProgram(this.programRulesMetadataRepository);
+        const teisForRules = teis.map((tei, teiIndex) => ({
+            ...tei,
+            enrollments: tei.enrollments?.map(enrollment => ({
+                ...enrollment,
+                events: enrollment.events.map(ev => ({ ...ev, event: String(lines[teiIndex]) })),
+            })),
+        }));
 
         //3. Run Custom AMC Product Validations
         const customValidations = new CustomValidationsAMCProductData(this.atcRepository, this.amcProductRepository);
 
         return Future.joinObj({
-            programRuleValidationResults: programRuleValidations.getValidatedTeisAndEvents(programId, [], teis),
+            programRuleValidationResults: programRuleValidations.getValidatedTeisAndEvents(programId, [], teisForRules),
             customRuleValidationsResults: customValidations.getValidatedEvents(
                 teisWithId,
                 orgUnitId,

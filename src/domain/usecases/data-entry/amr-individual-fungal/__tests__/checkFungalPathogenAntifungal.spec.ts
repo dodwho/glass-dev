@@ -6,7 +6,7 @@ function row(values: Record<string, string>): CustomDataColumns {
 }
 
 function isRejected(values: Record<string, string>): boolean {
-    return checkFungalPathogenAntifungal([row(values)], 2).length > 0;
+    return checkFungalPathogenAntifungal([row(values)], [2]).length > 0;
 }
 
 describe("checkFungalPathogenAntifungal", () => {
@@ -43,8 +43,8 @@ describe("checkFungalPathogenAntifungal", () => {
             row({ PATHOGEN: "ESCCOL", ANTIBIOTIC: "", RESULTETESTSIR: "I" }),
         ];
 
-        expect(checkFungalPathogenAntifungal(rows, 10)).toEqual([
-            { error: FUNGAL_COMBINATION_ERROR, count: 2, lines: [10, 12] },
+        expect(checkFungalPathogenAntifungal(rows, [10, 12, 13])).toEqual([
+            { error: FUNGAL_COMBINATION_ERROR, count: 2, lines: [10, 13] },
         ]);
     });
 });

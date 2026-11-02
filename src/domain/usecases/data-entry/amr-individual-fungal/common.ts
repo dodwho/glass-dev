@@ -1,6 +1,9 @@
 import _ from "lodash";
 import { Country } from "../../../entities/Country";
-import { CustomDataColumns } from "../../../entities/data-entry/amr-individual-fungal-external/RISIndividualFungalData";
+import {
+    CustomDataColumns,
+    withLines,
+} from "../../../entities/data-entry/amr-individual-fungal-external/RISIndividualFungalData";
 import { Future, FutureData } from "../../../entities/Future";
 import { getTEAValueFromOrganisationUnitCountryEntry } from "../utils/getTEAValueFromOrganisationUnitCountryEntry";
 import { ConsistencyError, ImportSummary } from "../../../entities/data-entry/ImportSummary";
@@ -125,15 +128,14 @@ export function mapIndividualFungalDataItemsToEntities(
 }
 
 /**
- * File line of every tracked entity, enrollment and event id of entities built from consecutive file rows,
+ * File line of every tracked entity, enrollment and event id (lines[i] is the file line of trackedEntities[i]),
  * so errors DHIS2 reports against any of those objects can be traced back to the row.
  */
 export function getLineNumbersByTrackerId(
     trackedEntities: TrackerTrackedEntity[],
-    firstLine: number
+    lines: number[]
 ): { id: Id; lineNo: number }[] {
-    return trackedEntities.flatMap((trackedEntity, index) => {
-        const lineNo = firstLine + index;
+    return withLines(trackedEntities, lines).flatMap(({ item: trackedEntity, line: lineNo }) => {
         return [
             trackedEntity.trackedEntity,
             ...trackedEntity.enrollments.flatMap(enrollment => [
@@ -150,11 +152,11 @@ export function runCustomValidations(
     risIndividualFungalDataItems: CustomDataColumns[],
     orgUnit: string,
     period: string,
-    fileLineStart = 2
+    lines: number[]
 ): FutureData<ImportSummary> {
+    const numberedItems = withLines(risIndividualFungalDataItems, lines);
     // Step 1: date format validation across all rows — collect every bad cell before blocking
-    const dateFormatErrors = risIndividualFungalDataItems.flatMap((dataItem, index) => {
-        const line = fileLineStart + index;
+    const dateFormatErrors = numberedItems.flatMap(({ item: dataItem, line }) => {
         const row: Record<string, string> = Object.fromEntries(
             dataItem
                 .filter(item => item.value !== undefined && item.value !== null)
@@ -206,8 +208,7 @@ export function runCustomValidations(
                     checkMandatoryAttribute(dataItem, column)
         ),
     ];
-    const businessErrors = risIndividualFungalDataItems.flatMap((dataItem, index) => {
-        const line = fileLineStart + index;
+    const businessErrors = numberedItems.flatMap(({ item: dataItem, line }) => {
         return validations.map(validation => {
             const error = validation(dataItem);
             if (error) {

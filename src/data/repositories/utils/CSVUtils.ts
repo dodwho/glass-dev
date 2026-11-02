@@ -162,20 +162,40 @@ export async function getRowCountAndSelectDistinctFromCsv<T extends string[]>(
     });
 }
 
+// LINE_NOTE: PapaParse is told to keep blank lines (skipEmptyLines: false) only so every record can be counted:
+// the file line of a record is its position + 1 (line 1 is the header). A blank line comes back as a record with
+// one empty field, which is exactly what skipEmptyLines: true used to drop, so it is dropped here instead and the
+// same rows reach the import as before. Limit: a quoted cell that spans several lines counts as one line.
+function isBlankRecord(row: Record<string, string>): boolean {
+    const values = Object.values(row);
+    return values.length === 1 && values[0] === "";
+}
+
+/**
+ * Blank lines (and a byte order mark) at the top of the file, before the header. With skipEmptyLines: false PapaParse
+ * would take the first of them as the header, so they are cut off before parsing and counted as lines (LINE_NOTE).
+ */
+function splitLeadingBlankLines(text: string): { blankLines: number; rest: string } {
+    const leading = /^\uFEFF?(?:\r\n|\r|\n)+/.exec(text)?.[0] ?? "";
+    return { blankLines: leading.match(/\r\n|\r|\n/g)?.length ?? 0, rest: text.slice(leading.length) };
+}
+
 /**
  * Parses a CSV Blob in chunks, transforming each row according to the provided dataColumns specification.
- * Processes the CSV file in chunks and calls the onChunk callback for each chunk.
+ * Processes the CSV file in chunks and calls the onChunk callback for each chunk, with the file line of each row.
  */
 export async function parseCsvBlobInChunks<T>(
     dataColumns: Array<{ key: string; type: "string" | "number" }>,
     fileOrBlob: Blob | File,
     chunkSize = CSV_DEFAULT_CHUNK_SIZE,
-    /** Callback to process each chunk. Return false to stop processing following chunks */
-    onChunk: (chunk: T[]) => Promise<boolean>
+    /** Callback to process each chunk; lines[i] is the file line of chunk[i]. Return false to stop processing following chunks */
+    onChunk: (chunk: T[], lines: number[]) => Promise<boolean>
 ): Promise<void> {
     consoleLogger.debug(`Starting to parse CSV in chunks of size ${chunkSize}.`);
     return new Promise<void>((resolve, reject) => {
         let currentChunk: T[] = [];
+        let currentLines: number[] = [];
+        let recordCount = 0;
         let shouldContinue = true;
         // Terminal state: set once the stream is finished for good — because onChunk asked to
         // stop (returned false), threw, or the parser errored. PapaParse still fires `complete`
@@ -194,23 +214,34 @@ export async function parseCsvBlobInChunks<T>(
             const threshold = flushRemainder ? 1 : chunkSize;
             while (currentChunk.length >= threshold && shouldContinue) {
                 const chunkToProcess = currentChunk.slice(0, chunkSize);
+                const linesToProcess = currentLines.slice(0, chunkSize);
                 currentChunk = currentChunk.slice(chunkSize);
-                shouldContinue = await onChunk(chunkToProcess);
+                currentLines = currentLines.slice(chunkSize);
+                shouldContinue = await onChunk(chunkToProcess, linesToProcess);
             }
         };
 
         Papa.parse<Record<string, string>>(readable, {
             worker: true,
             header: true,
-            skipEmptyLines: true,
+            skipEmptyLines: false,
+            beforeFirstChunk: text => {
+                const { blankLines, rest } = splitLeadingBlankLines(text);
+                recordCount = blankLines;
+                return rest;
+            },
             chunk: async (results, parser) => {
                 if (isTerminated) return;
                 try {
                     consoleLogger.debug(`Processing CSV chunk with ${results.data.length} rows.`);
 
+                    // Number every record, blank ones included, then keep only the non-blank rows (LINE_NOTE).
+                    const numberedRecords = results.data.map(row => ({ row, line: ++recordCount + 1 }));
+                    const keptRecords = numberedRecords.filter(({ row }) => !isBlankRecord(row));
+
                     // Transform CSV rows to the desired format
                     consoleLogger.debug(`Transforming CSV rows according to dataColumns specification.`);
-                    const transformedRows = results.data.map(row => {
+                    const transformedRows = keptRecords.map(({ row }) => {
                         const data = dataColumns.map(column => {
                             if (column.type === "string") {
                                 return {
@@ -231,6 +262,7 @@ export async function parseCsvBlobInChunks<T>(
 
                     consoleLogger.debug(`Adding ${transformedRows.length} transformed rows to current chunk.`);
                     currentChunk.push(...transformedRows);
+                    currentLines.push(...keptRecords.map(({ line }) => line));
 
                     // Process full chunks as soon as the buffer reaches the desired size,
                     // draining it back below the limit so it never grows unbounded.

@@ -2,6 +2,8 @@ import { RISData } from "./RISData";
 import { SampleData } from "./SampleData";
 
 export interface ExternalData {
+    /** Line of the row in the uploaded file (header = line 1), as the user sees it in Excel */
+    line: number;
     COUNTRY: string;
     YEAR: number;
     SPECIMEN: string;

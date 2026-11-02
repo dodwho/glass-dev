@@ -6,13 +6,13 @@ import { ConsistencyError } from "../../../entities/data-entry/ImportSummary";
 
 export function checkBatchId(risData: (RISData | SampleData)[], batchId: string): ConsistencyError[] {
     const errors = _(
-        risData.map((item, index) => {
+        risData.map(item => {
             if (item.BATCHIDDS !== batchId) {
                 return {
                     error: i18n.t(
                         `Batchid is different: Selectd batchId to upload: ${batchId}, batchId in file: ${item.BATCHIDDS}`
                     ),
-                    line: index + 1,
+                    line: item.line,
                 };
             }
         })

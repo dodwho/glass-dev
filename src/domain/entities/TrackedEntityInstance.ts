@@ -8,6 +8,8 @@ import { Relationship } from "./Relationship";
 export interface TrackedEntityInstance {
     program: Ref;
     id: Id;
+    /** Line in the uploaded file; set only when read from a file. */
+    line?: number;
     orgUnit: Ref;
     disabled: boolean;
     attributeValues: AttributeValue[];

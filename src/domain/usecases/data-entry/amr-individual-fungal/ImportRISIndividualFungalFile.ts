@@ -25,9 +25,6 @@ export const AMRIProgramID = AMR_INDIVIDUAL_PROGRAM_ID;
 export const AMRDataProgramStageId = AMR_DATA_PROGRAM_STAGE_ID;
 export const AMRCandidaProgramStageId = AMR_FUNGAL_PROGRAM_STAGE_ID;
 
-// Line 1 of the file is the header row.
-const FIRST_DATA_LINE = 2;
-
 export class ImportRISIndividualFungalFile {
     constructor(
         private risIndividualFungalRepository: RISIndividualFungalDataRepository,
@@ -64,27 +61,23 @@ export class ImportRISIndividualFungalFile {
                 : AMRCandidaProgramStageId;
 
             return Future.joinObj({
-                rows: this.risIndividualFungalRepository.get(dataColumns, inputFile),
+                fileRows: this.risIndividualFungalRepository.get(dataColumns, inputFile),
                 module: this.moduleRepository.getByName(moduleName),
                 programMetadata: this.trackerRepository.getProgramMetadata(programId, programStageId),
-            }).flatMap(({ rows, module, programMetadata }) =>
-                validateRISIndividualFungalRows(
-                    rows,
-                    {
-                        countryCode,
-                        period,
-                        programStageId,
-                        programMetadata,
-                        specimenPathogen: module.consistencyChecks?.specimenPathogen,
-                    },
-                    FIRST_DATA_LINE
-                ).flatMap(blockingErrors => {
+            }).flatMap(({ fileRows, module, programMetadata }) =>
+                validateRISIndividualFungalRows(fileRows, {
+                    countryCode,
+                    period,
+                    programStageId,
+                    programMetadata,
+                    specimenPathogen: module.consistencyChecks?.specimenPathogen,
+                }).flatMap(blockingErrors => {
                     if (blockingErrors.length > 0) {
                         return Future.success(getDefaultErrorImportSummary({ blockingErrors }));
                     }
 
                     return mapIndividualFungalDataItemsToEntities(
-                        rows,
+                        fileRows.rows,
                         orgUnit,
                         programId,
                         programStageId,
@@ -97,7 +90,7 @@ export class ImportRISIndividualFungalFile {
                             .import({ trackedEntities }, { action: action, async: true })
                             .flatMap(response =>
                                 mapToImportSummary(response, "trackedEntity", this.metadataRepository, {
-                                    eventIdLineNoMap: getLineNumbersByTrackerId(trackedEntities, FIRST_DATA_LINE),
+                                    eventIdLineNoMap: getLineNumbersByTrackerId(trackedEntities, fileRows.lines),
                                 })
                             )
                             .flatMap(summary =>

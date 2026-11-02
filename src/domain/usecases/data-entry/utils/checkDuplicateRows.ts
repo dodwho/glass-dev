@@ -5,9 +5,9 @@ import { SampleData } from "../../../entities/data-entry/amr-external/SampleData
 import { ConsistencyError } from "../../../entities/data-entry/ImportSummary";
 
 export function checkDuplicateRowsRIS(fileData: RISData[]): ConsistencyError[] {
-    const concantRowIdentifiers = fileData.map((item, index) => {
+    const concantRowIdentifiers = fileData.map(item => {
         return {
-            line: index + 1,
+            line: item.line,
             rowIdentifier: `${item.SPECIMEN}, ${item.PATHOGEN}, ${item.GENDER}, ${item.ORIGIN}, ${item.AGEGROUP}, ${item.ANTIBIOTIC}, ${item.BATCHIDDS}`,
         };
     });
@@ -27,9 +27,9 @@ export function checkDuplicateRowsRIS(fileData: RISData[]): ConsistencyError[] {
 }
 
 export function checkDuplicateRowsSAMPLE(fileData: SampleData[]): ConsistencyError[] {
-    const concantRowIdentifiers = fileData.map((item, index) => {
+    const concantRowIdentifiers = fileData.map(item => {
         return {
-            line: index + 1,
+            line: item.line,
             rowIdentifier: `${item.SPECIMEN}, ${item.GENDER}, ${item.ORIGIN}, ${item.AGEGROUP}, ${item.BATCHIDDS}`,
         };
     });

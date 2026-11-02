@@ -67,6 +67,13 @@ export class SpreadsheetXlsxDataSource implements SpreadsheetDataSource {
     }
 }
 
+// LINE_NOTE: sheet_to_json drops blank rows but keeps each row's true 0-based position in a hidden,
+// non-enumerable __rowNum__ (header = row 0), so the file line of a row read here is __rowNum__ + 1.
+// Counting rows (index + 1) is wrong as soon as a blank row sits above.
+export function getFileLine(row: Row<string>): number {
+    return (row as unknown as { __rowNum__: number }).__rowNum__ + 1;
+}
+
 // See READ_OPTIONS_NOTE and ENCODING_NOTE above.
 function readWorkbook(data: ArrayBuffer): XLSX.WorkBook {
     const text = decodeUtf8Text(data);

@@ -83,7 +83,13 @@ export class ImportRISFile {
 
                 const blockingCategoryOptionConsistencyErrors: ConsistencyError[] =
                     groupLineErrors(blockingCategoryOptionErrors);
-                const copyCheck = checkCopiedBatch(rowValues, storedValues, dataSet_CC, batchId);
+                const copyCheck = checkCopiedBatch(
+                    rowValues,
+                    risDataItems.map(item => item.line),
+                    storedValues,
+                    dataSet_CC,
+                    batchId
+                );
                 const withCopyWarnings = (summary: ImportSummary): ImportSummary => ({
                     ...summary,
                     nonBlockingErrors: [...summary.nonBlockingErrors, ...copyCheck.warnings],
