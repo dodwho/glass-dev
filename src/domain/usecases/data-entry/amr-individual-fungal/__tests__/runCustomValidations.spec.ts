@@ -13,24 +13,36 @@ function row(sampleDate: string): CustomDataColumns {
 
 describe("runCustomValidations date errors", () => {
     it("reports one error per column and kind of problem, with every offending line", async () => {
+        // The file has a blank line after the first row, so the rows sit on lines 2, 4, 5 and 6.
         const summary = await runCustomValidations(
             [row("6/29/2024"), row("2024-03-01"), row("1/2/2024"), row("2024-02-30")],
             "CPV",
             "2024",
-            2
+            [2, 4, 5, 6]
         ).toPromise();
 
         expect(summary.blockingErrors).toEqual([
             {
                 error: 'Invalid date format in column "SAMPLE_DATE". Expected format: YYYY-MM-DD (e.g., 2024-09-23). Please update your file and re-upload.',
                 count: 2,
-                lines: [2, 4],
+                lines: [2, 5],
             },
             {
                 error: 'Invalid date in column "SAMPLE_DATE": the date does not exist on the calendar. Please correct it and re-upload.',
                 count: 1,
-                lines: [5],
+                lines: [6],
             },
         ]);
+    });
+
+    it("reports the real file line of a business-rule error after a blank line", async () => {
+        const summary = await runCustomValidations(
+            [row("2024-03-01"), [...row("2024-03-01").slice(1), { key: "COUNTRY", type: "string", value: "XXX" }]],
+            "CPV",
+            "2024",
+            [2, 4]
+        ).toPromise();
+
+        expect(summary.blockingErrors.map(({ lines }) => lines)).toEqual([[4]]);
     });
 });

@@ -260,6 +260,7 @@ export class ExcelReader {
             const trackedEntityInstance: TrackedEntityInstance = {
                 program: { id: String(programId) },
                 id: String(teiId),
+                line: rowIdx,
                 orgUnit: { id: orgUnitId },
                 disabled: false,
                 attributeValues,

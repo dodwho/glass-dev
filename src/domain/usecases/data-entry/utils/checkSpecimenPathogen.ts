@@ -1,17 +1,22 @@
 import _ from "lodash";
 import i18n from "../../../../locales";
-import { CustomDataColumns } from "../../../entities/data-entry/amr-individual-fungal-external/RISIndividualFungalData";
+import {
+    CustomDataColumns,
+    withLines,
+} from "../../../entities/data-entry/amr-individual-fungal-external/RISIndividualFungalData";
 import { ConsistencyError } from "../../../entities/data-entry/ImportSummary";
 import { PATHOGEN_ANTIBIOTIC_MAP } from "../../../entities/GlassModule";
 
 type SpecimenPathogenChekable = {
+    line: number;
     SPECIMEN: string;
     PATHOGEN: string;
     ANTIBIOTIC: string;
 };
 
 function mapCustomDataColumnsToSpecimenPathogenAntibiotic(
-    customDataColumns: CustomDataColumns[]
+    customDataColumns: CustomDataColumns[],
+    lines: number[]
 ): SpecimenPathogenChekable[] {
     const getValue = (row: CustomDataColumns, key: keyof SpecimenPathogenChekable): string => {
         const element = row.find(el => el.key === key);
@@ -20,7 +25,8 @@ function mapCustomDataColumnsToSpecimenPathogenAntibiotic(
         }
         return "";
     };
-    return customDataColumns.map(row => ({
+    return withLines(customDataColumns, lines).map(({ item: row, line }) => ({
+        line,
         SPECIMEN: getValue(row, "SPECIMEN"),
         PATHOGEN: getValue(row, "PATHOGEN"),
         ANTIBIOTIC: getValue(row, "ANTIBIOTIC"),
@@ -30,19 +36,18 @@ function mapCustomDataColumnsToSpecimenPathogenAntibiotic(
 export function checkSpecimenPathogenFromDataColumns(
     dataColumns: CustomDataColumns[],
     specimenPathogenValidations: Record<string, PATHOGEN_ANTIBIOTIC_MAP[]>,
-    firstLine: number
+    lines: number[]
 ): ConsistencyError[] {
-    const data = mapCustomDataColumnsToSpecimenPathogenAntibiotic(dataColumns);
-    return checkSpecimenPathogen(data, specimenPathogenValidations, firstLine);
+    const data = mapCustomDataColumnsToSpecimenPathogenAntibiotic(dataColumns, lines);
+    return checkSpecimenPathogen(data, specimenPathogenValidations);
 }
 
 export function checkSpecimenPathogen(
     data: SpecimenPathogenChekable[],
-    specimenPathogenValidations: Record<string, PATHOGEN_ANTIBIOTIC_MAP[]>,
-    firstLine = 1
+    specimenPathogenValidations: Record<string, PATHOGEN_ANTIBIOTIC_MAP[]>
 ): ConsistencyError[] {
     const errors = _(
-        data.map((item, index) => {
+        data.map(item => {
             const allowPathogens = specimenPathogenValidations[item.SPECIMEN];
 
             const pathogenAntibiotics = allowPathogens?.find(pathogen => pathogen[item.PATHOGEN]);
@@ -52,7 +57,7 @@ export function checkSpecimenPathogen(
                     error: i18n.t(
                         `The specimen, pathogen, antibiotic combination you have provided is not allowed. Specimen ${item.SPECIMEN}, Pathogen ${item.PATHOGEN}, Antibiotic ${item.ANTIBIOTIC}`
                     ),
-                    line: index + firstLine,
+                    line: item.line,
                 };
             } else {
                 if (!pathogenAntibiotics?.[item.PATHOGEN]?.includes(item.ANTIBIOTIC)) {
@@ -60,7 +65,7 @@ export function checkSpecimenPathogen(
                         error: i18n.t(
                             `The specimen, pathogen, antibiotic combination you have provided is not allowed. Specimen ${item.SPECIMEN}, Pathogen ${item.PATHOGEN}, Antibiotic ${item.ANTIBIOTIC}`
                         ),
-                        line: index + firstLine,
+                        line: item.line,
                     };
                 }
             }

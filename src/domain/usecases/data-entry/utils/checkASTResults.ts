@@ -5,7 +5,7 @@ import { ConsistencyError } from "../../../entities/data-entry/ImportSummary";
 
 export function checkASTResults(risData: RISData[]): ConsistencyError[] {
     const errors = _(
-        risData.map((item, index) => {
+        risData.map(item => {
             if (
                 item.RESISTANT === null &&
                 item.INTERMEDIATE === null &&
@@ -16,7 +16,7 @@ export function checkASTResults(risData: RISData[]): ConsistencyError[] {
             ) {
                 return {
                     error: i18n.t(`The AST results provided are not valid (they are all empty)`),
-                    line: index + 1,
+                    line: item.line,
                 };
             }
         })

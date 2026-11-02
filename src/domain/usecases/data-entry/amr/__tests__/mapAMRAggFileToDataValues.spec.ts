@@ -46,6 +46,7 @@ function metadata(attributeCategoryCodes: string[], aocOptions: string[], dataEl
 describe("mapRISDataToDataValues", () => {
     const risMetadata = metadata(["PATHOGEN", "ANTIBIOTIC", "BATCHIDDS"], ["ESCCOL", "AMP", "DS1"], "RESISTANT");
     const row = {
+        line: 2,
         COUNTRY: "KOR",
         YEAR: 2025,
         BATCHIDDS: "DS1",
@@ -72,16 +73,17 @@ describe("mapRISDataToDataValues", () => {
 
     it("reports the file line of a code with no matching combo", () => {
         const { categoryOptionErrors } = mapRISDataToDataValues(
-            [{ ...row, RESISTANT: 1 }, { ...row, ANTIBIOTIC: "XXX", RESISTANT: 1 } as RISData],
+            [{ ...row, RESISTANT: 1 }, { ...row, line: 5, ANTIBIOTIC: "XXX", RESISTANT: 1 } as RISData],
+            // Lines 3 and 4 of the file are blank.
             risMetadata
         );
-        expect(categoryOptionErrors.map(error => error.line)).toEqual([2]);
+        expect(categoryOptionErrors.map(error => error.line)).toEqual([5]);
     });
 });
 
 describe("mapSampleDataToDataValues", () => {
     const sampleMetadata = metadata(["BATCHIDDS"], ["DS1"], "NUMSAMPLEDPATIENTS");
-    const row = { COUNTRY: "KOR", YEAR: 2025, BATCHIDDS: "DS1", ...demographicCells } as unknown as SampleData;
+    const row = { line: 2, COUNTRY: "KOR", YEAR: 2025, BATCHIDDS: "DS1", ...demographicCells } as unknown as SampleData;
 
     it("keeps a blank count blank, so nothing is stored for it", () => {
         const { dataValues } = mapSampleDataToDataValues([row], sampleMetadata);

@@ -3,7 +3,7 @@ import { RISData } from "../../../domain/entities/data-entry/amr-external/RISDat
 import { Future, FutureData } from "../../../domain/entities/Future";
 import { RISDataRepository } from "../../../domain/repositories/data-entry/RISDataRepository";
 import { Row } from "../../../domain/repositories/SpreadsheetXlsxRepository";
-import { SpreadsheetXlsxDataSource } from "../SpreadsheetXlsxDefaultRepository";
+import { getFileLine, SpreadsheetXlsxDataSource } from "../SpreadsheetXlsxDefaultRepository";
 import {
     doesColumnExist,
     getNumberOrNull,
@@ -33,6 +33,7 @@ export class RISDataCSVDefaultRepository implements RISDataRepository {
     private mapSheetRowsToRISData(rows: Row<string>[]): RISData[] {
         return rows.map(row => {
             return {
+                line: getFileLine(row),
                 COUNTRY: getTextValue(row, "COUNTRY"),
                 YEAR: getNumberValue(row, "YEAR"),
                 SPECIMEN: getTextValue(row, "SPECIMEN"),

@@ -6,13 +6,13 @@ import { ConsistencyError } from "../../../entities/data-entry/ImportSummary";
 
 export function checkYear(fileData: (RISData | SampleData)[], year: string): ConsistencyError[] {
     const errors = _(
-        fileData.map((item, index) => {
+        fileData.map(item => {
             if (item.YEAR.toString() !== year) {
                 return {
                     error: i18n.t(
                         `Year is different: Selected Data Submission Year : ${year}, Year in file: ${item.YEAR}`
                     ),
-                    line: index + 1,
+                    line: item.line,
                 };
             }
         })

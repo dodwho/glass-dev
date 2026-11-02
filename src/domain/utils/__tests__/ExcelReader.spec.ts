@@ -164,4 +164,28 @@ describe("ExcelReader, AMC product (tracker) template", () => {
             ["tei2", ""],
         ]);
     });
+
+    it("gives each product its line in the file, also after a row of empty cells", async () => {
+        const reader = fakeTrackerExcel(
+            {
+                "TEI Instances!A6": "tei1",
+                "TEI Instances!F6": "P1",
+                "TEI Instances!A7": "tei2",
+                "TEI Instances!F7": "P2",
+                "TEI Instances!F8": "",
+                "TEI Instances!A9": "tei3",
+                "TEI Instances!F9": "P3",
+            },
+            { "Validation!A1": "program", "TEI Instances!F5": "productId" }
+        );
+
+        const dataPackage = await reader.readTemplate(new TrackerProgramGenerated03(), "program");
+        if (dataPackage?.type !== "trackerPrograms") throw new Error("Expected a tracker data package");
+
+        expect(dataPackage.trackedEntityInstances.map(tei => [tei.id, tei.line])).toEqual([
+            ["tei1", 6],
+            ["tei2", 7],
+            ["tei3", 9],
+        ]);
+    });
 });

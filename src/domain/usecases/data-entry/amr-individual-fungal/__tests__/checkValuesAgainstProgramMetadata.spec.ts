@@ -25,22 +25,23 @@ describe("checkValuesAgainstProgramMetadata", () => {
             row({ HCF_TYPE: "SECARE", RESULTZONEVALUE: 0, RESULTMICVALUE: 0.25, AGE: "anything" }),
             row({ HCF_TYPE: "", RESULTZONEVALUE: undefined, RESULTMICVALUE: undefined, AGE: "" }),
         ];
-        expect(checkValuesAgainstProgramMetadata(rows, fields, 2)).toEqual([]);
+        expect(checkValuesAgainstProgramMetadata(rows, fields, [2, 3])).toEqual([]);
     });
 
-    it("rejects option codes that do not match exactly", () => {
+    it("rejects option codes that do not match exactly, reporting the real file line after a blank line", () => {
         const rows = [row({ HCF_TYPE: "SECCARE" }), row({ HCF_TYPE: "secare" }), row({ HCF_TYPE: "SECCARE" })];
 
-        expect(checkValuesAgainstProgramMetadata(rows, fields, 2)).toEqual([
+        // The file has a blank line between the first and second rows, so the rows sit on lines 2, 4 and 5.
+        expect(checkValuesAgainstProgramMetadata(rows, fields, [2, 4, 5])).toEqual([
             {
                 error: 'HCF_TYPE: "SECCARE" is not an allowed code (codes are case-sensitive). Allowed codes: PRCARE, SECARE',
                 count: 2,
-                lines: [2, 4],
+                lines: [2, 5],
             },
             {
                 error: 'HCF_TYPE: "secare" is not an allowed code (codes are case-sensitive). Allowed codes: PRCARE, SECARE',
                 count: 1,
-                lines: [3],
+                lines: [4],
             },
         ]);
     });
@@ -57,7 +58,7 @@ describe("checkValuesAgainstProgramMetadata", () => {
         const errors = checkValuesAgainstProgramMetadata(
             [row({ RESULTMICSIR: "SDD" }), row({ RESULTMICSIR: "sdd" }), row({ RESULTMICSIR: "X" })],
             sirFields,
-            2
+            [2, 3, 4]
         );
 
         expect(errors.map(({ error, lines }) => [error, lines])).toEqual([
@@ -77,7 +78,7 @@ describe("checkValuesAgainstProgramMetadata", () => {
         const errors = checkValuesAgainstProgramMetadata(
             [row({ RESULTZONEVALUE: 5.5 }), row({ RESULTZONEVALUE: -1 }), row({ RESULTZONEVALUE: 12 })],
             fields,
-            2
+            [2, 3, 4]
         );
         expect(errors.map(({ error, lines }) => [error, lines])).toEqual([
             ['RESULTZONEVALUE: "5.5" must be a whole number of zero or more', [2]],
@@ -86,7 +87,7 @@ describe("checkValuesAgainstProgramMetadata", () => {
     });
 
     it("rejects text in a number field", () => {
-        const errors = checkValuesAgainstProgramMetadata([row({ RESULTMICVALUE: "<0.5" })], fields, 7);
+        const errors = checkValuesAgainstProgramMetadata([row({ RESULTMICVALUE: "<0.5" })], fields, [7]);
         expect(errors).toEqual([{ error: 'RESULTMICVALUE: "<0.5" is not a valid number', count: 1, lines: [7] }]);
     });
 });

@@ -1,4 +1,4 @@
-import { CustomDataColumns } from "../../../entities/data-entry/amr-individual-fungal-external/RISIndividualFungalData";
+import { FileRows } from "../../../entities/data-entry/amr-individual-fungal-external/RISIndividualFungalData";
 import { ConsistencyError, mergeConsistencyErrors } from "../../../entities/data-entry/ImportSummary";
 import { FutureData } from "../../../entities/Future";
 import { PATHOGEN_ANTIBIOTIC_MAP } from "../../../entities/GlassModule";
@@ -23,25 +23,24 @@ export type RISIndividualFungalValidationContext = {
 /**
  * Every check a RIS individual/fungal file must pass before any of it is sent to DHIS2. Used by both the
  * in-browser upload and the async upload server so a file gets the same result whichever way it is imported.
- * Each row is checked on its own, so a file can be validated in chunks; `firstLine` is the file line of rows[0].
+ * Each row is checked on its own, so a file can be validated in chunks; `lines[i]` is the file line of `rows[i]`.
  */
 export function validateRISIndividualFungalRows(
-    rows: CustomDataColumns[],
-    context: RISIndividualFungalValidationContext,
-    firstLine: number
+    { rows, lines }: FileRows,
+    context: RISIndividualFungalValidationContext
 ): FutureData<ConsistencyError[]> {
     const { countryCode, period, programStageId, programMetadata, specimenPathogen } = context;
 
-    return runCustomValidations(rows, countryCode, period, firstLine).map(customValidation =>
+    return runCustomValidations(rows, countryCode, period, lines).map(customValidation =>
         mergeConsistencyErrors(
             customValidation.blockingErrors,
             checkValuesAgainstProgramMetadata(
                 rows,
                 [...programMetadata.programAttributes, ...programMetadata.programStageDataElements],
-                firstLine
+                lines
             ),
-            specimenPathogen ? checkSpecimenPathogenFromDataColumns(rows, specimenPathogen, firstLine) : [],
-            programStageId === AMR_FUNGAL_PROGRAM_STAGE_ID ? checkFungalPathogenAntifungal(rows, firstLine) : []
+            specimenPathogen ? checkSpecimenPathogenFromDataColumns(rows, specimenPathogen, lines) : [],
+            programStageId === AMR_FUNGAL_PROGRAM_STAGE_ID ? checkFungalPathogenAntifungal(rows, lines) : []
         )
     );
 }

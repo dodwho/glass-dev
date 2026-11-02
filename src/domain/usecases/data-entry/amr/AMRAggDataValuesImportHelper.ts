@@ -79,12 +79,11 @@ export class AMRAggDataValuesImportHelper {
             //console.log("dataElementCC: ", AMRAggDataValuesImportHelper.metadataCache.dataElement_CC);
             try {
                 const [attributeOptionCombo, categoryOptionCombo] = await Promise.all([
-                    this.getAttributeOptionComboId(data, dataSetAttrCombo, index, blockingErrors),
+                    this.getAttributeOptionComboId(data, dataSetAttrCombo, blockingErrors),
                     this.getCategoryOptionComboId(
                         data,
                         dataElement,
                         AMRAggDataValuesImportHelper.metadataCache.dataElement_CC,
-                        index,
                         blockingErrors
                     ),
                 ]);
@@ -109,7 +108,7 @@ export class AMRAggDataValuesImportHelper {
             }
         };
 
-        const risDataPromises = dataItems.map(async (risData, risIndex) => {
+        const risDataPromises = dataItems.map(async risData => {
             const dataElementPromises = dataSet.dataElements.map(async (dataElement, index) => {
                 //await semaphore.acquire()
                 try {
@@ -122,7 +121,7 @@ export class AMRAggDataValuesImportHelper {
                     blockingErrors.push({
                         error: errorMessage,
                         count: 1,
-                        lines: [risIndex + 1],
+                        lines: [risData.line],
                     });
                     throw new Error(errorMessage);
                 } finally {
@@ -157,7 +156,6 @@ export class AMRAggDataValuesImportHelper {
     protected getAttributeOptionComboId(
         data: RISData | SampleData,
         dataSet_attr_combo: CategoryCombo,
-        index: number,
         blockingErrors: ConsistencyError[]
     ): string {
         try {
@@ -168,7 +166,7 @@ export class AMRAggDataValuesImportHelper {
                 getCategoryOptionComboByOptionCodes(dataSet_attr_combo, dataSetCategoryOptionValues);
 
             if (aocBlockingError !== "") {
-                blockingErrors.push({ error: aocBlockingError, count: 1, lines: [index + 1] });
+                blockingErrors.push({ error: aocBlockingError, count: 1, lines: [data.line] });
             }
             return attributeOptionComboId;
         } catch (error) {
@@ -181,7 +179,6 @@ export class AMRAggDataValuesImportHelper {
         data: RISData | SampleData,
         dataElement: DataElement,
         dataElement_CC: CategoryCombo,
-        index: number,
         blockingErrors: ConsistencyError[]
     ): string {
         try {
@@ -192,7 +189,7 @@ export class AMRAggDataValuesImportHelper {
             );
 
             if (ccoBlockingError !== "") {
-                blockingErrors.push({ error: ccoBlockingError, count: 1, lines: [index + 1] });
+                blockingErrors.push({ error: ccoBlockingError, count: 1, lines: [data.line] });
             }
 
             return categoryOptionComboId;

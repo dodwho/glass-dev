@@ -33,6 +33,9 @@ const atcCodeWithRoaOAndSaltDefault = "J01FA01";*/
 const CODE_PRODUCT_NOT_HAVE_ATC = "Z99ZZ99";
 const COMB_CODE_PRODUCT_NOT_HAVE_ATC = "Z99ZZ99_99";
 
+/** A product's line in the file: validateTEIsAndEvents gives each TEI its line as a temporary id. */
+const fileLine = (tei: TrackerTrackedEntity) => (tei.trackedEntity ? parseInt(tei.trackedEntity) : -1);
+
 export class CustomValidationsAMCProductData {
     constructor(private atcRepository: GlassATCRepository, private amcProductRepository: AMCProductDataRepository) {}
     public getValidatedEvents(
@@ -146,7 +149,7 @@ export class CustomValidationsAMCProductData {
                         error: i18n.t(
                             `Selected Country is incorrect: Selected country : ${countryName}, country in file: ${tei.orgUnit}`
                         ),
-                        line: tei.trackedEntity ? parseInt(tei.trackedEntity) + 6 : -1,
+                        line: fileLine(tei),
                     });
                 }
                 if (eventYear !== period) {
@@ -156,7 +159,7 @@ export class CustomValidationsAMCProductData {
                                 tei.enrollments?.[0]?.enrolledAt.split("T")[0]
                             }`
                         ),
-                        line: tei.trackedEntity ? parseInt(tei.trackedEntity) + 6 : -1,
+                        line: fileLine(tei),
                     });
                 }
                 if (atcCode) {
@@ -179,7 +182,7 @@ export class CustomValidationsAMCProductData {
                                 error: i18n.t(
                                     `ATC code specified in the file is not a valid level 5 ATC code : ${atcCode}`
                                 ),
-                                line: tei.trackedEntity ? parseInt(tei.trackedEntity) + 6 : -1,
+                                line: fileLine(tei),
                             });
                         }
                     } else {
@@ -197,7 +200,7 @@ export class CustomValidationsAMCProductData {
                             error: i18n.t(
                                 `Combination code specified in the file is not a valid combination code : ${combinationCode}`
                             ),
-                            line: tei.trackedEntity ? parseInt(tei.trackedEntity) + 6 : -1,
+                            line: fileLine(tei),
                         });
                     }
                 }
@@ -209,7 +212,7 @@ export class CustomValidationsAMCProductData {
                                 `Route of Administration specified in the file : ${roa} is not valid for given combination code : ${combinationCode}. 
                                 \n It should be ${validCombinationCode.ROA}`
                             ),
-                            line: tei.trackedEntity ? parseInt(tei.trackedEntity) + 6 : -1,
+                            line: fileLine(tei),
                         });
                     }
                 }
@@ -219,7 +222,7 @@ export class CustomValidationsAMCProductData {
                 if (manufacturerCountryId && !productManufacturerCountry) {
                     curErrors.push({
                         error: i18n.t(`Manufacturer country code is incorrect: ${manufacturerCountryId}`),
-                        line: tei.trackedEntity ? parseInt(tei.trackedEntity) + 6 : -1,
+                        line: fileLine(tei),
                     });
                 }*/
 

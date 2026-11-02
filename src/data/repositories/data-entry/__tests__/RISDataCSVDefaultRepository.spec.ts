@@ -35,6 +35,18 @@ describe("RISDataCSVDefaultRepository", () => {
         ]);
     });
 
+    it("gives each row its line in the file, counting the header and the blank lines", async () => {
+        const row = (antibiotic: string) => `KOR,2025,BLOOD,ESCCOL,M,UNK,15<24,${antibiotic},3,0,3,10,0,0,DS1`;
+        const data = Buffer.from([HEADER, row("AMP"), "", "", row("CIP")].join("\n") + "\n") as unknown as ArrayBuffer;
+
+        const rows = await new RISDataCSVDefaultRepository().getFromArrayBuffer(data).toPromise();
+
+        expect(rows.map(({ ANTIBIOTIC, line }) => [ANTIBIOTIC, line])).toEqual([
+            ["AMP", 2],
+            ["CIP", 5],
+        ]);
+    });
+
     // A blank result is not a 0: the import decides what to store (review decision D1).
     it("reads a blank result cell as null", async () => {
         expect(

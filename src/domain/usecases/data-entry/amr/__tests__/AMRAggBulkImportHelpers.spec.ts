@@ -14,6 +14,7 @@ import { SampleDatasetImportHelper } from "../SampleDatasetImportHelper";
 // The helpers used by the historical bulk loader (bulkUploadAMRAggFiles.ts).
 
 const ris = (overrides: Partial<RISData> = {}): RISData => ({
+    line: 2,
     COUNTRY: "KOR",
     YEAR: 2025,
     SPECIMEN: "BLOOD",
@@ -34,6 +35,7 @@ const ris = (overrides: Partial<RISData> = {}): RISData => ({
 });
 
 const sample = (overrides: Partial<SampleData> = {}): SampleData => ({
+    line: 2,
     COUNTRY: "KOR",
     YEAR: 2025,
     SPECIMEN: "BLOOD",
@@ -65,25 +67,29 @@ function repositories<Row>(rows: Row[]) {
     };
 }
 
+/** The rows of a file with a header on line 1 and no blank lines. */
+const numbered = <T extends { line: number }>(rows: T[]): T[] =>
+    rows.map((row, index) => ({ ...row, line: index + 2 }));
+
 const expectedErrors = [
-    { error: "Year is different: Selected Data Submission Year : 2025, Year in file: 2024", count: 1, lines: [2] },
+    { error: "Year is different: Selected Data Submission Year : 2025, Year in file: 2024", count: 1, lines: [3] },
     {
         error: "Country is different: Selected Data Submission Country : KOR, Country in file: UGA",
         count: 1,
-        lines: [3],
+        lines: [4],
     },
-    expect.objectContaining({ count: 2, lines: [4, 5] }),
+    expect.objectContaining({ count: 2, lines: [5, 6] }),
 ];
 
 describe("bulk loader import helpers", () => {
     it("RIS: blocks rows in another year or country and duplicate rows, and writes nothing", async () => {
-        const rows = [
+        const rows = numbered([
             ris(),
             ris({ YEAR: 2024, ANTIBIOTIC: "CIP" }),
             ris({ COUNTRY: "UGA", ANTIBIOTIC: "MEM" }),
             ris({ ANTIBIOTIC: "GEN" }),
             ris({ ANTIBIOTIC: "GEN" }),
-        ];
+        ]);
         const repos = repositories(rows);
         const helper = await RISDataSetImportHelper.initialize(
             repos.fileRepository as unknown as RISDataRepository,
@@ -106,13 +112,13 @@ describe("bulk loader import helpers", () => {
     });
 
     it("SAMPLE: blocks rows in another year or country and duplicate rows, and writes nothing", async () => {
-        const rows = [
+        const rows = numbered([
             sample(),
             sample({ YEAR: 2024, AGEGROUP: "35-44" }),
             sample({ COUNTRY: "UGA", AGEGROUP: "45-54" }),
             sample({ AGEGROUP: "55-64" }),
             sample({ AGEGROUP: "55-64" }),
-        ];
+        ]);
         const repos = repositories(rows);
         const helper = await SampleDatasetImportHelper.initialize(
             repos.fileRepository as unknown as SampleDataRepository,

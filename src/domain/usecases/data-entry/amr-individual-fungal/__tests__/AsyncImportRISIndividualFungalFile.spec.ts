@@ -149,7 +149,7 @@ class FakeProgressRepository implements AsyncUploadProgressRepository {
     }
 }
 
-function setup(rows: CustomDataColumns[]) {
+function setup(rows: CustomDataColumns[], lines = rows.map((_row, index) => index + 2)) {
     const dhis2 = new FakeDhis2();
     const progress = new FakeProgressRepository();
     const saved: { summaries?: ImportSummary[]; eventListFileId?: Id } = {};
@@ -160,9 +160,10 @@ function setup(rows: CustomDataColumns[]) {
                 const run = (start: number): FutureData<void> =>
                     start >= rows.length
                         ? Future.success(undefined)
-                        : onChunk(rows.slice(start, start + chunkSize)).flatMap((next: boolean) =>
-                              next ? run(start + chunkSize) : Future.success(undefined)
-                          );
+                        : onChunk({
+                              rows: rows.slice(start, start + chunkSize),
+                              lines: lines.slice(start, start + chunkSize),
+                          }).flatMap((next: boolean) => (next ? run(start + chunkSize) : Future.success(undefined)));
                 return run(0);
             },
         } as unknown as RISIndividualFungalDataRepository,
@@ -235,6 +236,15 @@ describe("AsyncImportRISIndividualFungalFile", () => {
         expect(dhis2.importCalls).toBe(0);
         expect(progress.records.size).toBe(0);
         expect(data?.[0]?.blockingErrors).toEqual([expect.objectContaining({ count: 2, lines: [2, 4] })]);
+    });
+
+    it("reports the real file lines of blocked rows when the file has blank lines", async () => {
+        // Blank lines after the first and second rows: the rows sit on lines 2, 4 and 6.
+        const { run } = setup([row(1, "SECCARE"), row(2), row(3, "SECCARE")], [2, 4, 6]);
+
+        const { data } = await run();
+
+        expect(data?.[0]?.blockingErrors).toEqual([expect.objectContaining({ count: 2, lines: [2, 6] })]);
     });
 
     it("removes everything already imported when DHIS2 rejects a later chunk", async () => {

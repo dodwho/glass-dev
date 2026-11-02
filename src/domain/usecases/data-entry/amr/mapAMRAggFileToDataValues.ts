@@ -36,7 +36,7 @@ function mapRowsToDataValues<Row extends RISData | SampleData>(
     const { dataSet, dataSet_CC, dataElement_CC, orgUnits } = metadata;
     const categoryOptionErrors: { error: string; line: number }[] = [];
 
-    const dataValues = rows.flatMap((row, index) =>
+    const dataValues = rows.flatMap(row =>
         dataSet.dataElements.map(dataElement => {
             const dataSetCategoryOptionValues = dataSet_CC.categories.map(category =>
                 getCategoryValue(row, category.code)
@@ -45,12 +45,12 @@ function mapRowsToDataValues<Row extends RISData | SampleData>(
             const { categoryOptionComboId: attributeOptionCombo, error: aocBlockingError } =
                 getCategoryOptionComboByOptionCodes(dataSet_CC, dataSetCategoryOptionValues);
 
-            if (aocBlockingError !== "") categoryOptionErrors.push({ error: aocBlockingError, line: index + 1 });
+            if (aocBlockingError !== "") categoryOptionErrors.push({ error: aocBlockingError, line: row.line });
 
             const { categoryOptionComboId: categoryOptionCombo, error: ccoBlockingError } =
                 getCategoryOptionComboByDataElement(dataElement, dataElement_CC, row);
 
-            if (ccoBlockingError !== "") categoryOptionErrors.push({ error: ccoBlockingError, line: index + 1 });
+            if (ccoBlockingError !== "") categoryOptionErrors.push({ error: ccoBlockingError, line: row.line });
 
             return {
                 orgUnit: orgUnits.find(ou => ou.code === row.COUNTRY)?.id || "",

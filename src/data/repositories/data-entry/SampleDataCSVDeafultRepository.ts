@@ -2,7 +2,7 @@ import { SampleData } from "../../../domain/entities/data-entry/amr-external/Sam
 import { Future, FutureData } from "../../../domain/entities/Future";
 import { SampleDataRepository } from "../../../domain/repositories/data-entry/SampleDataRepository";
 import { Row } from "../../../domain/repositories/SpreadsheetXlsxRepository";
-import { SpreadsheetXlsxDataSource } from "../SpreadsheetXlsxDefaultRepository";
+import { getFileLine, SpreadsheetXlsxDataSource } from "../SpreadsheetXlsxDefaultRepository";
 import {
     doesColumnExist,
     getNumberValue,
@@ -38,6 +38,7 @@ export class SampleDataCSVDeafultRepository implements SampleDataRepository {
     private mapSheetRowsToSampleData(rows: Row<string>[]): SampleData[] {
         return rows.map(row => {
             return {
+                line: getFileLine(row),
                 COUNTRY: getTextValue(row, "COUNTRY"),
                 YEAR: getNumberValue(row, "YEAR"),
                 SPECIMEN: getTextValue(row, "SPECIMEN"),

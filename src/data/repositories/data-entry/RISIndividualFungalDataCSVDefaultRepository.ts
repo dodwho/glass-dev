@@ -4,12 +4,13 @@ import {
     CustomDataColumns,
     CustomDataElementNumber,
     CustomDataElementString,
+    FileRows,
 } from "../../../domain/entities/data-entry/amr-individual-fungal-external/RISIndividualFungalData";
 import { RISIndividualFungalDataRepository } from "../../../domain/repositories/data-entry/RISIndividualFungalDataRepository";
-import { Row } from "../../../domain/repositories/SpreadsheetXlsxRepository";
+import { Row, Spreadsheet } from "../../../domain/repositories/SpreadsheetXlsxRepository";
 import { AMR_INDIVIDUAL_FUNGAL_DATE_COLUMNS } from "../../../domain/usecases/data-entry/amr-individual-fungal/RISIndividualFungalFileValidations";
 import consoleLogger from "../../../utils/consoleLogger";
-import { SpreadsheetXlsxDataSource } from "../SpreadsheetXlsxDefaultRepository";
+import { getFileLine, SpreadsheetXlsxDataSource } from "../SpreadsheetXlsxDefaultRepository";
 import {
     doesColumnExist,
     getDateValue,
@@ -51,14 +52,18 @@ export class RISIndividualFungalDataCSVDefaultRepository implements RISIndividua
         });
     }
 
-    get(dataColumns: CustomDataColumns, file: File): FutureData<CustomDataColumns[]> {
-        return Future.fromPromise(new SpreadsheetXlsxDataSource().read(file)).map(spreadsheet => {
-            const sheet = spreadsheet.sheets[0]; //Only one sheet for AMR Individual & Fungal
+    private mapSheetRows(dataColumns: CustomDataColumns, spreadsheet: Spreadsheet): FileRows {
+        const sheetRows = spreadsheet.sheets[0]?.rows ?? []; //Only one sheet for AMR Individual & Fungal
+        return {
+            rows: sheetRows.map(row => this.mapRowToCustomDataColumns(dataColumns, row)),
+            lines: sheetRows.map(getFileLine),
+        };
+    }
 
-            const rows: CustomDataColumns[] =
-                sheet?.rows.map(row => this.mapRowToCustomDataColumns(dataColumns, row)) || [];
-            return rows;
-        });
+    get(dataColumns: CustomDataColumns, file: File): FutureData<FileRows> {
+        return Future.fromPromise(new SpreadsheetXlsxDataSource().read(file)).map(spreadsheet =>
+            this.mapSheetRows(dataColumns, spreadsheet)
+        );
     }
 
     validate(
@@ -125,45 +130,43 @@ export class RISIndividualFungalDataCSVDefaultRepository implements RISIndividua
         );
     }
 
-    getFromBlob(dataColumns: CustomDataColumns, blob: Blob): FutureData<CustomDataColumns[]> {
-        return Future.fromPromise(new SpreadsheetXlsxDataSource().readFromBlob(blob)).map(spreadsheet => {
-            const sheet = spreadsheet.sheets[0]; //Only one sheet for AMR Individual & Fungal
-
-            const rows: CustomDataColumns[] =
-                sheet?.rows.map(row => this.mapRowToCustomDataColumns(dataColumns, row)) || [];
-            return rows;
-        });
+    getFromBlob(dataColumns: CustomDataColumns, blob: Blob): FutureData<FileRows> {
+        return Future.fromPromise(new SpreadsheetXlsxDataSource().readFromBlob(blob)).map(spreadsheet =>
+            this.mapSheetRows(dataColumns, spreadsheet)
+        );
     }
 
     getFromBlobInChunks(
         dataColumns: CustomDataColumns,
         blob: Blob,
         chunkSize: number,
-        onChunk: (chunk: CustomDataColumns[]) => FutureData<boolean>
+        onChunk: (chunk: FileRows) => FutureData<boolean>
     ): FutureData<void> {
         if (isCsvFile(blob)) {
             return Future.fromPromise(
-                parseCsvBlobInChunks<CustomDataColumns>(dataColumns, blob, chunkSize, (chunk: CustomDataColumns[]) =>
-                    onChunk(chunk).toPromise()
+                parseCsvBlobInChunks<CustomDataColumns>(dataColumns, blob, chunkSize, (rows, lines) =>
+                    onChunk({ rows, lines }).toPromise()
                 )
             );
         } else {
             // xlsx (and other non-CSV) files are not streamed: read the whole file into memory as before,
             // then hand the rows to the caller in chunkSize slices so it gets the same chunked contract as CSV.
             consoleLogger.debug("Non-CSV file detected: reading it fully into memory before chunking rows.");
-            return this.getFromBlob(dataColumns, blob).flatMap(rows => this.emitRowsInChunks(rows, chunkSize, onChunk));
+            return this.getFromBlob(dataColumns, blob).flatMap(fileRows =>
+                this.emitRowsInChunks(fileRows, chunkSize, onChunk)
+            );
         }
     }
 
     private emitRowsInChunks(
-        rows: CustomDataColumns[],
+        fileRows: FileRows,
         chunkSize: number,
-        onChunk: (chunk: CustomDataColumns[]) => FutureData<boolean>
+        onChunk: (chunk: FileRows) => FutureData<boolean>
     ): FutureData<void> {
-        const chunk = rows.slice(0, chunkSize);
-        if (chunk.length === 0) return Future.success(undefined);
+        const chunk = { rows: fileRows.rows.slice(0, chunkSize), lines: fileRows.lines.slice(0, chunkSize) };
+        if (chunk.rows.length === 0) return Future.success(undefined);
 
-        const remainingRows = rows.slice(chunkSize);
+        const remainingRows = { rows: fileRows.rows.slice(chunkSize), lines: fileRows.lines.slice(chunkSize) };
         return onChunk(chunk).flatMap(shouldContinue => {
             if (!shouldContinue) return Future.success(undefined);
             return this.emitRowsInChunks(remainingRows, chunkSize, onChunk);

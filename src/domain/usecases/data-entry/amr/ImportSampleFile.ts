@@ -68,7 +68,7 @@ export class ImportSampleFile {
                 const duplicateRowErrors = checkDuplicateRowsSAMPLE(risDataItems);
                 const wholeNumberErrors = checkWholeNumbers(risDataItems, [...SAMPLE_COUNT_COLUMNS]);
 
-                const rowValues = risDataItems.map((risData, index) => {
+                const rowValues = risDataItems.map(risData => {
                     return dataSet.dataElements.map(dataElement => {
                         const dataSetCategoryOptionValues = dataSet_CC.categories.map(category =>
                             risData[category.code as keyof SampleData].toString()
@@ -78,13 +78,13 @@ export class ImportSampleFile {
                             getCategoryOptionComboByOptionCodes(dataSet_CC, dataSetCategoryOptionValues);
 
                         if (aocBlockingError !== "")
-                            blockingCategoryOptionErrors.push({ error: aocBlockingError, line: index + 1 });
+                            blockingCategoryOptionErrors.push({ error: aocBlockingError, line: risData.line });
 
                         const { categoryOptionComboId: categoryOptionCombo, error: ccoBlockingError } =
                             getCategoryOptionComboByDataElement(dataElement, dataElement_CC, risData);
 
                         if (ccoBlockingError !== "")
-                            blockingCategoryOptionErrors.push({ error: ccoBlockingError, line: index + 1 });
+                            blockingCategoryOptionErrors.push({ error: ccoBlockingError, line: risData.line });
 
                         const value = risData[dataElement.code as keyof SampleData]?.toString() || "";
 
@@ -104,7 +104,13 @@ export class ImportSampleFile {
 
                 const blockingCategoryOptionConsistencyErrors: ConsistencyError[] =
                     groupLineErrors(blockingCategoryOptionErrors);
-                const copyCheck = checkCopiedBatch(rowValues, storedValues, dataSet_CC, batchId);
+                const copyCheck = checkCopiedBatch(
+                    rowValues,
+                    risDataItems.map(item => item.line),
+                    storedValues,
+                    dataSet_CC,
+                    batchId
+                );
 
                 const allBlockingErrors =
                     action === "DELETE" //If delete, ignore consistency checks

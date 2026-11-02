@@ -1,5 +1,8 @@
 import _ from "lodash";
-import { CustomDataColumns } from "../../../entities/data-entry/amr-individual-fungal-external/RISIndividualFungalData";
+import {
+    CustomDataColumns,
+    withLines,
+} from "../../../entities/data-entry/amr-individual-fungal-external/RISIndividualFungalData";
 import { ConsistencyError } from "../../../entities/data-entry/ImportSummary";
 
 /** A tracked entity attribute or program stage data element, as returned by TrackerRepository.getProgramMetadata. */
@@ -52,7 +55,7 @@ function buildValueCheck(field: ProgramFieldMetadata): ValueCheck | undefined {
 export function checkValuesAgainstProgramMetadata(
     rows: CustomDataColumns[],
     fields: ProgramFieldMetadata[],
-    firstLine: number
+    fileLines: number[]
 ): ConsistencyError[] {
     const checksByColumn = _(fields)
         .map(field => ({ column: field.code, check: buildValueCheck(field) }))
@@ -63,7 +66,7 @@ export function checkValuesAgainstProgramMetadata(
 
     const linesByError = new Map<string, number[]>();
 
-    rows.forEach((row, index) => {
+    withLines(rows, fileLines).forEach(({ item: row, line }) => {
         const rowErrors = new Set<string>();
         row.forEach(({ key, value }) => {
             const checks = checksByColumn[key];
@@ -76,8 +79,8 @@ export function checkValuesAgainstProgramMetadata(
         });
         rowErrors.forEach(error => {
             const lines = linesByError.get(error);
-            if (lines) lines.push(firstLine + index);
-            else linesByError.set(error, [firstLine + index]);
+            if (lines) lines.push(line);
+            else linesByError.set(error, [line]);
         });
     });
 

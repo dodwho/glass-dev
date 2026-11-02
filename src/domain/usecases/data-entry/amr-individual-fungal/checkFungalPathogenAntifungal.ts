@@ -1,4 +1,7 @@
-import { CustomDataColumns } from "../../../entities/data-entry/amr-individual-fungal-external/RISIndividualFungalData";
+import {
+    CustomDataColumns,
+    withLines,
+} from "../../../entities/data-entry/amr-individual-fungal-external/RISIndividualFungalData";
 import { ConsistencyError } from "../../../entities/data-entry/ImportSummary";
 
 /*
@@ -50,7 +53,7 @@ function isNotAllowed(row: CustomDataColumns): boolean {
     return !!allowedAntifungals && hasValue(antifungal) && !allowedAntifungals.includes(String(antifungal));
 }
 
-export function checkFungalPathogenAntifungal(rows: CustomDataColumns[], firstLine: number): ConsistencyError[] {
-    const lines = rows.flatMap((row, index) => (isNotAllowed(row) ? [firstLine + index] : []));
+export function checkFungalPathogenAntifungal(rows: CustomDataColumns[], fileLines: number[]): ConsistencyError[] {
+    const lines = withLines(rows, fileLines).flatMap(({ item, line }) => (isNotAllowed(item) ? [line] : []));
     return lines.length > 0 ? [{ error: FUNGAL_COMBINATION_ERROR, count: lines.length, lines }] : [];
 }
