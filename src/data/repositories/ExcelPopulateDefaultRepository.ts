@@ -432,10 +432,21 @@ function getValue(cell: Cell): ExcelValue | undefined {
 
         // FIXME: There's an error with RichText.text()
         if (result === "undefined") return undefined;
-        return result;
+        return normalizeCellText(result);
     }
 
-    return value;
+    return typeof value === "string" ? normalizeCellText(value) : value;
+}
+
+/* xlsx-populate returns cell text as stored in the file, where Excel escapes characters as `_xHHHH_`
+   (a carriage return is `_x000D_`, a literal "_x" sequence is preceded by `_x005F_`). Decode them in one
+   pass, then turn each line break (with the spaces around it) into one space: GLASS values are single-line. */
+export function normalizeCellText(text: string): string {
+    return text
+        .replace(/_x([0-9A-Fa-f]{4})_/g, (_match, hex: string) => String.fromCharCode(parseInt(hex, 16)))
+        .replace(/[ \t]*[\r\n]+[ \t]*/g, (match, offset: number, whole: string) =>
+            offset === 0 || offset + match.length === whole.length ? "" : " "
+        );
 }
 
 type MergedCell = {
