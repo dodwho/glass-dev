@@ -3,9 +3,9 @@ import { TrackerEvent } from "../../../entities/TrackedEntityInstance";
 import { EGASP_MIC_NO_RESULT } from "./deriveEgaspMicValues";
 
 /**
- * EGASP "required if" checks, moved from the 21 active SETMANDATORYFIELD program rules of the EGASP program on PROD
- * (the browser copy of the rules ignores that action; the server enforced it only until it changed). The 8 STI rules
- * ending in `&& 1 == 0` are deactivated on PROD and are not carried over.
+ * EGASP "required if" checks, moved from the SETMANDATORYFIELD program rules of the EGASP program on PROD (the
+ * browser copy of the rules ignores that action; the server enforced it only until it changed): 16 rules requiring 20
+ * fields. The STI rule that requires 8 fields ends in `&& 1 == 0`: it is switched off on PROD and not carried over.
  *
  * Deliberate differences from the rules:
  * - Rule `GEN_1_1` tests the CFM MIC (`CFM >= 32`) to require `gen_1`, a copy-paste slip: here it tests GEN.

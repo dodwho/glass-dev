@@ -9,7 +9,7 @@ import { GlassDocumentsRepository } from "../../repositories/GlassDocumentsRepos
 import { GlassUploadsRepository } from "../../repositories/GlassUploadsRepository";
 import { MetadataRepository } from "../../repositories/MetadataRepository";
 import * as templates from "../../entities/data-entry/program-templates";
-import { DataForm } from "../../entities/DataForm";
+import { DataElement, DataForm } from "../../entities/DataForm";
 import { ValidationResult } from "../../entities/program-rules/EventEffectTypes";
 import { generateId, Id, NamedRef } from "../../entities/Ref";
 import { DataPackage, DataPackageDataValue } from "../../entities/data-entry/DataPackage";
@@ -19,6 +19,7 @@ import { ProgramRuleValidationForBLEventProgram } from "../program-rules-process
 import { ProgramRulesMetadataRepository } from "../../repositories/program-rules/ProgramRulesMetadataRepository";
 import { CustomValidationForEventProgram, PATIENT_DATAELEMENT_ID } from "./egasp/CustomValidationForEventProgram";
 import { checkEgaspRequiredIf } from "./egasp/checkEgaspRequiredIf";
+import { checkEgaspValuesAgainstMetadata } from "./egasp/checkEgaspValuesAgainstMetadata";
 import { deriveEgaspMicValues } from "./egasp/deriveEgaspMicValues";
 import { Template } from "../../entities/Template";
 import { ExcelReader } from "../../utils/ExcelReader";
@@ -91,7 +92,8 @@ export class ImportBLTemplateEventProgram {
                                         orgUnitId,
                                         orgUnitName,
                                         period,
-                                        programId
+                                        programId,
+                                        program.dataElements
                                     ).flatMap(validatedEventResults => {
                                         if (validatedEventResults.blockingErrors.length > 0) {
                                             const errorSummary: ImportSummary = {
@@ -207,7 +209,8 @@ export class ImportBLTemplateEventProgram {
                                         orgUnitId,
                                         orgUnitName,
                                         period,
-                                        programId
+                                        programId,
+                                        program.dataElements
                                     ).flatMap(validatedEventResults => {
                                         if (validatedEventResults.blockingErrors.length > 0) {
                                             const errorSummary: ImportSummary = {
@@ -411,7 +414,8 @@ export class ImportBLTemplateEventProgram {
         orgUnitId: string,
         orgUnitName: string,
         period: string,
-        programId: string
+        programId: string,
+        dataElements: DataElement[]
     ): FutureData<ValidationResult> {
         //1. Run Program Rule Validations
         const programRuleValidations = new ProgramRuleValidationForBLEventProgram(this.programRulesMetadataRepository);
@@ -439,12 +443,15 @@ export class ImportBLTemplateEventProgram {
                     : programRuleValidationResults.events;
             // "Required if" gaps block the upload (decided 4 Nov 2026), as the server did before it changed.
             const requiredIfGaps = programId === EGASP_PROGRAM_ID && events ? checkEgaspRequiredIf(events) : [];
+            const invalidValues =
+                programId === EGASP_PROGRAM_ID && events ? checkEgaspValuesAgainstMetadata(events, dataElements) : [];
             const consolidatedValidationResults: ValidationResult = {
                 events,
                 blockingErrors: [
                     ...programRuleValidationResults.blockingErrors,
                     ...customRuleValidationsResults.blockingErrors,
                     ...requiredIfGaps,
+                    ...invalidValues,
                 ],
                 nonBlockingErrors: [
                     ...programRuleValidationResults.nonBlockingErrors,

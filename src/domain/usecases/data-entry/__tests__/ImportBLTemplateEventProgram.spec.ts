@@ -92,7 +92,7 @@ describe("ImportBLTemplateEventProgram.validateEvents: EGASP final MIC and alert
         vi.spyOn(ProgramRuleValidationForBLEventProgram.prototype, "getValidatedTeisAndEvents").mockReturnValue(
             Future.success({ events: [ruleCopyEvent(program)], blockingErrors: [], nonBlockingErrors: [] })
         );
-        return (useCase as any).validateEvents([], "clinic", "Clinic", "2024", program).toPromise();
+        return (useCase as any).validateEvents([], "clinic", "Clinic", "2024", program, []).toPromise();
     };
 
     it("replaces the rule copy's final MIC and alerts for EGASP", async () => {
