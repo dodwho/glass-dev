@@ -18,6 +18,8 @@ import { TrackerImportResult } from "../../entities/data-entry/TrackerImportResu
 import { ProgramRuleValidationForBLEventProgram } from "../program-rules-processing/ProgramRuleValidationForBLEventProgram";
 import { ProgramRulesMetadataRepository } from "../../repositories/program-rules/ProgramRulesMetadataRepository";
 import { CustomValidationForEventProgram, PATIENT_DATAELEMENT_ID } from "./egasp/CustomValidationForEventProgram";
+import { checkEgaspRequiredIf } from "./egasp/checkEgaspRequiredIf";
+import { deriveEgaspMicValues } from "./egasp/deriveEgaspMicValues";
 import { Template } from "../../entities/Template";
 import { ExcelReader } from "../../utils/ExcelReader";
 import { InstanceRepository } from "../../repositories/InstanceRepository";
@@ -430,11 +432,19 @@ export class ImportBLTemplateEventProgram {
                 programId
             ),
         }).flatMap(({ programRuleValidationResults, customRuleValidationsResults }) => {
+            // EGASP final MICs and alerts are computed here, replacing what the rule copy assigned to them.
+            const events =
+                programId === EGASP_PROGRAM_ID
+                    ? programRuleValidationResults.events?.map(deriveEgaspMicValues)
+                    : programRuleValidationResults.events;
+            // "Required if" gaps block the upload (decided 4 Nov 2026), as the server did before it changed.
+            const requiredIfGaps = programId === EGASP_PROGRAM_ID && events ? checkEgaspRequiredIf(events) : [];
             const consolidatedValidationResults: ValidationResult = {
-                events: programRuleValidationResults.events,
+                events,
                 blockingErrors: [
                     ...programRuleValidationResults.blockingErrors,
                     ...customRuleValidationsResults.blockingErrors,
+                    ...requiredIfGaps,
                 ],
                 nonBlockingErrors: [
                     ...programRuleValidationResults.nonBlockingErrors,
