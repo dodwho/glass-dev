@@ -4,7 +4,7 @@ export const appConfig: AppConfig = {
         showShareButton: true,
     },
     feedback: {
-        token: ["03242fc6b0c5a48582", "2e6b8d3e8337b5a0b95fe2"],
+        token: [],
         createIssue: false,
         sendToDhis2UserGroups: [],
         issues: {

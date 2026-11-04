@@ -56,7 +56,7 @@ export function limitIdleReuse<T extends http.Agent>(agent: T, maxIdleMs: number
     return agent;
 }
 
-// d2-api's fetch backend uses node-fetch, which takes these default agents. Options as Node 24's own default agents.
+// d2-api's fetch backend uses node-fetch, which takes these default agents. Options as Node's own default agents.
 http.globalAgent = limitIdleReuse(
     new http.Agent({ keepAlive: true, scheduling: "lifo", timeout: 5000 }),
     MAX_REUSE_IDLE_MS
