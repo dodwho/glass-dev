@@ -18,9 +18,8 @@ import { TrackerImportResult } from "../../entities/data-entry/TrackerImportResu
 import { ProgramRuleValidationForBLEventProgram } from "../program-rules-processing/ProgramRuleValidationForBLEventProgram";
 import { ProgramRulesMetadataRepository } from "../../repositories/program-rules/ProgramRulesMetadataRepository";
 import { CustomValidationForEventProgram, PATIENT_DATAELEMENT_ID } from "./egasp/CustomValidationForEventProgram";
-import { checkEgaspRequiredIf } from "./egasp/checkEgaspRequiredIf";
 import { checkEgaspValuesAgainstMetadata } from "./egasp/checkEgaspValuesAgainstMetadata";
-import { deriveEgaspMicValues } from "./egasp/deriveEgaspMicValues";
+import { runEgaspChecks } from "./egasp/egaspChecks";
 import { Template } from "../../entities/Template";
 import { ExcelReader } from "../../utils/ExcelReader";
 import { InstanceRepository } from "../../repositories/InstanceRepository";
@@ -421,48 +420,35 @@ export class ImportBLTemplateEventProgram {
         programId: string,
         dataElements: DataElement[]
     ): FutureData<ValidationResult> {
-        //1. Run Program Rule Validations
-        const programRuleValidations = new ProgramRuleValidationForBLEventProgram(this.programRulesMetadataRepository);
+        const isEgasp = programId === EGASP_PROGRAM_ID;
 
-        //2. Run Custom EGASP Validations
+        // 1. Rules: EGASP runs its own check list (the DHIS2 EGASP rules are for the Capture form only, decided
+        // 5 Nov 2026); AMC substance keeps the browser copy of its DHIS2 program rules.
+        const ruleResults: FutureData<ValidationResult> = isEgasp
+            ? Future.success(runEgaspChecks(events, moment().format("YYYY-MM-DD")))
+            : new ProgramRuleValidationForBLEventProgram(this.programRulesMetadataRepository).getValidatedTeisAndEvents(
+                  programId,
+                  events
+              );
+
+        // 2. Country, period and duplicate checks.
         const customValidations = new CustomValidationForEventProgram(
             this.dhis2EventsDefaultRepository,
             this.metadataRepository
         );
 
         return Future.joinObj({
-            programRuleValidationResults: programRuleValidations.getValidatedTeisAndEvents(programId, events),
-            customRuleValidationsResults: customValidations.getValidatedEvents(
-                events,
-                orgUnitId,
-                orgUnitName,
-                period,
-                programId
-            ),
-        }).flatMap(({ programRuleValidationResults, customRuleValidationsResults }) => {
-            // EGASP final MICs and alerts are computed here, replacing what the rule copy assigned to them.
-            const events =
-                programId === EGASP_PROGRAM_ID
-                    ? programRuleValidationResults.events?.map(deriveEgaspMicValues)
-                    : programRuleValidationResults.events;
-            // "Required if" gaps block the upload (decided 4 Nov 2026), as the server did before it changed.
-            const requiredIfGaps = programId === EGASP_PROGRAM_ID && events ? checkEgaspRequiredIf(events) : [];
+            ruleResults,
+            customResults: customValidations.getValidatedEvents(events, orgUnitId, orgUnitName, period, programId),
+        }).flatMap(({ ruleResults, customResults }) => {
+            // 3. EGASP values against the live option sets and value types, on the rows as they will be posted.
             const invalidValues =
-                programId === EGASP_PROGRAM_ID && events ? checkEgaspValuesAgainstMetadata(events, dataElements) : [];
-            const consolidatedValidationResults: ValidationResult = {
-                events,
-                blockingErrors: [
-                    ...programRuleValidationResults.blockingErrors,
-                    ...customRuleValidationsResults.blockingErrors,
-                    ...requiredIfGaps,
-                    ...invalidValues,
-                ],
-                nonBlockingErrors: [
-                    ...programRuleValidationResults.nonBlockingErrors,
-                    ...customRuleValidationsResults.nonBlockingErrors,
-                ],
-            };
-            return Future.success(consolidatedValidationResults);
+                isEgasp && ruleResults.events ? checkEgaspValuesAgainstMetadata(ruleResults.events, dataElements) : [];
+            return Future.success({
+                events: ruleResults.events,
+                blockingErrors: [...ruleResults.blockingErrors, ...customResults.blockingErrors, ...invalidValues],
+                nonBlockingErrors: [...ruleResults.nonBlockingErrors, ...customResults.nonBlockingErrors],
+            });
         });
     }
 
