@@ -121,7 +121,9 @@ export class ImportBLTemplateEventProgram {
                                                 return e;
                                             });
                                             return this.dhis2EventsDefaultRepository
-                                                .import({ events: eventsWithId ?? [] }, action)
+                                                .import({ events: eventsWithId ?? [] }, action, {
+                                                    skipRuleEngine: programId === EGASP_PROGRAM_ID,
+                                                })
                                                 .flatMap(result => {
                                                     return mapToImportSummary(
                                                         result,
@@ -238,7 +240,9 @@ export class ImportBLTemplateEventProgram {
                                                 return e;
                                             });
                                             return this.dhis2EventsDefaultRepository
-                                                .import({ events: eventsWithId ?? [] }, action)
+                                                .import({ events: eventsWithId ?? [] }, action, {
+                                                    skipRuleEngine: programId === EGASP_PROGRAM_ID,
+                                                })
                                                 .flatMap(result => {
                                                     return mapToImportSummary(
                                                         result,

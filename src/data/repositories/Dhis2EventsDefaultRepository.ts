@@ -53,9 +53,16 @@ export class Dhis2EventsDefaultRepository implements EventsRepository {
         return Future.fromPromise(this.getEGASPEventsByOrgUnitAsync(orgUnit) as Promise<TrackerEvent[]>);
     }
 
-    import(events: TrackerEventsPostRequest, action: ImportStrategy): FutureData<TrackerPostResponse> {
+    import(
+        events: TrackerEventsPostRequest,
+        action: ImportStrategy,
+        options?: { skipRuleEngine?: boolean }
+    ): FutureData<TrackerPostResponse> {
         return apiToFuture(
-            this.api.tracker.postAsync({ importStrategy: action }, mapTrackerPostRequestToD2TrackerPostRequest(events))
+            this.api.tracker.postAsync(
+                { importStrategy: action, ...(options?.skipRuleEngine ? { skipRuleEngine: true } : {}) },
+                mapTrackerPostRequestToD2TrackerPostRequest(events)
+            )
         ).flatMap(response => {
             return waitForJob(this.api, "TRACKER_IMPORT_JOB", response.response.id).flatMap(result => {
                 if (result) {
