@@ -97,6 +97,21 @@ describe("CustomValidationForEventProgram (EGASP)", () => {
         ]);
     });
 
+    it("reads 1 January as that year when the computer's time zone is east of UTC", async () => {
+        const previousZone = process.env.TZ;
+        process.env.TZ = "Asia/Tokyo";
+        try {
+            const { validate } = setup();
+
+            const result = await validate([event(6, { egaspId: "E1" }, { occurredAt: "2025-01-01T00:00" })]);
+
+            expect(result.blockingErrors).toEqual([]);
+        } finally {
+            if (previousZone === undefined) delete process.env.TZ;
+            else process.env.TZ = previousZone;
+        }
+    });
+
     it("blocks rows with no date, or a value that is not a date, with their line numbers", async () => {
         const { validate } = setup();
 
