@@ -68,6 +68,41 @@ export type EgaspField = keyof typeof EGASP_FIELDS;
 
 const MIC_IDS = new Set<string>(Object.values(EGASP_MIC_DATAELEMENTS).flatMap(ids => [ids.first, ids.confirmation]));
 
+/**
+ * The option codes the checks below compare against, by field. `yarn release-preflight` verifies that every field
+ * above is in the EGASP program and that these codes are still in its option sets, so a change on the server shows
+ * before the release instead of as a silent change in what the checks do. Keep in step with the entries in the list.
+ */
+const EGASP_RELIED_FIELD_CODES: Partial<Record<EgaspField, string[]>> = {
+    retest: ["1", "2", "9"],
+    specqual: ["1", "2", "3", "4"],
+    specqual2: ["1", "2", "3"], // the option set has no 4, although the DHIS2 rule (and the check below) also tests for it
+    cult: ["1", "2"],
+    gram: ["1", "2", "3"],
+    diag: ["3"],
+    sti: ["0", "1", "9"],
+    stioth: ["0", "1", "9"],
+    sympoth: ["0", "1"],
+    fuvis: ["1", "2", "3"],
+    toc: ["1"],
+    trmt1: ["8"],
+    trmt2: ["8"],
+};
+
+/** Data element id → option codes the EGASP checks and derived values rely on (fields, MIC "no result", alert labels). */
+export function getEgaspReliedOptionCodes(): Record<string, string[]> {
+    const fromFields = Object.entries(EGASP_RELIED_FIELD_CODES).map(([field, codes]) => [
+        EGASP_FIELDS[field as EgaspField],
+        codes,
+    ]);
+    const micIds = Object.values(EGASP_MIC_DATAELEMENTS);
+    const fromMics = micIds.flatMap(ids => [
+        ...[ids.first, ids.confirmation].map(id => [id, [EGASP_MIC_NO_RESULT]]),
+        ...[ids.firstAlert, ids.confirmationAlert, ids.finalAlert].map(id => [id, ["N", "A", "HA"]]),
+    ]);
+    return Object.fromEntries([...fromFields, ...fromMics]);
+}
+
 /** One file row as the checks see it. Entries run in list order, so a field emptied by a clear entry reads empty after. */
 export class EgaspRow {
     constructor(public event: TrackerEvent, private readonly lastAllowedDate: string) {}

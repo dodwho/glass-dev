@@ -12,6 +12,8 @@ const dataElements: DataElement[] = [
     },
     { id: "azmId", name: "AZM MIC", valueType: "NUMBER", options: [] },
     { id: "noteId", name: "Comment", valueType: "TEXT", options: [] },
+    { id: "dateId", name: "Culture date", valueType: "DATE", options: [] },
+    { id: "labId", name: "Laboratory", valueType: "ORGANISATION_UNIT", options: [] },
 ];
 
 function event(line: number, values: Record<string, string>): TrackerEvent {
@@ -42,6 +44,29 @@ describe("checkEgaspValuesAgainstMetadata", () => {
                 count: 2,
                 lines: [2, 7],
             },
+        ]);
+    });
+
+    it("accepts dates as YYYY-MM-DD or with a time, and a laboratory uid", () => {
+        const events = [
+            event(2, { dateId: "2025-03-14T00:00", labId: "Ab3dEfGh1jK" }),
+            event(3, { dateId: "2024-02-29" }),
+        ];
+
+        expect(checkEgaspValuesAgainstMetadata(events, dataElements)).toEqual([]);
+    });
+
+    it("reports a date that is not a real YYYY-MM-DD date and a laboratory code that is not a uid", () => {
+        const events = [
+            event(2, { dateId: "45123", labId: "25GC0001" }),
+            event(4, { dateId: "2025-02-30", labId: "" }),
+            event(6, { dateId: "45123" }),
+        ];
+
+        expect(checkEgaspValuesAgainstMetadata(events, dataElements)).toEqual([
+            { error: 'Culture date: "45123" is not a date (YYYY-MM-DD)', count: 2, lines: [2, 6] },
+            { error: 'Laboratory: "25GC0001" is not a laboratory code from the list', count: 1, lines: [2] },
+            { error: 'Culture date: "2025-02-30" is not a date (YYYY-MM-DD)', count: 1, lines: [4] },
         ]);
     });
 
