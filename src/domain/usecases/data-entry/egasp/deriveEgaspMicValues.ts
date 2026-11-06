@@ -44,7 +44,7 @@ export function getFinalMic(first: string | undefined, confirmation: string | un
     return confirmation || first || undefined;
 }
 
-export function deriveEgaspMicValues(event: TrackerEvent): TrackerEvent {
+export function deriveEgaspMicValues<E extends Pick<TrackerEvent, "dataValues">>(event: E): E {
     const valueOf = (dataElement: string) => event.dataValues.find(dv => dv.dataElement === dataElement)?.value;
 
     const derived = Object.entries(EGASP_MIC_DATAELEMENTS).flatMap(([antibiotic, ids]) => {
