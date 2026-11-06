@@ -9,7 +9,7 @@ export interface EventsRepository {
     import(
         events: TrackerEventsPostRequest,
         action: ImportStrategy,
-        options?: { skipRuleEngine?: boolean }
+        options?: { skipRuleEngine?: boolean; validateOnly?: boolean }
     ): FutureData<TrackerImportResult>;
     getEventById(id: Id): FutureData<TrackerEvent>;
     getAMCDataQuestionnaireEvtsByOUAndPeriod(

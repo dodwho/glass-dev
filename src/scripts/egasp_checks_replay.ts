@@ -14,9 +14,11 @@ import { ProgramRulesMetadataDefaultRepository } from "../data/repositories/prog
 import { GlassATCDefaultRepository } from "../data/repositories/GlassATCDefaultRepository";
 import { CountryDefaultRepository } from "../data/repositories/CountryDefaultRepository";
 import { ImportBLTemplateEventProgram } from "../domain/usecases/data-entry/ImportBLTemplateEventProgram";
+import { Dhis2EventsDefaultRepository } from "../data/repositories/Dhis2EventsDefaultRepository";
+import { getPreprodInstance } from "./utils/preprodInstance";
 import { EGASP_PROGRAM_ID } from "../domain/entities/GlassMetadataReferences";
 import { Future } from "../domain/entities/Future";
-import { ConsistencyError } from "../domain/entities/data-entry/ImportSummary";
+import { ConsistencyError, ImportStrategy } from "../domain/entities/data-entry/ImportSummary";
 import { EventsRepository } from "../domain/repositories/EventsRepository";
 import { GlassDocumentsRepository } from "../domain/repositories/GlassDocumentsRepository";
 import { GlassUploadsRepository } from "../domain/repositories/GlassUploadsRepository";
@@ -26,17 +28,22 @@ import { TrackerEventsPostRequest } from "../domain/entities/TrackedEntityInstan
 // period and in-file duplicate checks) and writes one verdict per file. Nothing is posted: the event import is a stub
 // that only counts the events, and the document/upload repositories throw if anything tries to save.
 // Reads only (GET) from the instance in .env: program metadata, countries, clinics. The duplicate check against
-// events already stored is skipped (it would flag every file that was later imported).
+// events already stored is skipped (it would flag every file that was later imported) unless --with-duplicate-check.
 // The files hold patient data: keep them, and the output, outside the repo. Error messages are written with runs of
 // 3+ digits masked; no data values are written.
 //
-// npx ts-node -P src/scripts/tsconfig.json src/scripts/egasp_checks_replay.ts <manifest.csv> <files folder> <out.json>
+// With --validate-on-preprod (step 7) the files that pass our checks are also sent to PREPROD (fixed URL,
+// DHIS2_TOKEN_PREPROD only) with the same request the app sends plus importMode=VALIDATE: the server checks every row
+// and stores nothing. Saving the upload record and the event-id file are no-ops. Patient ids are encrypted with a
+// throwaway key.
+//
+// npx ts-node -P src/scripts/tsconfig.json src/scripts/egasp_checks_replay.ts <manifest.csv> <files folder> <out.json> [--validate-on-preprod] [--with-duplicate-check]
 // manifest columns used: event, country, period, status, uploadDate, localFile.
 
 type ManifestRow = Record<"event" | "country" | "period" | "status" | "uploadDate" | "localFile", string>;
 
 type FileVerdict = Omit<ManifestRow, "localFile"> & {
-    verdict: "would post" | "blocked" | "read error" | "file missing";
+    verdict: "would post" | "server accepted" | "server refused" | "blocked" | "read error" | "file missing";
     eventsPosted: number;
     blocking: { error: string; count: number }[];
     warnings: { error: string; count: number }[];
@@ -52,15 +59,26 @@ const summarise = (errors: ConsistencyError[]) =>
     errors.map(e => ({ error: mask(e.error), count: e.lines?.length || e.count }));
 
 async function main() {
-    const [manifestPath, filesFolder, outPath] = process.argv.slice(2);
-    if (!manifestPath || !filesFolder || !outPath) {
-        throw new Error("Usage: egasp_checks_replay.ts <manifest.csv> <files folder> <out.json>");
+    const [manifestPath, filesFolder, outPath, ...flags] = process.argv.slice(2);
+    const validateOnPreprod = flags.includes("--validate-on-preprod");
+    const withDuplicateCheck = flags.includes("--with-duplicate-check");
+    if (
+        !manifestPath ||
+        !filesFolder ||
+        !outPath ||
+        flags.some(flag => flag !== "--validate-on-preprod" && flag !== "--with-duplicate-check")
+    ) {
+        throw new Error(
+            "Usage: egasp_checks_replay.ts <manifest.csv> <files folder> <out.json> [--validate-on-preprod] [--with-duplicate-check]"
+        );
     }
 
-    const envVars = getEnvVars();
-    const instance = getInstance(envVars);
+    const instance = validateOnPreprod ? getPreprodInstance(process.env) : getInstance(getEnvVars());
     const api = getD2APiFromInstance(instance);
-    log(`[replay] instance ${new URL(instance.url).host}${new URL(instance.url).pathname} (reads only)`);
+    log(
+        `[replay] instance ${new URL(instance.url).host}${new URL(instance.url).pathname} ` +
+            (validateOnPreprod ? "(reads, and posts with importMode=VALIDATE: nothing is stored)" : "(reads only)")
+    );
     await warmUpSession(api);
     await setupConsoleLogger({ isDebug: false });
     await sodium.ready;
@@ -68,10 +86,17 @@ async function main() {
     const dataStoreClient = new DataStoreClient(instance);
     const postedCounts: number[] = [];
     // The only two event calls the EGASP path makes: the stored-duplicate lookup and the final post.
+    const realEvents = validateOnPreprod || withDuplicateCheck ? new Dhis2EventsDefaultRepository(instance) : undefined;
     const eventsStub = {
-        getEGASPEventsByOrgUnit: () => Future.success([]),
-        import: (request: TrackerEventsPostRequest) => {
+        // Reads only. Skipped unless asked: on PROD it would flag every file that was later imported.
+        getEGASPEventsByOrgUnit: (orgUnit: string) =>
+            withDuplicateCheck && realEvents ? realEvents.getEGASPEventsByOrgUnit(orgUnit) : Future.success([]),
+        import: (request: TrackerEventsPostRequest, action: ImportStrategy, options?: { skipRuleEngine?: boolean }) => {
             postedCounts.push(request.events.length);
+            // validateOnly is forced here: this script can never store events.
+            if (validateOnPreprod && realEvents) {
+                return realEvents.import(request, action, { ...options, validateOnly: true });
+            }
             return Future.success({
                 status: "OK",
                 message: "replay: not posted",
@@ -80,10 +105,13 @@ async function main() {
             });
         },
     } as unknown as EventsRepository;
+    // Plain replay: any save is a bug. Validate mode: the server may list event ids of the validated rows, so saves
+    // are accepted and dropped.
     const noSave = new Proxy(
         {},
         {
             get: (_target, name) => () => {
+                if (validateOnPreprod) return Future.success(undefined);
                 throw new Error(`replay: unexpected save call ${String(name)}`);
             },
         }
@@ -146,9 +174,14 @@ async function main() {
                     )
                     .toPromise();
                 const posted = postedCounts[0] ?? 0;
+                const postedVerdict = !validateOnPreprod
+                    ? "would post"
+                    : summary.status === "ERROR"
+                    ? "server refused"
+                    : "server accepted";
                 verdicts.push({
                     ...base,
-                    verdict: posted > 0 ? "would post" : "blocked",
+                    verdict: posted > 0 ? postedVerdict : "blocked",
                     eventsPosted: posted,
                     blocking: summarise(summary.blockingErrors),
                     warnings: summarise(summary.nonBlockingErrors),

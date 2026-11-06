@@ -56,11 +56,16 @@ export class Dhis2EventsDefaultRepository implements EventsRepository {
     import(
         events: TrackerEventsPostRequest,
         action: ImportStrategy,
-        options?: { skipRuleEngine?: boolean }
+        options?: { skipRuleEngine?: boolean; validateOnly?: boolean }
     ): FutureData<TrackerPostResponse> {
         return apiToFuture(
             this.api.tracker.postAsync(
-                { importStrategy: action, ...(options?.skipRuleEngine ? { skipRuleEngine: true } : {}) },
+                {
+                    importStrategy: action,
+                    ...(options?.skipRuleEngine ? { skipRuleEngine: true } : {}),
+                    // The server checks every row and stores nothing (used by the EGASP PREPROD replay script).
+                    ...(options?.validateOnly ? { importMode: "VALIDATE" as const } : {}),
+                },
                 mapTrackerPostRequestToD2TrackerPostRequest(events)
             )
         ).flatMap(response => {

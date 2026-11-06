@@ -10,7 +10,7 @@ function page(pageNumber: number, count: number): EventsPage {
 }
 
 describe("Dhis2EventsDefaultRepository.import", () => {
-    async function postParams(options?: { skipRuleEngine?: boolean }) {
+    async function postParams(options?: { skipRuleEngine?: boolean; validateOnly?: boolean }) {
         const repository = new Dhis2EventsDefaultRepository(new Instance({ url: "https://dhis2.test" }));
         const postAsync = vi.fn(() => ({
             getData: () => Promise.reject(new Error("stop after post")),
@@ -35,6 +35,15 @@ describe("Dhis2EventsDefaultRepository.import", () => {
             skipRuleEngine: true,
         });
         expect(await postParams({ skipRuleEngine: false })).toEqual({ importStrategy: "CREATE_AND_UPDATE" });
+    });
+
+    it("sends importMode VALIDATE (nothing stored) only when asked", async () => {
+        expect(await postParams({ skipRuleEngine: true, validateOnly: true })).toEqual({
+            importStrategy: "CREATE_AND_UPDATE",
+            skipRuleEngine: true,
+            importMode: "VALIDATE",
+        });
+        expect(await postParams({ validateOnly: false })).toEqual({ importStrategy: "CREATE_AND_UPDATE" });
     });
 });
 
