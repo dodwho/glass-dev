@@ -106,7 +106,7 @@ const QuestionnaireForm: React.FC<QuestionnarieFormProps> = props => {
                                     <QuestionRow
                                         key={question.id}
                                         selector={selector}
-                                        disabled={disabled}
+                                        disabled={disabled || !!question.disabled}
                                         question={question}
                                         handleQuestionChange={handleQuestionChange}
                                     />
