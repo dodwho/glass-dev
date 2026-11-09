@@ -32,6 +32,8 @@ import { GlassATCDefaultRepository } from "../data/repositories/GlassATCDefaultR
 import { AMCProductDataRepository } from "../domain/repositories/data-entry/AMCProductDataRepository";
 import { AMCSubstanceDataRepository } from "../domain/repositories/data-entry/AMCSubstanceDataRepository";
 import { InstanceRepository } from "../domain/repositories/InstanceRepository";
+import { GlassDataSubmissionsRepository } from "../domain/repositories/GlassDataSubmissionRepository";
+import { GlassDataSubmissionsDefaultRepository } from "../data/repositories/GlassDataSubmissionDefaultRepository";
 import { GlassATCRepository } from "../domain/repositories/GlassATCRepository";
 import { SampleDataRepository } from "../domain/repositories/data-entry/SampleDataRepository";
 import { AMCProductDataDefaultRepository } from "../data/repositories/data-entry/AMCProductDataDefaultRepository";
@@ -110,6 +112,7 @@ async function main() {
                 const glassAtcRepository = new GlassATCDefaultRepository(dataStoreClient);
                 const atcRepository = new GlassATCDefaultRepository(dataStoreClient);
                 const glassAsyncDeletionsRepository = new GlassAsyncDeletionsDefaultRepository(dataStoreClient);
+                const glassDataSubmissionRepository = new GlassDataSubmissionsDefaultRepository(dataStoreClient);
                 const glassGeneralInfoRepository = new GeneralInfoDefaultRepository(dataStoreClient, instance);
 
                 consoleLogger.debug(`Running asynchronous deletion for URL ${envVars.url}`);
@@ -289,6 +292,7 @@ async function main() {
                                                     amcProductRepository: amcProductDataRepository,
                                                     amcSubstanceDataRepository,
                                                     glassAsyncDeletionsRepository,
+                                                    glassDataSubmissionRepository,
                                                 }
                                             );
                                         }); // cleanupMissingFuture.flatMap
@@ -486,10 +490,18 @@ function deleteUploadAndDocumentFromDatasoreAndDHIS2(
     repositories: {
         glassDocumentsRepository: GlassDocumentsRepository;
         glassUploadsRepository: GlassUploadsRepository;
+        glassDataSubmissionRepository: GlassDataSubmissionsRepository;
+        glassModuleRepository: GlassModuleRepository;
+        instanceRepository: InstanceRepository;
     }
 ): FutureData<void> {
-    const { glassDocumentsRepository, glassUploadsRepository } = repositories;
-    return new DeleteDocumentInfoByUploadIdUseCase(glassDocumentsRepository, glassUploadsRepository)
+    return new DeleteDocumentInfoByUploadIdUseCase(
+        repositories.glassDocumentsRepository,
+        repositories.glassUploadsRepository,
+        repositories.glassDataSubmissionRepository,
+        repositories.glassModuleRepository,
+        repositories.instanceRepository
+    )
         .execute(upload.id)
         .flatMap(() => {
             consoleLogger.debug(`Upload and document ${upload.fileName} deleted in Datastore and from DHIS2 documents`);
@@ -698,6 +710,7 @@ function deleteUploadedDatasets(
         amcProductRepository: AMCProductDataRepository;
         amcSubstanceDataRepository: AMCSubstanceDataRepository;
         glassAsyncDeletionsRepository: GlassAsyncDeletionsRepository;
+        glassDataSubmissionRepository: GlassDataSubmissionsRepository;
     }
 ): FutureData<void> {
     return Future.sequential(

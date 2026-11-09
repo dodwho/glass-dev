@@ -1,8 +1,11 @@
 import { Future, FutureData } from "../../domain/entities/Future";
 import {
-    DataSubmissionStatusTypes,
     GlassDataSubmission,
+    isSameDataSubmissionKey,
+    pickDataSubmission,
+    StatusChange,
     StatusChangedBy,
+    statusConflictMessage,
 } from "../../domain/entities/GlassDataSubmission";
 import { GlassModule } from "../../domain/entities/GlassModule";
 import { GlassDataSubmissionsRepository } from "../../domain/repositories/GlassDataSubmissionRepository";
@@ -57,52 +60,82 @@ export class GlassDataSubmissionsDefaultRepository implements GlassDataSubmissio
         });
     }
 
-    save(dataSubmission: GlassDataSubmission): FutureData<void> {
-        return this.dataStoreClient.listCollection(DataStoreKeys.DATA_SUBMISSIONS).flatMap(dataSubmissions => {
-            const newDataSubmissions = [...dataSubmissions, dataSubmission];
-            return this.dataStoreClient.saveObject(DataStoreKeys.DATA_SUBMISSIONS, newDataSubmissions);
-        });
+    getOrCreate(candidate: GlassDataSubmission): FutureData<GlassDataSubmission> {
+        return this.oneWriteAtATime(() =>
+            this.dataStoreClient
+                .listCollection<GlassDataSubmission>(DataStoreKeys.DATA_SUBMISSIONS)
+                .flatMap(dataSubmissions => {
+                    const existing = pickDataSubmission(
+                        dataSubmissions.filter(ds => isSameDataSubmissionKey(ds, candidate))
+                    );
+                    if (existing) return Future.success(existing);
+                    return this.dataStoreClient
+                        .saveObject(DataStoreKeys.DATA_SUBMISSIONS, [...dataSubmissions, candidate])
+                        .map(() => candidate);
+                })
+        );
     }
 
     saveMultiple(dataSubmissions: GlassDataSubmission[]): FutureData<void> {
-        return this.dataStoreClient.listCollection(DataStoreKeys.DATA_SUBMISSIONS).flatMap(existingDataSubmissions => {
-            //Adding an extra check, to ensure duplicate data submissions are never created.
-            //Every data submission should have a unique combination of module, orgUnit and period.
-            const newDataSubmissions = dataSubmissions
-                .map(ds => {
-                    const typedSubmissions = existingDataSubmissions as GlassDataSubmission[];
-                    const alreadyExists = typedSubmissions.find(
-                        d => d.module === ds.module && d.orgUnit === ds.orgUnit && d.period === ds.period
-                    );
-                    if (alreadyExists) return null;
-                    else return ds;
-                })
-                .filter(n => n);
+        return this.oneWriteAtATime(() =>
+            this.dataStoreClient.listCollection(DataStoreKeys.DATA_SUBMISSIONS).flatMap(existingDataSubmissions => {
+                //Adding an extra check, to ensure duplicate data submissions are never created.
+                //Every data submission should have a unique combination of module, orgUnit and period.
+                const newDataSubmissions = dataSubmissions
+                    .map(ds => {
+                        const typedSubmissions = existingDataSubmissions as GlassDataSubmission[];
+                        const alreadyExists = typedSubmissions.find(
+                            d => d.module === ds.module && d.orgUnit === ds.orgUnit && d.period === ds.period
+                        );
+                        if (alreadyExists) return null;
+                        else return ds;
+                    })
+                    .filter(n => n);
 
-            return this.dataStoreClient.saveObject(DataStoreKeys.DATA_SUBMISSIONS, [
-                ...existingDataSubmissions,
-                ...newDataSubmissions,
-            ]);
-        });
+                return this.dataStoreClient.saveObject(DataStoreKeys.DATA_SUBMISSIONS, [
+                    ...existingDataSubmissions,
+                    ...newDataSubmissions,
+                ]);
+            })
+        );
     }
 
-    setStatus(id: string, status: DataSubmissionStatusTypes, changedBy: StatusChangedBy): FutureData<void> {
-        return this.dataStoreClient
-            .listCollection<GlassDataSubmission>(DataStoreKeys.DATA_SUBMISSIONS)
-            .flatMap(dataSubmissions => {
-                const dataSubmission = dataSubmissions?.find(ds => ds.id === id);
-                if (dataSubmission) {
+    changeStatus(id: string, change: StatusChange, changedBy: StatusChangedBy): FutureData<void> {
+        return this.oneWriteAtATime(() =>
+            this.dataStoreClient
+                .listCollection<GlassDataSubmission>(DataStoreKeys.DATA_SUBMISSIONS)
+                .flatMap(dataSubmissions => {
+                    const dataSubmission = dataSubmissions?.find(ds => ds.id === id);
+                    if (!dataSubmission) return Future.error("Data Submission does not exist");
+                    if (!change.from.includes(dataSubmission.status))
+                        return Future.error(statusConflictMessage(dataSubmission.status, change));
+
                     dataSubmission.statusHistory.push({
                         from: dataSubmission.status,
-                        to: status,
+                        to: change.to,
                         changedAt: new Date().toISOString(),
                         changedBy,
                     });
-                    dataSubmission.status = status;
+                    dataSubmission.status = change.to;
                     return this.dataStoreClient.saveObject(DataStoreKeys.DATA_SUBMISSIONS, dataSubmissions);
-                } else {
-                    return Future.error("Data Submission does not exist");
-                }
-            });
+                })
+        );
     }
+
+    /**
+     * Each write reads the whole list, changes it and saves it back. Two writes from the same page running together
+     * would each save their own copy and lose the other's change (or both create the same submission), so they run
+     * one after another. Writers in other tabs or on other machines are not covered: the DataStore has no
+     * compare-and-set.
+     */
+    private oneWriteAtATime<T>(write: () => FutureData<T>): FutureData<T> {
+        return Future.fromComputation((resolve, reject) => {
+            const result = this.writes.then(() => write().toPromise());
+            this.writes = result.catch(() => undefined);
+            result.then(resolve, error => reject(typeof error === "string" ? error : String(error)));
+            return Future.noCancel;
+        });
+    }
+
+    private writes: Promise<unknown> = Promise.resolve();
 }

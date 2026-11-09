@@ -255,7 +255,13 @@ export function getCompositionRoot(instance: Instance) {
         }),
         glassDocuments: getExecute({
             upload: new UploadDocumentUseCase(glassDocumentsRepository, glassUploadsRepository),
-            deleteByUploadId: new DeleteDocumentInfoByUploadIdUseCase(glassDocumentsRepository, glassUploadsRepository),
+            deleteByUploadId: new DeleteDocumentInfoByUploadIdUseCase(
+                glassDocumentsRepository,
+                glassUploadsRepository,
+                glassDataSubmissionRepository,
+                glassModuleRepository,
+                instanceRepository
+            ),
             download: new DownloadDocumentUseCase(glassDocumentsRepository),
             downloadAsArrayBuffer: new DownloadDocumentAsArrayBufferUseCase(glassDocumentsRepository),
             updateSecondaryFileWithPrimaryId: new UpdateSampleUploadWithRisIdUseCase(glassUploadsRepository),

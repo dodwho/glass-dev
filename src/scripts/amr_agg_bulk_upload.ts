@@ -438,8 +438,13 @@ async function submitYear(
             row.before = submission.status;
             const transitions = submissionTransitions(submission.status);
             if (typeof transitions === "string") return { ...row, after: submission.status, note: transitions };
-            for (const target of transitions)
-                await context.app.glassDataSubmission.setStatus(submission.id, target, context.changedBy).toPromise();
+            let from = submission.status;
+            for (const target of transitions) {
+                await context.app.glassDataSubmission
+                    .setStatus(submission.id, { from: [from], to: target }, context.changedBy)
+                    .toPromise();
+                from = target;
+            }
             const after = (await read()).status;
             const expected = transitions.length > 0 ? "PENDING_APPROVAL" : submission.status;
             return { ...row, after, note: after === expected ? "" : `read back as ${after}, expected ${expected}` };

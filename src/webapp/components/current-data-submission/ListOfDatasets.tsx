@@ -5,7 +5,6 @@ import { GlassUploadsState } from "../../hooks/useGlassUploads";
 import { ContentLoader } from "../content-loader/ContentLoader";
 import { UploadsDataItem } from "../../entities/uploads";
 import i18n from "@eyeseetea/d2-ui-components/locales";
-import { useSnackbar } from "@eyeseetea/d2-ui-components";
 import { Button, CircularProgress, Typography } from "@material-ui/core";
 import { NavLink } from "react-router-dom";
 import { useStatusDataSubmission } from "../../hooks/useStatusDataSubmission";
@@ -16,11 +15,7 @@ import { useGlassUploadsByModuleOUPeriod } from "../../hooks/useGlassUploadsByMo
 import { useCurrentPeriodContext } from "../../contexts/current-period-context";
 import { useGlassCaptureAccess } from "../../hooks/useGlassCaptureAccess";
 import { moduleProperties } from "../../../domain/utils/ModuleProperties";
-import { useAppContext } from "../../contexts/app-context";
-import { useCurrentDataSubmissionId } from "../../hooks/useCurrentDataSubmissionId";
-import { useCurrentUserGroupsAccess } from "../../hooks/useCurrentUserGroupsAccess";
 import { DataSubmissionStatusTypes } from "../../../domain/entities/GlassDataSubmission";
-import { useQuestionnaires } from "./Questionnaires";
 import { useGlassUploadsAsyncUploads } from "../../hooks/useGlassUploadsAsyncUploads";
 
 export const getCompletedUploads = (upload: GlassUploadsState) => {
@@ -46,9 +41,6 @@ interface ListOfDatasetsProps {
 }
 
 export const ListOfDatasets: React.FC<ListOfDatasetsProps> = ({ setRefetchStatus }) => {
-    const { compositionRoot, currentUser } = useAppContext();
-    const snackbar = useSnackbar();
-    const changedBy = useMemo(() => ({ id: currentUser.id, username: currentUser.username }), [currentUser]);
     const { currentPeriod } = useCurrentPeriodContext();
     const {
         currentModuleAccess: { moduleId, moduleName },
@@ -59,7 +51,6 @@ export const ListOfDatasets: React.FC<ListOfDatasetsProps> = ({ setRefetchStatus
         currentOrgUnitAccess.orgUnitId,
         currentPeriod
     );
-    const [questionnaires] = useQuestionnaires();
     const { uploads, refreshUploads } = useGlassUploadsByModuleOUPeriod(currentPeriod.toString(), true);
     const hasCurrentUserCaptureAccess = useGlassCaptureAccess();
 
@@ -67,13 +58,6 @@ export const ListOfDatasets: React.FC<ListOfDatasetsProps> = ({ setRefetchStatus
     const validatedUploads = getValidatedUploads(uploads);
     const importedUploads = getImportedUploads(uploads);
 
-    const dataSubmissionId = useCurrentDataSubmissionId(
-        moduleId,
-        moduleName,
-        currentOrgUnitAccess.orgUnitId,
-        currentPeriod
-    );
-    const { captureAccessGroup } = useCurrentUserGroupsAccess();
     const { asyncUploads, refreshAsyncUploads } = useGlassUploadsAsyncUploads();
     const [isDatasetMarkAsCompleted, setIsDatasetMarkAsCompleted] = React.useState(false);
 
@@ -99,43 +83,13 @@ export const ListOfDatasets: React.FC<ListOfDatasetsProps> = ({ setRefetchStatus
         }
     }, [asyncUploads, uploads, uploadsToBeUploadAsync]);
 
+    // Deleting the last completed upload resets the status in the delete itself (DeleteDocumentInfoByUploadIdUseCase).
+    // A page view never writes the status: it only asks the page to read the stored status again.
+    const noCompletedUploadLeft =
+        uploads.kind === "loaded" && completeUploads?.length === 0 && !isDatasetMarkAsCompleted;
     useEffect(() => {
-        if (
-            uploads.kind === "loaded" &&
-            dataSubmissionId &&
-            completeUploads &&
-            completeUploads.length === 0 &&
-            !isDatasetMarkAsCompleted &&
-            currentDataSubmissionStatus.kind === "loaded" &&
-            currentDataSubmissionStatus.data.status !== "NOT_COMPLETED" &&
-            (moduleProperties.get(moduleName)?.completeStatusChange === "DATASET" ||
-                moduleProperties.get(moduleName)?.completeStatusChange === "QUESTIONNAIRE_AND_DATASET")
-        ) {
-            compositionRoot.glassDataSubmission.setStatus(dataSubmissionId, "NOT_COMPLETED", changedBy).run(
-                () => {
-                    //Triggerring relaod of status in parent
-                    setRefetchStatus("NOT_COMPLETED");
-                },
-                error => snackbar.error(`${i18n.t("The data submission status could not be updated")}: ${error}`)
-            );
-        }
-    }, [
-        changedBy,
-        completeUploads,
-        captureAccessGroup,
-        compositionRoot.notifications,
-        compositionRoot.glassDataSubmission,
-        moduleName,
-        currentOrgUnitAccess,
-        currentPeriod,
-        dataSubmissionId,
-        isDatasetMarkAsCompleted,
-        uploads.kind,
-        currentDataSubmissionStatus,
-        setRefetchStatus,
-        questionnaires,
-        snackbar,
-    ]);
+        if (noCompletedUploadLeft) setRefetchStatus("NOT_COMPLETED");
+    }, [noCompletedUploadLeft, setRefetchStatus]);
 
     return (
         <ContentLoader content={uploads}>

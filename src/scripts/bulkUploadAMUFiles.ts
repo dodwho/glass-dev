@@ -1500,7 +1500,9 @@ async function applySubmissionTransitions(
             continue;
         }
 
-        await retryWithBackoff(() => setSubmissionStatus.execute(submissionId, target, changedBy).toPromise());
+        await retryWithBackoff(() =>
+            setSubmissionStatus.execute(submissionId, { from: [current.status], to: target }, changedBy).toPromise()
+        );
     }
 }
 

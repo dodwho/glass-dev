@@ -37,7 +37,7 @@ import { getPrimaryAndSecondaryFilesToDelete } from "../../utils/getPrimaryAndSe
 import { useGlassModule } from "../../hooks/useGlassModule";
 import { Id } from "../../../domain/entities/Ref";
 import { useQuestionnaires } from "./Questionnaires";
-import { DataSubmissionStatusTypes } from "../../../domain/entities/GlassDataSubmission";
+import { DataSubmissionStatusTypes, EDIT_MODE_STATUSES } from "../../../domain/entities/GlassDataSubmission";
 import { GlassUploads, secondaryUploadMayHoldValues } from "../../../domain/entities/GlassUploads";
 import { GlassAsyncUpload } from "../../../domain/entities/GlassAsyncUploads";
 
@@ -530,21 +530,23 @@ export const UploadsTableBody: React.FC<UploadsTableBodyProps> = ({
 
     const setDataSubmissionAsCompleted = useCallback(
         (row: UploadsDataItem) => {
-            return compositionRoot.glassDataSubmission.setStatus(row.dataSubmission, "COMPLETE", changedBy).run(
-                () => {
-                    setIsDatasetMarkAsCompleted && setIsDatasetMarkAsCompleted(true);
-                    setLoading(false);
-                    refreshUploads({}); //Trigger re-render of parent
-                    refreshAsyncUploads({});
-                    setRefetchStatus && setRefetchStatus("COMPLETE");
-                },
-                error => {
-                    snackbar.error(i18n.t("Error occurred when setting data submission status to COMPLETED"));
-                    console.debug("Error occurred when setting data submission status to COMPLETED: " + error);
-                    setLoading(false);
-                    setIsDatasetMarkAsCompleted && setIsDatasetMarkAsCompleted(false);
-                }
-            );
+            return compositionRoot.glassDataSubmission
+                .setStatus(row.dataSubmission, { from: EDIT_MODE_STATUSES, to: "COMPLETE" }, changedBy)
+                .run(
+                    () => {
+                        setIsDatasetMarkAsCompleted && setIsDatasetMarkAsCompleted(true);
+                        setLoading(false);
+                        refreshUploads({}); //Trigger re-render of parent
+                        refreshAsyncUploads({});
+                        setRefetchStatus && setRefetchStatus("COMPLETE");
+                    },
+                    error => {
+                        snackbar.error(i18n.t("Error occurred when setting data submission status to COMPLETED"));
+                        console.debug("Error occurred when setting data submission status to COMPLETED: " + error);
+                        setLoading(false);
+                        setIsDatasetMarkAsCompleted && setIsDatasetMarkAsCompleted(false);
+                    }
+                );
         },
         [
             changedBy,

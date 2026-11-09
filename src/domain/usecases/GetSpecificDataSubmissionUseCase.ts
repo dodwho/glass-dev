@@ -1,6 +1,6 @@
 import { UseCase } from "../UseCase";
 import { Future, FutureData } from "../entities/Future";
-import { GlassDataSubmission } from "../entities/GlassDataSubmission";
+import { GlassDataSubmission, pickDataSubmission } from "../entities/GlassDataSubmission";
 import { generateId } from "../entities/Ref";
 import { GlassDataSubmissionsRepository } from "../repositories/GlassDataSubmissionRepository";
 import { moduleProperties } from "../utils/ModuleProperties";
@@ -20,10 +20,9 @@ export class GetSpecificDataSubmissionUseCase implements UseCase {
             return this.glassDataSubmissionRepository
                 .getSpecificDataSubmission(moduleId, orgUnit, period)
                 .flatMap((data: GlassDataSubmission[]): FutureData<GlassDataSubmission> => {
-                    //If data-submissions are filtered on module && orgunit && period, then only one data-submission should be returned,
-                    //if more are returned, its an error in data-submission data modelling.
-                    if (data.length === 1 && data[0]) {
-                        return Future.success(data[0]);
+                    const existing = pickDataSubmission(data);
+                    if (existing) {
+                        return Future.success(existing);
                     }
                     //Specific data-submission not found,
                     //Set to default status- NOT_COMPLETE, so that user can continue with upload workflow
@@ -40,9 +39,7 @@ export class GetSpecificDataSubmissionUseCase implements UseCase {
                                 status: "NOT_COMPLETED",
                                 statusHistory: [{ to: "NOT_COMPLETED", changedAt: new Date().toISOString() }],
                             };
-                            return this.glassDataSubmissionRepository.save(defaultDataSubmission).flatMap(() => {
-                                return Future.success(defaultDataSubmission);
-                            });
+                            return this.glassDataSubmissionRepository.getOrCreate(defaultDataSubmission);
                         } else return Future.error("Cannot find data submission");
                     }
                 });

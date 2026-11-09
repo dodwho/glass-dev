@@ -14,7 +14,7 @@ import { glassColors } from "../../pages/app/themes/dhis2.theme";
 import QuestionnarieForm, { QuestionnarieFormProps } from "../questionnaire/QuestionnaireForm";
 import { useCurrentDataSubmissionId } from "../../hooks/useCurrentDataSubmissionId";
 import { useCurrentModuleContext } from "../../contexts/current-module-context";
-import { DataSubmissionStatusTypes } from "../../../domain/entities/GlassDataSubmission";
+import { DataSubmissionStatusTypes, EDIT_MODE_STATUSES } from "../../../domain/entities/GlassDataSubmission";
 import { useStatusDataSubmission } from "../../hooks/useStatusDataSubmission";
 import { useCurrentPeriodContext } from "../../contexts/current-period-context";
 import { isEditModeStatus } from "../../../utils/editModeStatus";
@@ -62,31 +62,33 @@ export const Questionnaires: React.FC<QuestionnairesProps> = ({ setRefetchStatus
     const amrDataSubmissionId = useCurrentDataSubmissionId(AMR_MODULE_ID, AMR_MODULE_NAME, orgUnit.id, currentPeriod);
 
     const setCompleteStatus = useCallback(() => {
-        compositionRoot.glassDataSubmission.setStatus(dataSubmissionId, "COMPLETE", changedBy).run(
-            () => {
-                //Triggerring relaod of status in parent
-                setRefetchStatus("COMPLETE");
+        compositionRoot.glassDataSubmission
+            .setStatus(dataSubmissionId, { from: EDIT_MODE_STATUSES, to: "COMPLETE" }, changedBy)
+            .run(
+                () => {
+                    //Triggerring relaod of status in parent
+                    setRefetchStatus("COMPLETE");
 
-                if (captureAccessGroup.kind === "loaded") {
-                    const userGroupsIds = captureAccessGroup.data.map(cag => {
-                        return cag.id;
-                    });
-                    const notificationText = `The data submission for ${currentModuleAccess.moduleName} module for year ${year} and country ${orgUnit.name} has changed to DATA TO BE APPROVED BY COUNTRY`;
+                    if (captureAccessGroup.kind === "loaded") {
+                        const userGroupsIds = captureAccessGroup.data.map(cag => {
+                            return cag.id;
+                        });
+                        const notificationText = `The data submission for ${currentModuleAccess.moduleName} module for year ${year} and country ${orgUnit.name} has changed to DATA TO BE APPROVED BY COUNTRY`;
 
-                    compositionRoot.notifications
-                        .send(notificationText, notificationText, userGroupsIds, orgUnit.path)
-                        .run(
-                            () => {},
-                            error =>
-                                showError(
-                                    i18n.t("The status was updated but the user groups could not be notified"),
-                                    error
-                                )
-                        );
-                }
-            },
-            error => showError(i18n.t("The data submission status could not be updated"), error)
-        );
+                        compositionRoot.notifications
+                            .send(notificationText, notificationText, userGroupsIds, orgUnit.path)
+                            .run(
+                                () => {},
+                                error =>
+                                    showError(
+                                        i18n.t("The status was updated but the user groups could not be notified"),
+                                        error
+                                    )
+                            );
+                    }
+                },
+                error => showError(i18n.t("The data submission status could not be updated"), error)
+            );
     }, [
         showError,
         changedBy,
@@ -122,10 +124,12 @@ export const Questionnaires: React.FC<QuestionnairesProps> = ({ setRefetchStatus
                         if (completedUploads && completedUploads?.length > 0) setCompleteStatus();
                     } else if (currentModuleAccess.moduleName === "AMR - Individual") {
                         //If AMR-I completes the questionnaire, change status for AMR-agg
-                        compositionRoot.glassDataSubmission.setStatus(amrDataSubmissionId, "COMPLETE", changedBy).run(
-                            () => {},
-                            error => showError(i18n.t("The AMR data submission status could not be updated"), error)
-                        );
+                        compositionRoot.glassDataSubmission
+                            .setStatus(amrDataSubmissionId, { from: EDIT_MODE_STATUSES, to: "COMPLETE" }, changedBy)
+                            .run(
+                                () => {},
+                                error => showError(i18n.t("The AMR data submission status could not be updated"), error)
+                            );
                     }
                 }
             } else {
@@ -133,19 +137,23 @@ export const Questionnaires: React.FC<QuestionnairesProps> = ({ setRefetchStatus
                     q => q.id === questionnaireId
                 )?.isMandatory;
                 if (mandatoryQuestionnaireIncomplete) {
-                    compositionRoot.glassDataSubmission.setStatus(dataSubmissionId, "NOT_COMPLETED", changedBy).run(
-                        () => {
-                            //Triggerring relaod of status in parent
-                            setRefetchStatus("NOT_COMPLETED");
-                        },
-                        error => showError(i18n.t("The data submission status could not be updated"), error)
-                    );
+                    compositionRoot.glassDataSubmission
+                        .setStatus(dataSubmissionId, { from: EDIT_MODE_STATUSES, to: "NOT_COMPLETED" }, changedBy)
+                        .run(
+                            () => {
+                                //Triggerring relaod of status in parent
+                                setRefetchStatus("NOT_COMPLETED");
+                            },
+                            error => showError(i18n.t("The data submission status could not be updated"), error)
+                        );
                 } else if (currentModuleAccess.moduleName === "AMR - Individual") {
                     //If AMR-I completes the questionnaire, change status for AMR-agg
-                    compositionRoot.glassDataSubmission.setStatus(amrDataSubmissionId, "NOT_COMPLETED", changedBy).run(
-                        () => {},
-                        error => showError(i18n.t("The AMR data submission status could not be updated"), error)
-                    );
+                    compositionRoot.glassDataSubmission
+                        .setStatus(amrDataSubmissionId, { from: EDIT_MODE_STATUSES, to: "NOT_COMPLETED" }, changedBy)
+                        .run(
+                            () => {},
+                            error => showError(i18n.t("The AMR data submission status could not be updated"), error)
+                        );
                 }
             }
         },
