@@ -166,8 +166,7 @@ const cmd = command({
                                 reason: args.reason,
                             });
                             await glassUploadsRepository.delete(upload.id).toPromise();
-                            const id = await glassDocumentsRepository.delete(upload.fileId).toPromise();
-                            await glassDocumentsRepository.deleteDocumentApi(id).toPromise();
+                            await glassDocumentsRepository.deleteDocumentApi(upload.fileId).toPromise();
                         } catch (deleteError) {
                             console.error(
                                 `Error deleting upload or document for OrgUnit: ${orgUnitId}, Error: ${deleteError}`

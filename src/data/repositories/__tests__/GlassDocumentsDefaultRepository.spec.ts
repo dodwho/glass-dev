@@ -1,36 +1,81 @@
-import { describe, expect, it, vi } from "vitest";
-import { Future } from "../../../domain/entities/Future";
-import { GlassDocuments } from "../../../domain/entities/GlassDocuments";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { DataStoreClient } from "../../data-store/DataStoreClient";
 import { Instance } from "../../entities/Instance";
+
+const fakeApi = vi.hoisted(() => ({
+    files: { upload: vi.fn() },
+    post: vi.fn(),
+    sharing: { search: vi.fn(), post: vi.fn() },
+}));
+
+vi.mock("../../../utils/d2-api", () => ({ getD2APiFromInstance: () => fakeApi }));
+
 import { GlassDocumentsDefaultRepository } from "../GlassDocumentsDefaultRepository";
 
-// Every upload rewrites the DataStore list glass/documents whole, so RIS and SAMPLE attached together can lose an
-// entry (29 live PROD uploads, Oct 2026). Deleting such an upload failed after its record was gone, leaving the file.
-describe("GlassDocumentsDefaultRepository.delete", () => {
-    const document = (id: string) => ({ id, fileResourceId: `fr-${id}`, createdAt: "2026-10-25T00:00:00Z" });
+const response = <Data>(data: Data) => ({ getData: () => Promise.resolve(data), cancel: () => {} });
 
-    function repository(documents: GlassDocuments[]) {
-        const saveObject = vi.fn(() => Future.success(undefined));
-        const dataStoreClient = {
-            listCollection: () => Future.success(documents),
-            saveObject,
-        } as unknown as DataStoreClient;
-        const instance = new Instance({ url: "http://localhost" });
-        return { saveObject, repository: new GlassDocumentsDefaultRepository(dataStoreClient, instance) };
-    }
+// The DataStore list glass/documents was dropped (DS-1): saving a file must not read or write any DataStore key.
+describe("GlassDocumentsDefaultRepository save and saveBuffer", () => {
+    const dataStoreClient = new Proxy(
+        {},
+        {
+            get: (_target, name) => {
+                throw new Error(`DataStore must not be used when saving a file: ${String(name)}`);
+            },
+        }
+    ) as DataStoreClient;
+    const repository = new GlassDocumentsDefaultRepository(dataStoreClient, new Instance({ url: "http://localhost" }));
 
-    it("removes the document from the list and returns its id", async () => {
-        const { saveObject, repository: documents } = repository([document("doc1"), document("doc2")]);
-
-        expect(await documents.delete("doc1").toPromise()).toBe("doc1");
-        expect(saveObject).toHaveBeenCalledWith("documents", [document("doc2")]);
+    beforeEach(() => {
+        vi.clearAllMocks();
+        fakeApi.files.upload.mockReturnValue(response({ id: "doc1", fileResourceId: "fr1" }));
+        fakeApi.post.mockImplementation((path: string) =>
+            response(path === "/fileResources" ? { response: { fileResource: { id: "fr1" } } } : {})
+        );
+        fakeApi.sharing.search.mockReturnValue(
+            response({
+                userGroups: [
+                    { id: "g1", name: "AMR-AMR data visualizer" },
+                    { id: "g2", name: "AMR-AMR data capture" },
+                ],
+            })
+        );
+        fakeApi.sharing.post.mockReturnValue(response({}));
     });
 
-    it("returns the id without rewriting the list when the list misses the document", async () => {
-        const { saveObject, repository: documents } = repository([document("doc2")]);
+    it("saveBuffer shares the new document with the module groups and returns its id", async () => {
+        const id = await repository.saveBuffer(Buffer.from("a,b\n1,2\n"), "file.csv", "AMR - RIS").toPromise();
 
-        expect(await documents.delete("doc1").toPromise()).toBe("doc1");
-        expect(saveObject).not.toHaveBeenCalled();
+        const metadataCall = fakeApi.post.mock.calls.find(([path]) => path === "/metadata");
+        expect(metadataCall?.[2]).toEqual({ documents: [{ id, name: "file.csv", url: "fr1" }] });
+        expect(fakeApi.sharing.post).toHaveBeenCalledTimes(1);
+        expect(fakeApi.sharing.post).toHaveBeenCalledWith(
+            { id, type: "document" },
+            {
+                externalAccess: false,
+                publicAccess: "--------",
+                userGroupAccesses: [
+                    { access: "r-------", id: "g1", name: "AMR-AMR data visualizer" },
+                    { access: "rw------", id: "g2", name: "AMR-AMR data capture" },
+                ],
+            }
+        );
+    });
+
+    it("save shares the uploaded document and returns its id", async () => {
+        const file = new File(["a,b\n1,2\n"], "file.csv");
+
+        // In a browser `save` uploads the File itself (id "doc1"); in Node it goes through `saveBuffer` (generated id).
+        const id = await repository.save(file, "AMR - RIS").toPromise();
+
+        expect(fakeApi.sharing.post).toHaveBeenCalledWith({ id, type: "document" }, expect.anything());
+    });
+
+    it("fails without a DataStore call when the module has no visualizer/capture group", async () => {
+        fakeApi.sharing.search.mockReturnValue(response({ userGroups: [] }));
+
+        await expect(repository.saveBuffer(Buffer.from("x"), "file.csv", "AMR - RIS").toPromise()).rejects.toBe(
+            "Error getting data visualizer/capture groups for selected module"
+        );
     });
 });

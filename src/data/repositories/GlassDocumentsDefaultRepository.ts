@@ -1,12 +1,9 @@
 import { D2Api, MetadataResponse } from "@eyeseetea/d2-api/2.41";
 import FormData from "form-data";
 import { Future, FutureData } from "../../domain/entities/Future";
-import { GlassDocuments } from "../../domain/entities/GlassDocuments";
 import { GlassDocumentsRepository } from "../../domain/repositories/GlassDocumentsRepository";
-import { cache } from "../../utils/cache";
 import { getD2APiFromInstance } from "../../utils/d2-api";
 import { DataStoreClient } from "../data-store/DataStoreClient";
-import { DataStoreKeys } from "../data-store/DataStoreKeys";
 import { Instance } from "../entities/Instance";
 import { apiToFuture } from "../../utils/futures";
 import { FileUploadResult } from "@eyeseetea/d2-api/api/files";
@@ -22,21 +19,12 @@ type PartialSaveFileResourceResponse = {
     };
 };
 
-type UploadFileBufferResponse = {
-    id: string;
-    fileResourceId: string;
-};
 export class GlassDocumentsDefaultRepository implements GlassDocumentsRepository {
     private api: D2Api;
     private dataStoreClient: DataStoreClient;
     constructor(dataStoreClient: DataStoreClient, instance: Instance) {
         this.api = getD2APiFromInstance(instance);
         this.dataStoreClient = dataStoreClient;
-    }
-
-    @cache()
-    getAll(): FutureData<GlassDocuments[]> {
-        return this.dataStoreClient.listCollection<GlassDocuments>(DataStoreKeys.DOCUMENTS);
     }
 
     save(file: File, module: string): FutureData<string> {
@@ -49,43 +37,25 @@ export class GlassDocumentsDefaultRepository implements GlassDocumentsRepository
                 this.saveBuffer(Buffer.from(arrayBuffer), file.name, module)
             );
         }
-        return Future.join2(
-            apiToFuture(
-                this.api.files.upload({
-                    name: file?.name as string,
-                    data: file as Blob,
-                })
-            ),
-            this.dataStoreClient.listCollection<GlassDocuments>(DataStoreKeys.DOCUMENTS)
+        return apiToFuture(
+            this.api.files.upload({
+                name: file?.name as string,
+                data: file as Blob,
+            })
         )
             .flatMapError((error: unknown) => {
                 return Future.error(typeof error === "string" ? error : "Error while saving file");
             })
-            .flatMap(([fileUploadResult, documents]: [FileUploadResult, GlassDocuments[]]) => {
-                return this.saveSharingSettingsAndNewDocument(
-                    fileUploadResult.id,
-                    fileUploadResult.fileResourceId,
-                    documents,
-                    module
-                );
-            });
+            .flatMap((fileUploadResult: FileUploadResult) => this.shareDocument(fileUploadResult.id, module));
     }
 
     saveBuffer(fileBuffer: Buffer, fileName: string, module: string): FutureData<string> {
-        return Future.join2(
-            this.uploadFileBuffer(fileBuffer, fileName),
-            this.dataStoreClient.listCollection<GlassDocuments>(DataStoreKeys.DOCUMENTS)
-        ).flatMap(([fileUploadResult, documents]: [UploadFileBufferResponse, GlassDocuments[]]) => {
-            return this.saveSharingSettingsAndNewDocument(
-                fileUploadResult.id,
-                fileUploadResult.fileResourceId,
-                documents,
-                module
-            );
-        });
+        return this.uploadFileBuffer(fileBuffer, fileName).flatMap(documentId =>
+            this.shareDocument(documentId, module)
+        );
     }
 
-    private uploadFileBuffer(fileBuffer: Buffer, fileName: string): FutureData<UploadFileBufferResponse> {
+    private uploadFileBuffer(fileBuffer: Buffer, fileName: string): FutureData<Id> {
         const formData = new FormData();
         formData.append("file", fileBuffer, fileName);
         formData.append("domain", "DOCUMENT");
@@ -114,22 +84,8 @@ export class GlassDocumentsDefaultRepository implements GlassDocumentsRepository
                     { documents: [document] }
                 )
             ).flatMap(() => {
-                return Future.success({ id: document.id, fileResourceId });
+                return Future.success(document.id);
             });
-        });
-    }
-
-    delete(id: string): FutureData<string> {
-        return this.dataStoreClient.listCollection<GlassDocuments>(DataStoreKeys.DOCUMENTS).flatMap(documents => {
-            // The list can miss a document: every upload rewrites it whole, so two files attached together can lose
-            // an entry. Nothing reads the list, so a missing entry must not stop the file itself from being deleted.
-            if (!documents.some(document => document.id === id)) return Future.success(id);
-            return this.dataStoreClient
-                .saveObject(
-                    DataStoreKeys.DOCUMENTS,
-                    documents.filter(document => document.id !== id)
-                )
-                .map(() => id);
         });
     }
 
@@ -159,12 +115,7 @@ export class GlassDocumentsDefaultRepository implements GlassDocumentsRepository
         });
     }
 
-    private saveSharingSettingsAndNewDocument(
-        id: Id,
-        fileResourceId: Id,
-        documents: GlassDocuments[],
-        module: string
-    ): FutureData<string> {
+    private shareDocument(id: Id, module: string): FutureData<string> {
         return apiToFuture(
             this.api.sharing.search({
                 key: `AMR-${module.substring(0, module.indexOf(" ") !== -1 ? module.indexOf(" ") : module.length)}`,
@@ -196,17 +147,7 @@ export class GlassDocumentsDefaultRepository implements GlassDocumentsRepository
                         ],
                     }
                 )
-            ).flatMap(() => {
-                const document = {
-                    id: id,
-                    fileResourceId: fileResourceId,
-                    createdAt: new Date().toISOString(),
-                };
-                const newDocuments = [...documents, document];
-                return this.dataStoreClient
-                    .saveObject(DataStoreKeys.DOCUMENTS, newDocuments)
-                    .flatMap(() => Future.success(document.id));
-            });
+            ).map(() => id);
         });
     }
 }
