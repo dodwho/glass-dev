@@ -111,6 +111,38 @@ describe("setQuestionsEnabled rule", () => {
     });
 });
 
+describe("getQuestionsClearedByRules", () => {
+    it("returns the answered question that the rule has just emptied, so it can be saved", () => {
+        const before = QuestionnarieM.applyRules(build("Yes", true));
+        const after = QuestionnarieM.updateQuestion(before, designated("No"));
+
+        expect(QuestionnarieM.getQuestionsClearedByRules(before, after).map(x => x.code)).toEqual([
+            "NRL_PARTICIPATE_EQA",
+        ]);
+    });
+
+    it("returns nothing when the question had no answer to clear", () => {
+        const before = QuestionnarieM.applyRules(build("Yes", undefined));
+        const after = QuestionnarieM.updateQuestion(before, designated("No"));
+
+        expect(QuestionnarieM.getQuestionsClearedByRules(before, after)).toEqual([]);
+    });
+
+    it("returns nothing while the toggle stays Yes", () => {
+        const before = QuestionnarieM.applyRules(build("Yes", true));
+        const after = QuestionnarieM.updateQuestion(before, designated("Yes"));
+
+        expect(QuestionnarieM.getQuestionsClearedByRules(before, after)).toEqual([]);
+    });
+
+    it("returns nothing when the questionnaire has no setQuestionsEnabled rule", () => {
+        const before = { ...build("Yes", true), rules: [] };
+        const after = { ...before, sections: before.sections.map(s => ({ ...s, questions: [designated("No")] })) };
+
+        expect(QuestionnarieM.getQuestionsClearedByRules(before, after)).toEqual([]);
+    });
+});
+
 describe("setSectionsVisibility rule (shares the toggle helper with setQuestionsEnabled)", () => {
     const visibilityRule: QuestionnaireRule = {
         type: "setSectionsVisibility",

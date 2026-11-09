@@ -162,6 +162,30 @@ export class QuestionnarieM {
         });
     }
 
+    // Questions that a setQuestionsEnabled rule has just emptied (answered in `before`, empty in `after`).
+    // The caller must save them, otherwise the cleared answer stays stored in DHIS2.
+    static getQuestionsClearedByRules(before: Questionnaire, after: Questionnaire): Question[] {
+        const enabledRuleCodes = after.rules.flatMap(rule =>
+            rule.type === "setQuestionsEnabled" ? rule.questionCodes : []
+        );
+        if (_.isEmpty(enabledRuleCodes)) return [];
+
+        const answeredBefore = _(before.sections)
+            .flatMap(section => section.questions)
+            .filter(question => question.value !== undefined && question.value !== "")
+            .keyBy(question => question.id)
+            .value();
+
+        return after.sections
+            .flatMap(section => section.questions)
+            .filter(
+                question =>
+                    enabledRuleCodes.includes(question.code) &&
+                    question.value === undefined &&
+                    answeredBefore[question.id] !== undefined
+            );
+    }
+
     static applyRules(questionnaire: Questionnaire) {
         const questionsByCode = _(questionnaire.sections)
             .flatMap(section => section.questions)
