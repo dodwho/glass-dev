@@ -59,6 +59,18 @@ export async function importInBrowser(page: Page): Promise<string[]> {
     return [];
 }
 
+/**
+ * The AMC summary shows before the consumption calculation has finished. It ends by linking its events to the upload,
+ * and the app marks the upload VALIDATED just after that: the golden files hold the finished state.
+ */
+export async function waitForCalculation() {
+    const finished = async () => {
+        const upload = (await getUploads("AMC")).find(isTestUpload);
+        return Boolean(upload?.values.calculatedEventList) && upload?.values.status === "VALIDATED";
+    };
+    await expect.poll(finished, { timeout: 10 * 60_000 }).toBe(true);
+}
+
 /* The browser saves the list of errors first and sets the status after it, in the background (the summary step is
    already showing), so a snapshot taken at once can still see the status the upload had before. */
 async function expectStatusSettled(module: ModuleKey) {

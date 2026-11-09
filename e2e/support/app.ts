@@ -81,7 +81,7 @@ const addNewDatasets = (page: Page) =>
 
 type UploadOptions = { primary?: string; secondary?: string; fileType?: string; batch?: string };
 
-async function openUploadPage(page: Page, module: ModuleKey, fileType?: string) {
+export async function openUploadPage(page: Page, module: ModuleKey, fileType?: string) {
     await openDatasets(page, module);
     await addNewDatasets(page).click();
     await waitForIdle(page);

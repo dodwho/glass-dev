@@ -1,23 +1,11 @@
 import { expect, test } from "@playwright/test";
 import { attachFiles, deleteTestUploads, downloadTemplate } from "./support/app";
-import { getUploads, isTestUpload, takeSnapshot } from "./support/dhis2";
+import { takeSnapshot } from "./support/dhis2";
 import { amcProductFile, amcSubstanceFile } from "./support/fixtures";
-import { expectEmpty, importInBrowser, startFromEmpty } from "./support/flows";
+import { expectEmpty, importInBrowser, startFromEmpty, waitForCalculation } from "./support/flows";
 import { expectGolden } from "./support/golden";
 
 // AMC takes one file per submission, product or substance level; consumption is calculated on import.
-
-/**
- * The summary shows before the consumption calculation has finished. It ends by linking its events to the upload,
- * and the app marks the upload VALIDATED just after that: the golden files hold the finished state.
- */
-async function waitForCalculation() {
-    const finished = async () => {
-        const upload = (await getUploads("AMC")).find(isTestUpload);
-        return Boolean(upload?.values.calculatedEventList) && upload?.values.status === "VALIDATED";
-    };
-    await expect.poll(finished, { timeout: 10 * 60_000 }).toBe(true);
-}
 
 test.describe.serial("AMC", () => {
     test("starts from an empty test country and year", async ({ page }, testInfo) => {
