@@ -96,13 +96,22 @@ function setup(options: Setup = {}) {
     vi.mocked(mapRawSubstanceCalculatedToSubstanceCalculated).mockReset();
     vi.mocked(mapRawSubstanceCalculatedToSubstanceCalculated).mockReturnValue(substanceCalculated);
 
+    // The upload record as DHIS2 holds it: a second run reads what the first one saved.
+    let storedUpload = upload;
     const save = vi.fn((_file: File, _moduleName: string) => Future.success("calculated-list-file"));
-    const setCalculatedEventListFileId = vi.fn((_uploadId: string, _fileId: string) => Future.success(undefined));
+    const setCalculatedEventListFileId = vi.fn((_uploadId: string, fileId: string) => {
+        storedUpload = { ...storedUpload, calculatedEventListFileId: fileId };
+        return Future.success(undefined);
+    });
     const importProducts = vi.fn((_params: { orgUnitId: string; period: string; chunkSize?: number }) =>
         Future.success(productResponse)
     );
-    const importSubstances = vi.fn((_params: { orgUnitId: string; chunkSize?: number }) =>
-        Future.success({ response: substanceResponse, eventIdLineNoMap: [] })
+    const importSubstances = vi.fn(
+        (_params: {
+            orgUnitId: string;
+            chunkSize?: number;
+            calculatedConsumptionSubstanceLevelData: { eventId?: string }[];
+        }) => Future.success({ response: substanceResponse, eventIdLineNoMap: [] })
     );
     const getProducts = vi.fn(
         (_orgUnitId: string, _ids: string[], _period: string, _chunk: number, _chunked?: boolean) =>
@@ -124,7 +133,10 @@ function setup(options: Setup = {}) {
         { getD2Ids: () => Future.success([]) } as unknown as MetadataRepository,
         { getByName: () => Future.success(module) } as unknown as GlassModuleRepository,
         { importCalculations: importSubstances } as unknown as AMCSubstanceDataRepository,
-        { getById: () => Future.success(upload), setCalculatedEventListFileId } as unknown as GlassUploadsRepository,
+        {
+            getById: () => Future.success(storedUpload),
+            setCalculatedEventListFileId,
+        } as unknown as GlassUploadsRepository,
         {
             download: () => Future.success(new Blob([JSON.stringify(productIds)])),
             save,
@@ -263,16 +275,47 @@ describe("CalculateConsumptionDataProductLevelUseCase", () => {
         expect(importSubstances).toHaveBeenCalledTimes(1);
     });
 
-    it("does not import the substance totals when the product import fails, and keeps no list", async () => {
-        const { run, importSubstances, save, setCalculatedEventListFileId } = setup({
-            productResponse: result("ERROR", []),
-        });
+    // A repeat Continue while the first calculation still runs must find the upload already marked as calculated.
+    it("saves the substance event ids on the upload before posting the product calculations, with the ids it posts", async () => {
+        const { run, save, setCalculatedEventListFileId, importProducts, importSubstances } = setup();
 
-        const { data } = await run();
+        await run();
 
-        expect(data?.status).toBe("ERROR");
+        const listSavedAt = setCalculatedEventListFileId.mock.invocationCallOrder[0] ?? Infinity;
+        expect(listSavedAt).toBeLessThan(importProducts.mock.invocationCallOrder[0] ?? -Infinity);
+        const savedIds = JSON.parse(await (save.mock.calls[0]?.[0] as File).text());
+        const postedIds = importSubstances.mock.calls[0]?.[0].calculatedConsumptionSubstanceLevelData.map(
+            row => row.eventId
+        );
+        expect(savedIds).toHaveLength(substanceCalculated.length);
+        expect(postedIds).toEqual(savedIds);
+    });
+
+    // The product calculations sit in the product register records: a retry used to add a second set to each.
+    it("keeps the list when the product import fails, so a second run is refused and posts nothing", async () => {
+        const { run, importProducts, importSubstances } = setup({ productResponse: result("ERROR", []) });
+
+        expect((await run()).data?.status).toBe("ERROR");
         expect(importSubstances).not.toHaveBeenCalled();
-        expect(save).not.toHaveBeenCalled();
-        expect(setCalculatedEventListFileId).not.toHaveBeenCalled();
+        expect((await run()).error).toBe(ALREADY_CALCULATED_ERROR);
+        expect(importProducts).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps the list when the substance import fails, so a second run is refused and posts nothing", async () => {
+        const { run, importProducts, importSubstances } = setup({ substanceResponse: result("ERROR", []) });
+
+        expect((await run()).data?.status).toBe("ERROR");
+        expect((await run()).error).toBe(ALREADY_CALCULATED_ERROR);
+        expect(importProducts).toHaveBeenCalledTimes(1);
+        expect(importSubstances).toHaveBeenCalledTimes(1);
+    });
+
+    it("posts nothing when the list cannot be saved", async () => {
+        const { run, save, importProducts, importSubstances } = setup();
+        save.mockReturnValueOnce(Future.error("DHIS2 could not be reached"));
+
+        expect((await run()).error).toBe("DHIS2 could not be reached");
+        expect(importProducts).not.toHaveBeenCalled();
+        expect(importSubstances).not.toHaveBeenCalled();
     });
 });

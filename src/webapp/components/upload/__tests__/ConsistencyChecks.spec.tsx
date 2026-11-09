@@ -42,6 +42,7 @@ type Options = {
     setStatusFails?: boolean;
     /** The dataset saved on the upload records (the screen shows DS1). */
     recordBatchId?: string;
+    isRunningCalculation?: boolean;
 };
 
 function renderStep(options: Options) {
@@ -52,6 +53,7 @@ function renderStep(options: Options) {
         secondaryRealImport,
         setStatusFails = false,
         recordBatchId = "DS1",
+        isRunningCalculation = false,
     } = options;
     const primaryFile = vi.fn((..._args: unknown[]) => realImport);
     const setStatus = vi.fn((_params: { id: string; status: GlassUploadsStatus }) =>
@@ -99,6 +101,7 @@ function renderStep(options: Options) {
                 secondaryFileImportSummary={secondarySummary}
                 setPrimaryFileImportSummary={setPrimarySummary}
                 setSecondaryFileImportSummary={setSecondarySummary}
+                isRunningCalculation={isRunningCalculation}
                 setIsRunningCalculation={() => {}}
             />
         );
@@ -131,6 +134,14 @@ describe("ConsistencyChecks (consistency checks step)", () => {
         expect(screen.getByText("Validation rule 'R1' violated")).toBeTruthy();
         expect(continueButton().hasAttribute("disabled")).toBe(true);
         expect(primaryFile).not.toHaveBeenCalled();
+    });
+
+    // AMC: going back to this step while the calculation runs and clicking Continue again stored every calculated record
+    // twice.
+    it("does not let Continue start anything while a calculation is still running", () => {
+        const { continueButton } = renderStep({ dryRunSummary: summary(), isRunningCalculation: true });
+
+        expect(continueButton().hasAttribute("disabled")).toBe(true);
     });
 
     it("imports the file for real and marks the upload VALIDATED when DHIS2 reports no error", async () => {

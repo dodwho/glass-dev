@@ -14,14 +14,15 @@ import { InstanceRepository } from "../../../repositories/InstanceRepository";
 import { AMCProductDataRepository } from "../../../repositories/data-entry/AMCProductDataRepository";
 import { AMC_RAW_SUBSTANCE_CONSUMPTION_CALCULATED_STAGE_ID } from "../../../entities/data-entry/amc/amcProgramIds";
 import { MetadataRepository } from "../../../repositories/MetadataRepository";
-import { ImportSummary, ImportSummaryWithEventIdList } from "../../../entities/data-entry/ImportSummary";
+import { ImportSummary } from "../../../entities/data-entry/ImportSummary";
 import { getConsumptionDataProductLevel } from "./utils/getConsumptionDataProductLevel";
 import { logger } from "../../../../utils/logger";
 import { GlassModuleRepository } from "../../../repositories/GlassModuleRepository";
 import { AMCSubstanceDataRepository } from "../../../repositories/data-entry/AMCSubstanceDataRepository";
-import { RawSubstanceConsumptionCalculated } from "../../../entities/data-entry/amc/RawSubstanceConsumptionCalculated";
+import { SubstanceConsumptionCalculated } from "../../../entities/data-entry/amc/SubstanceConsumptionCalculated";
 import { TrackerImportResult } from "../../../entities/data-entry/TrackerImportResult";
 import { mapRawSubstanceCalculatedToSubstanceCalculated } from "./utils/mapRawSubstanceCalculatedToSubstanceCalculated";
+import { saveCalculatedEventListFirst } from "./utils/saveCalculatedEventListFirst";
 import { GlassUploadsRepository } from "../../../repositories/GlassUploadsRepository";
 import { GlassDocumentsRepository } from "../../../repositories/GlassDocumentsRepository";
 import { getStringFromFileBlob } from "../utils/fileToString";
@@ -142,18 +143,34 @@ export class CalculateConsumptionDataProductLevelUseCase {
                             logger.info(
                                 `[${new Date().toISOString()}] Creating calculations of product level data as events for orgUnitId ${orgUnitId} and period ${period}`
                             );
-                            return this.amcProductDataRepository
-                                .importCalculations({
-                                    importStrategy: IMPORT_STRATEGY_CREATE_AND_UPDATE,
-                                    productDataTrackedEntities: validProductDataTrackedEntitiesToCalculate,
-                                    rawSubstanceConsumptionCalculatedStageMetadata:
-                                        rawSubstanceConsumptionCalculatedStageMetadata,
-                                    rawSubstanceConsumptionCalculatedData: rawSubstanceConsumptionCalculatedData,
-                                    orgUnitId: orgUnitId,
-                                    period: period,
-                                    chunkSize: module.chunkSizes?.importCalculations,
-                                })
-                                .flatMap(importProductResponse => {
+                            // The substance totals' ids are listed before the product calculations are posted, so a
+                            // failed product import also leaves the upload marked as calculated.
+                            return saveCalculatedEventListFirst({
+                                uploadId,
+                                rows: mapRawSubstanceCalculatedToSubstanceCalculated(
+                                    rawSubstanceConsumptionCalculatedData,
+                                    period
+                                ),
+                                moduleName,
+                                glassDocumentsRepository: this.glassDocumentsRepository,
+                                glassUploadsRepository: this.glassUploadsRepository,
+                            })
+                                .flatMap(substanceRowsWithIds =>
+                                    this.amcProductDataRepository
+                                        .importCalculations({
+                                            importStrategy: IMPORT_STRATEGY_CREATE_AND_UPDATE,
+                                            productDataTrackedEntities: validProductDataTrackedEntitiesToCalculate,
+                                            rawSubstanceConsumptionCalculatedStageMetadata:
+                                                rawSubstanceConsumptionCalculatedStageMetadata,
+                                            rawSubstanceConsumptionCalculatedData:
+                                                rawSubstanceConsumptionCalculatedData,
+                                            orgUnitId: orgUnitId,
+                                            period: period,
+                                            chunkSize: module.chunkSizes?.importCalculations,
+                                        })
+                                        .map(importProductResponse => ({ importProductResponse, substanceRowsWithIds }))
+                                )
+                                .flatMap(({ importProductResponse, substanceRowsWithIds }) => {
                                     if (importProductResponse.status === "OK") {
                                         logger.success(
                                             `[${new Date().toISOString()}] Calculations of product level created for orgUnitId ${orgUnitId} and period ${period}: ${
@@ -162,12 +179,10 @@ export class CalculateConsumptionDataProductLevelUseCase {
                                         );
 
                                         return this.importSubstanceConsumptionCalculated(
-                                            rawSubstanceConsumptionCalculatedData,
+                                            substanceRowsWithIds,
                                             orgUnitId,
                                             period,
                                             importProductResponse,
-                                            uploadId,
-                                            moduleName,
                                             module.chunkSizes?.importCalculations
                                         );
                                     }
@@ -192,12 +207,10 @@ export class CalculateConsumptionDataProductLevelUseCase {
                                         );
 
                                         return this.importSubstanceConsumptionCalculated(
-                                            rawSubstanceConsumptionCalculatedData,
+                                            substanceRowsWithIds,
                                             orgUnitId,
                                             period,
                                             importProductResponse,
-                                            uploadId,
-                                            moduleName,
                                             module.chunkSizes?.importCalculations
                                         );
                                     }
@@ -237,19 +250,12 @@ export class CalculateConsumptionDataProductLevelUseCase {
     }
 
     private importSubstanceConsumptionCalculated(
-        rawSubstanceConsumptionCalculatedData: RawSubstanceConsumptionCalculated[],
+        calculatedConsumptionSubstanceLevelData: SubstanceConsumptionCalculated[],
         orgUnitId: string,
         period: string,
         importProductResponse: TrackerImportResult,
-        uploadId: Id,
-        moduleName: string,
         importCalculationChunkSize: Maybe<number>
     ): FutureData<ImportSummary> {
-        const calculatedConsumptionSubstanceLevelData = mapRawSubstanceCalculatedToSubstanceCalculated(
-            rawSubstanceConsumptionCalculatedData,
-            period
-        );
-
         return this.amcSubstanceDataRepository
             .importCalculations({
                 importStrategy: IMPORT_STRATEGY_CREATE_AND_UPDATE,
@@ -289,68 +295,42 @@ export class CalculateConsumptionDataProductLevelUseCase {
                     {
                         eventIdLineNoMap: importSubstancesResult.eventIdLineNoMap,
                     }
-                ).flatMap(importSubstancesSummary => {
-                    return this.uploadCalculatedIdListFileAndSave(
-                        uploadId,
-                        importSubstancesSummary,
-                        moduleName
-                    ).flatMap(importSubstancesSummaryImportSummary => {
-                        return mapToImportSummary(
-                            importProductResponse,
-                            IMPORT_SUMMARY_EVENT_TYPE,
-                            this.metadataRepository
-                        ).flatMap(importProductSummary => {
-                            return Future.success({
-                                ...importSubstancesSummaryImportSummary,
-                                importCount: {
-                                    imported:
-                                        importProductSummary.importSummary.importCount.imported +
-                                        importSubstancesSummaryImportSummary.importCount.imported,
-                                    updated:
-                                        importProductSummary.importSummary.importCount.updated +
-                                        importSubstancesSummaryImportSummary.importCount.updated,
-                                    ignored:
-                                        importProductSummary.importSummary.importCount.ignored +
-                                        importSubstancesSummaryImportSummary.importCount.ignored,
-                                    deleted:
-                                        importProductSummary.importSummary.importCount.deleted +
-                                        importSubstancesSummaryImportSummary.importCount.deleted,
-                                    total:
-                                        importProductSummary.importSummary.importCount.total +
-                                        importSubstancesSummaryImportSummary.importCount.total,
-                                },
-                                nonBlockingErrors: [
-                                    ...importProductSummary.importSummary.nonBlockingErrors,
-                                    ...importSubstancesSummaryImportSummary.nonBlockingErrors,
-                                ],
-                                blockingErrors: [
-                                    ...importProductSummary.importSummary.blockingErrors,
-                                    ...importSubstancesSummaryImportSummary.blockingErrors,
-                                ],
-                            });
+                ).flatMap(({ importSummary: importSubstancesSummaryImportSummary }) => {
+                    return mapToImportSummary(
+                        importProductResponse,
+                        IMPORT_SUMMARY_EVENT_TYPE,
+                        this.metadataRepository
+                    ).flatMap(importProductSummary => {
+                        return Future.success({
+                            ...importSubstancesSummaryImportSummary,
+                            importCount: {
+                                imported:
+                                    importProductSummary.importSummary.importCount.imported +
+                                    importSubstancesSummaryImportSummary.importCount.imported,
+                                updated:
+                                    importProductSummary.importSummary.importCount.updated +
+                                    importSubstancesSummaryImportSummary.importCount.updated,
+                                ignored:
+                                    importProductSummary.importSummary.importCount.ignored +
+                                    importSubstancesSummaryImportSummary.importCount.ignored,
+                                deleted:
+                                    importProductSummary.importSummary.importCount.deleted +
+                                    importSubstancesSummaryImportSummary.importCount.deleted,
+                                total:
+                                    importProductSummary.importSummary.importCount.total +
+                                    importSubstancesSummaryImportSummary.importCount.total,
+                            },
+                            nonBlockingErrors: [
+                                ...importProductSummary.importSummary.nonBlockingErrors,
+                                ...importSubstancesSummaryImportSummary.nonBlockingErrors,
+                            ],
+                            blockingErrors: [
+                                ...importProductSummary.importSummary.blockingErrors,
+                                ...importSubstancesSummaryImportSummary.blockingErrors,
+                            ],
                         });
                     });
                 });
             });
-    }
-
-    private uploadCalculatedIdListFileAndSave(
-        uploadId: string,
-        summary: ImportSummaryWithEventIdList,
-        moduleName: string
-    ): FutureData<ImportSummary> {
-        if (summary.eventIdList.length > 0 && uploadId) {
-            const eventListBlob = new Blob([JSON.stringify(summary.eventIdList)], {
-                type: "text/plain",
-            });
-            const calculatedEventListFile = new File([eventListBlob], `${uploadId}_calculatedEventListFileId`);
-            return this.glassDocumentsRepository.save(calculatedEventListFile, moduleName).flatMap(fileId => {
-                return this.glassUploadsRepository.setCalculatedEventListFileId(uploadId, fileId).flatMap(() => {
-                    return Future.success(summary.importSummary);
-                });
-            });
-        } else {
-            return Future.success(summary.importSummary);
-        }
     }
 }

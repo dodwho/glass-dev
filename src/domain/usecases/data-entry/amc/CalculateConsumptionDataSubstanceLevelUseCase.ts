@@ -3,7 +3,7 @@ import { Future, FutureData } from "../../../entities/Future";
 import { CODE_PRODUCT_NOT_HAVE_ATC, createAtcVersionKey } from "../../../entities/GlassAtcVersionData";
 import { ALREADY_CALCULATED_ERROR, hasCalculatedData } from "../../../entities/GlassUploads";
 import { Id } from "../../../entities/Ref";
-import { ImportSummary, ImportSummaryWithEventIdList } from "../../../entities/data-entry/ImportSummary";
+import { ImportSummary } from "../../../entities/data-entry/ImportSummary";
 import { GlassATCRepository } from "../../../repositories/GlassATCRepository";
 import { GlassDocumentsRepository } from "../../../repositories/GlassDocumentsRepository";
 import { GlassModuleRepository } from "../../../repositories/GlassModuleRepository";
@@ -13,6 +13,7 @@ import { AMCSubstanceDataRepository } from "../../../repositories/data-entry/AMC
 import { mapToImportSummary } from "../ImportBLTemplateEventProgram";
 import { getStringFromFileBlob } from "../utils/fileToString";
 import { getConsumptionDataSubstanceLevel } from "./utils/getConsumptionDataSubstanceLevel";
+import { saveCalculatedEventListFirst } from "./utils/saveCalculatedEventListFirst";
 
 const IMPORT_SUMMARY_EVENT_TYPE = "event";
 const IMPORT_STRATEGY_CREATE_AND_UPDATE = "CREATE_AND_UPDATE";
@@ -103,13 +104,21 @@ export class CalculateConsumptionDataSubstanceLevelUseCase {
                             logger.info(
                                 `[${new Date().toISOString()}] Creating calculations of substance level data as events for orgUnitId ${orgUnitId} and period ${period}`
                             );
-                            return this.amcSubstanceDataRepository
-                                .importCalculations({
-                                    importStrategy: IMPORT_STRATEGY_CREATE_AND_UPDATE,
-                                    orgUnitId: orgUnitId,
-                                    calculatedConsumptionSubstanceLevelData: calculatedConsumptionSubstanceLevelData,
-                                    chunkSize: module.chunkSizes?.importCalculations,
-                                })
+                            return saveCalculatedEventListFirst({
+                                uploadId,
+                                rows: calculatedConsumptionSubstanceLevelData,
+                                moduleName,
+                                glassDocumentsRepository: this.glassDocumentsRepository,
+                                glassUploadsRepository: this.glassUploadsRepository,
+                            })
+                                .flatMap(rowsWithIds =>
+                                    this.amcSubstanceDataRepository.importCalculations({
+                                        importStrategy: IMPORT_STRATEGY_CREATE_AND_UPDATE,
+                                        orgUnitId: orgUnitId,
+                                        calculatedConsumptionSubstanceLevelData: rowsWithIds,
+                                        chunkSize: module.chunkSizes?.importCalculations,
+                                    })
+                                )
                                 .flatMap(result => {
                                     const { response, eventIdLineNoMap } = result;
                                     if (response.status === "OK") {
@@ -142,13 +151,7 @@ export class CalculateConsumptionDataSubstanceLevelUseCase {
                                         {
                                             eventIdLineNoMap,
                                         }
-                                    ).flatMap(summary =>
-                                        this.uploadCalculatedEventListFileIdAndSaveInUploads(
-                                            uploadId,
-                                            summary,
-                                            moduleName
-                                        )
-                                    );
+                                    ).map(summary => summary.importSummary);
                                 });
                         });
                     });
@@ -174,25 +177,5 @@ export class CalculateConsumptionDataSubstanceLevelUseCase {
                 });
             }
         });
-    }
-
-    private uploadCalculatedEventListFileIdAndSaveInUploads(
-        uploadId: string,
-        summary: ImportSummaryWithEventIdList,
-        moduleName: string
-    ): FutureData<ImportSummary> {
-        if (summary.eventIdList.length > 0 && uploadId) {
-            const eventListBlob = new Blob([JSON.stringify(summary.eventIdList)], {
-                type: "text/plain",
-            });
-            const calculatedEventListFile = new File([eventListBlob], `${uploadId}_calculatedEventListFileId`);
-            return this.glassDocumentsRepository.save(calculatedEventListFile, moduleName).flatMap(fileId => {
-                return this.glassUploadsRepository.setCalculatedEventListFileId(uploadId, fileId).flatMap(() => {
-                    return Future.success(summary.importSummary);
-                });
-            });
-        } else {
-            return Future.success(summary.importSummary);
-        }
     }
 }

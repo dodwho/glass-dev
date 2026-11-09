@@ -31,6 +31,8 @@ interface ConsistencyChecksProps {
     secondaryFileImportSummary: ImportSummary | undefined;
     setPrimaryFileImportSummary: React.Dispatch<React.SetStateAction<ImportSummary | undefined>>;
     setSecondaryFileImportSummary: React.Dispatch<React.SetStateAction<ImportSummary | undefined>>;
+    /** An AMC calculation started from this step is still running: Continue would start a second one. */
+    isRunningCalculation: boolean;
     setIsRunningCalculation: (value: boolean) => void;
 }
 
@@ -43,6 +45,7 @@ export const ConsistencyChecks: React.FC<ConsistencyChecksProps> = ({
     secondaryFileImportSummary,
     setPrimaryFileImportSummary,
     setSecondaryFileImportSummary,
+    isRunningCalculation,
     setIsRunningCalculation,
 }) => {
     const { compositionRoot, allCountries } = useAppContext();
@@ -628,6 +631,7 @@ export const ConsistencyChecks: React.FC<ConsistencyChecksProps> = ({
                         onClick={continueClick}
                         disableElevation
                         disabled={
+                            isRunningCalculation ||
                             (primaryFileImportSummary && primaryFileImportSummary.blockingErrors.length > 0) ||
                             (secondaryFileImportSummary && secondaryFileImportSummary.blockingErrors.length > 0)
                                 ? true

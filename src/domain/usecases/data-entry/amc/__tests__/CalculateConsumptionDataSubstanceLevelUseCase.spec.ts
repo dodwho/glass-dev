@@ -93,17 +93,26 @@ function setup(options: Setup = {}) {
         importResponse = importResult("OK", ["calc-1"]),
     } = options;
 
-    const setCalculatedEventListFileId = vi.fn((_uploadId: string, _fileId: string) => Future.success(undefined));
+    // The upload record as DHIS2 holds it: a second run reads what the first one saved.
+    let storedUpload = upload;
+    const setCalculatedEventListFileId = vi.fn((_uploadId: string, fileId: string) => {
+        storedUpload = { ...storedUpload, calculatedEventListFileId: fileId };
+        return Future.success(undefined);
+    });
     const save = vi.fn((_file: File, _moduleName: string) => Future.success("calculated-list-file"));
-    const importCalculations = vi.fn((_params: { orgUnitId: string; chunkSize?: number }) =>
-        Future.success({ response: importResponse, eventIdLineNoMap: [] })
+    const importCalculations = vi.fn(
+        (_params: {
+            orgUnitId: string;
+            chunkSize?: number;
+            calculatedConsumptionSubstanceLevelData: { eventId?: string }[];
+        }) => Future.success({ response: importResponse, eventIdLineNoMap: [] })
     );
     const getRaw = vi.fn((_orgUnitId: string, _ids: string[], _chunk: number, _chunked?: boolean) =>
         Future.success(raw)
     );
 
     const glassUploadsRepository = {
-        getById: () => Future.success(upload),
+        getById: () => Future.success(storedUpload),
         setCalculatedEventListFileId,
     } as unknown as GlassUploadsRepository;
     const glassDocumentsRepository = {
@@ -235,13 +244,37 @@ describe("CalculateConsumptionDataSubstanceLevelUseCase", () => {
         expect(setCalculatedEventListFileId).toHaveBeenCalledWith(UPLOAD_ID, "calculated-list-file");
     });
 
-    it("keeps no list when DHIS2 created no event", async () => {
-        const { run, save, setCalculatedEventListFileId } = setup({ importResponse: importResult("ERROR", []) });
+    // A repeat Continue while the first calculation still runs must find the upload already marked as calculated.
+    it("saves the list of calculated event ids on the upload before posting any event, with the ids it posts", async () => {
+        const { run, save, setCalculatedEventListFileId, importCalculations } = setup();
 
-        const { data } = await run();
+        await run();
 
-        expect(data?.status).toBe("ERROR");
-        expect(save).not.toHaveBeenCalled();
-        expect(setCalculatedEventListFileId).not.toHaveBeenCalled();
+        const listSavedAt = setCalculatedEventListFileId.mock.invocationCallOrder[0] ?? Infinity;
+        const firstPostAt = importCalculations.mock.invocationCallOrder[0] ?? -Infinity;
+        expect(listSavedAt).toBeLessThan(firstPostAt);
+        const savedIds = JSON.parse(await (save.mock.calls[0]?.[0] as File).text());
+        const postedIds = importCalculations.mock.calls[0]?.[0].calculatedConsumptionSubstanceLevelData.map(
+            row => row.eventId
+        );
+        expect(savedIds).toHaveLength(1);
+        expect(postedIds).toEqual(savedIds);
+    });
+
+    // A chunk can fail after earlier chunks were stored: the retry must not store them again.
+    it("keeps the list when the import fails, so a second run is refused and posts nothing", async () => {
+        const { run, importCalculations } = setup({ importResponse: importResult("ERROR", []) });
+
+        expect((await run()).data?.status).toBe("ERROR");
+        expect((await run()).error).toBe(ALREADY_CALCULATED_ERROR);
+        expect(importCalculations).toHaveBeenCalledTimes(1);
+    });
+
+    it("posts nothing when the list cannot be saved", async () => {
+        const { run, save, importCalculations } = setup();
+        save.mockReturnValueOnce(Future.error("DHIS2 could not be reached"));
+
+        expect((await run()).error).toBe("DHIS2 could not be reached");
+        expect(importCalculations).not.toHaveBeenCalled();
     });
 });

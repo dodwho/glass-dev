@@ -187,6 +187,7 @@ const renderStep = (
                         secondaryFileImportSummary={secondaryFileImportSummary}
                         setPrimaryFileImportSummary={setPrimaryFileImportSummary}
                         setSecondaryFileImportSummary={setSecondaryFileImportSummary}
+                        isRunningCalculation={isRunningCalculation}
                         setIsRunningCalculation={setIsRunningCalculation}
                     />
                 </>

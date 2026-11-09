@@ -5,8 +5,8 @@ msgstr ""
 "Content-Type: text/plain; charset=utf-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=2; plural=(n != 1)\n"
-"POT-Creation-Date: 2026-10-27T12:21:44.785Z\n"
-"PO-Revision-Date: 2026-10-27T12:21:44.785Z\n"
+"POT-Creation-Date: 2026-11-09T16:39:21.138Z\n"
+"PO-Revision-Date: 2026-11-09T16:39:21.140Z\n"
 
 msgid "TEI Instances tab — rows with a blank \"TEIid\""
 msgstr ""
@@ -892,22 +892,6 @@ msgstr ""
 msgid "Incorrect File Format. Please retry with a valid file"
 msgstr ""
 
-msgid ""
-"This file was already uploaded for {{period}} on {{date}} "
-"(\"{{fileName}}\", {{rows}} rows) and its data is already in GLASS or "
-"waiting to be imported. Uploading it again would count the same data twice. "
-"To replace it, delete the earlier upload first."
-msgstr ""
-
-msgid ""
-"Only one file can be uploaded per country and year for {{moduleName}}, and a "
-"file was already uploaded for {{period}} on {{date}} (\"{{fileName}}\", "
-"{{rows}} rows). To upload a different file, delete the earlier upload first."
-msgstr ""
-
-msgid "Could not check whether this file was already uploaded. Please try again."
-msgstr ""
-
 msgid "Error in file upload"
 msgstr ""
 
@@ -918,6 +902,22 @@ msgid "The Batch ID could not be saved"
 msgstr ""
 
 msgid "Error fetching previous uploads."
+msgstr ""
+
+msgid ""
+"Only one file can be uploaded per country and year for {{moduleName}}, and "
+"a file was already uploaded for {{period}} on {{date}} (\"{{fileName}}\", "
+"{{rows}} rows). To upload a different file, delete the earlier upload first."
+msgstr ""
+
+msgid ""
+"This file was already uploaded for {{period}} on {{date}} "
+"(\"{{fileName}}\", {{rows}} rows) and its data is already in GLASS or "
+"waiting to be imported. Uploading it again would count the same data twice. "
+"To replace it, delete the earlier upload first."
+msgstr ""
+
+msgid "Could not check whether this file was already uploaded. Please try again."
 msgstr ""
 
 msgid "The password and confirm password fields don't match"

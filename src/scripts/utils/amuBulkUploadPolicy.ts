@@ -229,7 +229,7 @@ export function classifyFileState(params: {
             return {
                 kind: "needs-review",
                 upload: imported,
-                reason: "Upload is IMPORTED but already has calculatedEventListFileId: the calculation committed and was never marked VALIDATED. Re-running would duplicate every calculated event.",
+                reason: "Upload is IMPORTED but already has calculatedEventListFileId: a calculation started (the list is saved before any event is posted) and the upload was never marked VALIDATED. Re-running would duplicate the calculated events; delete the upload and upload the file again.",
             };
         }
         if (imported.eventListFileId) return { kind: "resume-calculate", upload: imported };
