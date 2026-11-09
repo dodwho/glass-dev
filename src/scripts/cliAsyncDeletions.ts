@@ -5,10 +5,8 @@ import { getEnvVars, getInstance, warmUpSession } from "./common";
 import { getD2APiFromInstance } from "../utils/d2-api";
 import { DataStoreClient } from "../data/data-store/DataStoreClient";
 import { Id } from "../domain/entities/Ref";
-import { GetAsyncDeletionsUseCase } from "../domain/usecases/GetAsyncDeletionsUseCase";
 import { GlassUploadsRepository } from "../domain/repositories/GlassUploadsRepository";
 import { GlassUploadsProgramRepository } from "../data/repositories/GlassUploadsProgramRepository";
-import { GetGlassUploadsByIdsUseCase } from "../domain/usecases/GetGlassUploadsByIdsUseCase";
 import { Future, FutureData } from "../domain/entities/Future";
 import { GlassModule, GlassModuleName, isGlassModuleName } from "../domain/entities/GlassModule";
 import { GlassModuleRepository } from "../domain/repositories/GlassModuleRepository";
@@ -51,6 +49,10 @@ import { DownloadDocumentAsArrayBufferUseCase } from "../domain/usecases/Downloa
 import { GlassAsyncDeletionsDefaultRepository } from "../data/repositories/GlassAsyncDeletionsDefaultRepository";
 import { GlassAsyncDeletionsRepository } from "../domain/repositories/GlassAsyncDeletionsRepository";
 import { GlassAsyncDeletion, GlassAsyncDeletionStatus, isStaleDeletion } from "../domain/entities/GlassAsyncDeletions";
+import {
+    GetRequestedAsyncDeletionsUseCase,
+    RequestedAsyncDeletions,
+} from "../domain/usecases/GetRequestedAsyncDeletionsUseCase";
 import { ASYNC_UPLOAD_STALE_AFTER_MS } from "../domain/entities/AsyncUploadProgress";
 import { reportSignsOfLife } from "../utils/jobActivity";
 import { GeneralInfoDefaultRepository } from "../data/repositories/GeneralInfoDefaultRepository";
@@ -116,183 +118,184 @@ async function main() {
                         const maxAttemptsForAsyncDeletions =
                             generalInfo?.maxAttemptsForAsyncDeletions ?? DEFAULT_MAX_ATTEMPS_FOR_ASYNC_DELETIONS;
 
-                        return getAsyncDeletionsFromDatastore(glassAsyncDeletionsRepository).flatMap(
-                            asyncUploadsToDelete => {
-                                if (!asyncUploadsToDelete || asyncUploadsToDelete.length === 0) {
-                                    consoleLogger.debug(`There is nothing marked for deletion`);
-                                    return Future.success(undefined);
-                                }
+                        return getRequestedAsyncDeletions(
+                            glassAsyncDeletionsRepository,
+                            glassUploadsRepository
+                        ).flatMap(({ asyncUploadsToDelete, queuedUploads }) => {
+                            if (!asyncUploadsToDelete || asyncUploadsToDelete.length === 0) {
+                                consoleLogger.debug(`There is nothing marked for deletion`);
+                                return Future.success(undefined);
+                            }
 
-                                // Separate deletions still working from those left by a crashed or hung run.
-                                // A stale one is reset to PENDING and counts one attempt, so a deletion that
-                                // stops the server every time ends as an error instead of looping for ever.
-                                const zombieUploadIds = asyncUploadsToDelete
-                                    .filter(upload => isStaleDeletion(upload))
+                            // Separate deletions still working from those left by a crashed or hung run.
+                            // A stale one is reset to PENDING and counts one attempt, so a deletion that
+                            // stops the server every time ends as an error instead of looping for ever.
+                            const zombieUploadIds = asyncUploadsToDelete
+                                .filter(upload => isStaleDeletion(upload))
+                                .map(upload => upload.uploadId);
+                            const genuinelyDeletingCount = asyncUploadsToDelete.filter(
+                                u => u.status === "DELETING" && !zombieUploadIds.includes(u.uploadId)
+                            ).length;
+
+                            if (genuinelyDeletingCount > 0) {
+                                consoleLogger.debug(
+                                    `Skipping ${genuinelyDeletingCount} uploads currently being deleted (sign of life within the last ${
+                                        ASYNC_UPLOAD_STALE_AFTER_MS / 3600000
+                                    }h)`
+                                );
+                            }
+                            if (zombieUploadIds.length > 0) {
+                                consoleLogger.debug(
+                                    `Resetting ${zombieUploadIds.length} uploads stuck in DELETING status back to PENDING for retry, counting one attempt`
+                                );
+                            }
+
+                            // Update local state so the rest of the logic sees zombies as PENDING
+                            const normalizedUploads: GlassAsyncDeletion[] = asyncUploadsToDelete.map(upload =>
+                                zombieUploadIds.includes(upload.uploadId)
+                                    ? {
+                                          ...upload,
+                                          status: "PENDING" as GlassAsyncDeletionStatus,
+                                          attempts: upload.attempts + 1,
+                                      }
+                                    : upload
+                            );
+
+                            const resetZombiesFuture: FutureData<void> = Future.sequential(
+                                zombieUploadIds.map(uploadId =>
+                                    new IncrementAsyncDeletionAttemptsAndResetStatusUseCase(
+                                        glassAsyncDeletionsRepository
+                                    ).execute(uploadId)
+                                )
+                            ).toVoid();
+
+                            return resetZombiesFuture.flatMap(() => {
+                                const uploadIdsToSetAsyncDeletionErrorStatus = normalizedUploads
+                                    .filter(upload => upload.attempts >= maxAttemptsForAsyncDeletions)
                                     .map(upload => upload.uploadId);
-                                const genuinelyDeletingCount = asyncUploadsToDelete.filter(
-                                    u => u.status === "DELETING" && !zombieUploadIds.includes(u.uploadId)
-                                ).length;
 
-                                if (genuinelyDeletingCount > 0) {
-                                    consoleLogger.debug(
-                                        `Skipping ${genuinelyDeletingCount} uploads currently being deleted (sign of life within the last ${
-                                            ASYNC_UPLOAD_STALE_AFTER_MS / 3600000
-                                        }h)`
-                                    );
-                                }
-                                if (zombieUploadIds.length > 0) {
-                                    consoleLogger.debug(
-                                        `Resetting ${zombieUploadIds.length} uploads stuck in DELETING status back to PENDING for retry, counting one attempt`
-                                    );
-                                }
-
-                                // Update local state so the rest of the logic sees zombies as PENDING
-                                const normalizedUploads: GlassAsyncDeletion[] = asyncUploadsToDelete.map(upload =>
-                                    zombieUploadIds.includes(upload.uploadId)
-                                        ? {
-                                              ...upload,
-                                              status: "PENDING" as GlassAsyncDeletionStatus,
-                                              attempts: upload.attempts + 1,
-                                          }
-                                        : upload
+                                const uploadsToContinueAsyncDeletion = normalizedUploads.filter(
+                                    upload =>
+                                        upload.attempts < maxAttemptsForAsyncDeletions && upload.status === "PENDING"
                                 );
 
-                                const resetZombiesFuture: FutureData<void> = Future.sequential(
-                                    zombieUploadIds.map(uploadId =>
-                                        new IncrementAsyncDeletionAttemptsAndResetStatusUseCase(
-                                            glassAsyncDeletionsRepository
-                                        ).execute(uploadId)
-                                    )
-                                ).toVoid();
+                                consoleLogger.debug(
+                                    `There are ${uploadsToContinueAsyncDeletion.length} uploads pending deletion and another ${uploadIdsToSetAsyncDeletionErrorStatus.length} have reached the maximum number of attempts and will be marked as error`
+                                );
 
-                                return resetZombiesFuture.flatMap(() => {
-                                    const uploadIdsToSetAsyncDeletionErrorStatus = normalizedUploads
-                                        .filter(upload => upload.attempts >= maxAttemptsForAsyncDeletions)
-                                        .map(upload => upload.uploadId);
-
-                                    const uploadsToContinueAsyncDeletion = normalizedUploads.filter(
-                                        upload =>
-                                            upload.attempts < maxAttemptsForAsyncDeletions &&
-                                            upload.status === "PENDING"
+                                return deleteFromDatastoreAndSetDeletionErrorStatusToUploads(
+                                    glassUploadsRepository,
+                                    glassAsyncDeletionsRepository,
+                                    uploadIdsToSetAsyncDeletionErrorStatus
+                                ).flatMap(() => {
+                                    const uploadsIdsToContinueAsyncDeletion = uploadsToContinueAsyncDeletion.map(
+                                        ({ uploadId }) => uploadId
                                     );
 
-                                    consoleLogger.debug(
-                                        `There are ${uploadsToContinueAsyncDeletion.length} uploads pending deletion and another ${uploadIdsToSetAsyncDeletionErrorStatus.length} have reached the maximum number of attempts and will be marked as error`
-                                    );
+                                    if (uploadsIdsToContinueAsyncDeletion.length === 0) {
+                                        consoleLogger.debug(`END - No uploads to continue async deletion.`);
+                                        return Future.success(undefined);
+                                    }
 
-                                    return deleteFromDatastoreAndSetDeletionErrorStatusToUploads(
-                                        glassUploadsRepository,
-                                        glassAsyncDeletionsRepository,
-                                        uploadIdsToSetAsyncDeletionErrorStatus
-                                    ).flatMap(() => {
-                                        const uploadsIdsToContinueAsyncDeletion = uploadsToContinueAsyncDeletion.map(
-                                            ({ uploadId }) => uploadId
+                                    return Future.joinObj({
+                                        glassModules: getGlassModulesFromDatastore(glassModuleRepository),
+                                        glassUploadsToDelete: Future.success(
+                                            queuedUploads.filter(upload =>
+                                                uploadsIdsToContinueAsyncDeletion.includes(upload.id)
+                                            )
+                                        ),
+                                    }).flatMap(({ glassModules, glassUploadsToDelete }) => {
+                                        // Some IDs in the queue may no longer exist as events in DHIS2
+                                        // (already deleted externally, or orphaned after a partial run).
+                                        // Remove them from the queue so they don't block future runs.
+                                        const foundIds = new Set(glassUploadsToDelete.map(u => u.id));
+                                        const missingIds = uploadsIdsToContinueAsyncDeletion.filter(
+                                            id => !foundIds.has(id)
                                         );
 
-                                        if (uploadsIdsToContinueAsyncDeletion.length === 0) {
-                                            consoleLogger.debug(`END - No uploads to continue async deletion.`);
-                                            return Future.success(undefined);
+                                        if (missingIds.length > 0) {
+                                            consoleLogger.debug(
+                                                `${
+                                                    missingIds.length
+                                                } upload(s) no longer exist in DHIS2, removing from async deletion queue: ${missingIds.join(
+                                                    ", "
+                                                )}`
+                                            );
                                         }
 
-                                        return Future.joinObj({
-                                            glassModules: getGlassModulesFromDatastore(glassModuleRepository),
-                                            glassUploadsToDelete: getGlassUploadsByIdsUseCase(
-                                                uploadsIdsToContinueAsyncDeletion,
-                                                glassUploadsRepository
-                                            ),
-                                        }).flatMap(({ glassModules, glassUploadsToDelete }) => {
-                                            // Some IDs in the queue may no longer exist as events in DHIS2
-                                            // (already deleted externally, or orphaned after a partial run).
-                                            // Remove them from the queue so they don't block future runs.
-                                            const foundIds = new Set(glassUploadsToDelete.map(u => u.id));
-                                            const missingIds = uploadsIdsToContinueAsyncDeletion.filter(
-                                                id => !foundIds.has(id)
-                                            );
+                                        const cleanupMissingFuture: FutureData<void> =
+                                            missingIds.length > 0
+                                                ? removeAsyncDeletionsFromDatastore(
+                                                      missingIds,
+                                                      glassAsyncDeletionsRepository
+                                                  )
+                                                : Future.success(undefined);
 
-                                            if (missingIds.length > 0) {
-                                                consoleLogger.debug(
-                                                    `${
-                                                        missingIds.length
-                                                    } upload(s) no longer exist in DHIS2, removing from async deletion queue: ${missingIds.join(
-                                                        ", "
-                                                    )}`
-                                                );
+                                        return cleanupMissingFuture.flatMap(() => {
+                                            const uploadsToDelete: GlassUploadsWithModuleNameAndAttemps[] =
+                                                glassUploadsToDelete.map(upload => {
+                                                    const moduleName = glassModules.find(
+                                                        module => module.id === upload.module
+                                                    )?.name;
+
+                                                    const attempts =
+                                                        uploadsToContinueAsyncDeletion.find(
+                                                            uploadAsyncDeletions =>
+                                                                uploadAsyncDeletions.uploadId === upload.id
+                                                        )?.attempts || 0;
+
+                                                    if (!isGlassModuleName(moduleName)) {
+                                                        consoleLogger.error(
+                                                            `Module name not found for upload ${upload.id}`
+                                                        );
+                                                        throw new Error(
+                                                            `Module name not found for upload ${upload.id}`
+                                                        );
+                                                    }
+
+                                                    return {
+                                                        ...upload,
+                                                        moduleName: moduleName,
+                                                        attempts: attempts,
+                                                    };
+                                                });
+
+                                            if (uploadsToDelete.length === 0) {
+                                                consoleLogger.debug(`END - No remaining uploads to delete.`);
+                                                return Future.success(undefined);
                                             }
 
-                                            const cleanupMissingFuture: FutureData<void> =
-                                                missingIds.length > 0
-                                                    ? removeAsyncDeletionsFromDatastore(
-                                                          missingIds,
-                                                          glassAsyncDeletionsRepository
-                                                      )
-                                                    : Future.success(undefined);
-
-                                            return cleanupMissingFuture.flatMap(() => {
-                                                const uploadsToDelete: GlassUploadsWithModuleNameAndAttemps[] =
-                                                    glassUploadsToDelete.map(upload => {
-                                                        const moduleName = glassModules.find(
-                                                            module => module.id === upload.module
-                                                        )?.name;
-
-                                                        const attempts =
-                                                            uploadsToContinueAsyncDeletion.find(
-                                                                uploadAsyncDeletions =>
-                                                                    uploadAsyncDeletions.uploadId === upload.id
-                                                            )?.attempts || 0;
-
-                                                        if (!isGlassModuleName(moduleName)) {
-                                                            consoleLogger.error(
-                                                                `Module name not found for upload ${upload.id}`
-                                                            );
-                                                            throw new Error(
-                                                                `Module name not found for upload ${upload.id}`
-                                                            );
-                                                        }
-
-                                                        return {
-                                                            ...upload,
-                                                            moduleName: moduleName,
-                                                            attempts: attempts,
-                                                        };
-                                                    });
-
-                                                if (uploadsToDelete.length === 0) {
-                                                    consoleLogger.debug(`END - No remaining uploads to delete.`);
-                                                    return Future.success(undefined);
+                                            return deleteUploadedDatasets(
+                                                uploadsToDelete,
+                                                maxAttemptsForAsyncDeletions,
+                                                glassModules,
+                                                {
+                                                    sampleDataRepository,
+                                                    metadataRepository,
+                                                    dataValuesRepository,
+                                                    excelRepository,
+                                                    instanceRepository,
+                                                    glassDocumentsRepository,
+                                                    glassUploadsRepository,
+                                                    dhis2EventsDefaultRepository,
+                                                    programRulesMetadataRepository:
+                                                        programRulesMetadataDefaultRepository,
+                                                    glassAtcRepository,
+                                                    risDataRepository,
+                                                    risIndividualFungalRepository,
+                                                    trackerRepository,
+                                                    glassModuleRepository,
+                                                    atcRepository,
+                                                    amcProductRepository: amcProductDataRepository,
+                                                    amcSubstanceDataRepository,
+                                                    glassAsyncDeletionsRepository,
                                                 }
-
-                                                return deleteUploadedDatasets(
-                                                    uploadsToDelete,
-                                                    maxAttemptsForAsyncDeletions,
-                                                    glassModules,
-                                                    {
-                                                        sampleDataRepository,
-                                                        metadataRepository,
-                                                        dataValuesRepository,
-                                                        excelRepository,
-                                                        instanceRepository,
-                                                        glassDocumentsRepository,
-                                                        glassUploadsRepository,
-                                                        dhis2EventsDefaultRepository,
-                                                        programRulesMetadataRepository:
-                                                            programRulesMetadataDefaultRepository,
-                                                        glassAtcRepository,
-                                                        risDataRepository,
-                                                        risIndividualFungalRepository,
-                                                        trackerRepository,
-                                                        glassModuleRepository,
-                                                        atcRepository,
-                                                        amcProductRepository: amcProductDataRepository,
-                                                        amcSubstanceDataRepository,
-                                                        glassAsyncDeletionsRepository,
-                                                    }
-                                                );
-                                            }); // cleanupMissingFuture.flatMap
-                                        });
+                                            );
+                                        }); // cleanupMissingFuture.flatMap
                                     });
                                 });
-                            }
-                        );
+                            });
+                        });
                     })
                     .run(
                         () =>
@@ -345,10 +348,21 @@ function deleteFromDatastoreAndSetDeletionErrorStatusToUploads(
     }
 }
 
-function getAsyncDeletionsFromDatastore(
-    glassAsyncDeletionsRepository: GlassAsyncDeletionsRepository
-): FutureData<GlassAsyncDeletion[]> {
-    return new GetAsyncDeletionsUseCase(glassAsyncDeletionsRepository).execute();
+/** Reads the queue and drops the entries whose upload carries no deletion request (see splitByDeletionRequest). */
+function getRequestedAsyncDeletions(
+    glassAsyncDeletionsRepository: GlassAsyncDeletionsRepository,
+    glassUploadsRepository: GlassUploadsRepository
+): FutureData<RequestedAsyncDeletions> {
+    return new GetRequestedAsyncDeletionsUseCase({ glassAsyncDeletionsRepository, glassUploadsRepository })
+        .execute()
+        .map(result => {
+            result.refusedUploads.forEach(upload =>
+                consoleLogger.error(
+                    `Upload ${upload.id} (org unit ${upload.orgUnit}, module ${upload.module}, period ${upload.period}, file ${upload.fileName}) has no recorded deletion request: removed from the deletion queue, nothing deleted`
+                )
+            );
+            return result;
+        });
 }
 
 function removeAsyncDeletionByIdFromDatastore(
@@ -435,13 +449,6 @@ function isPendingDeletion(
 
 function getGlassModulesFromDatastore(glassModuleRepository: GlassModuleRepository): FutureData<GlassModule[]> {
     return glassModuleRepository.getAll();
-}
-
-function getGlassUploadsByIdsUseCase(
-    uploadIds: Id[],
-    glassUploadsRepository: GlassUploadsRepository
-): FutureData<GlassUploads[]> {
-    return new GetGlassUploadsByIdsUseCase(glassUploadsRepository).execute(uploadIds);
 }
 
 function getGlassUploadByIdUseCase(
@@ -696,7 +703,7 @@ function deleteUploadedDatasets(
                             return Future.success(undefined);
                         } else {
                             consoleLogger.debug(
-                                `Deleting upload ${uploadToDelete.id} from module ${uploadToDelete.moduleName}, org unit ${uploadToDelete.orgUnit} and period ${uploadToDelete.period}`
+                                `Deleting upload ${uploadToDelete.id} from module ${uploadToDelete.moduleName}, org unit ${uploadToDelete.orgUnit} and period ${uploadToDelete.period}, requested by ${uploadToDelete.deletionRequest?.requestedBy} at ${uploadToDelete.deletionRequest?.requestedAt} (reason: ${uploadToDelete.deletionRequest?.reason})`
                             );
                             return setAsyncDeletionsStatus(
                                 repositories.glassAsyncDeletionsRepository,
