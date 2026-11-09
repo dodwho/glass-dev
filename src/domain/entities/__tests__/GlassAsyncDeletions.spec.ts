@@ -1,5 +1,5 @@
 import { ASYNC_UPLOAD_STALE_AFTER_MS } from "../AsyncUploadProgress";
-import { GlassAsyncDeletion, isStaleDeletion } from "../GlassAsyncDeletions";
+import { GlassAsyncDeletion, isStaleDeletion, splitByDeletionRequest } from "../GlassAsyncDeletions";
 
 const NOW = new Date("2026-10-19T12:00:00.000Z");
 const OLD = new Date(NOW.getTime() - ASYNC_UPLOAD_STALE_AFTER_MS - 60 * 1000).toISOString();
@@ -31,5 +31,41 @@ describe("isStaleDeletion", () => {
 
     it("never flags a pending deletion", () => {
         expect(isStaleDeletion(deletion({ status: "PENDING", deletingStartedAt: OLD }), NOW)).toBe(false);
+    });
+});
+
+describe("splitByDeletionRequest", () => {
+    const request = { requestedBy: "fra.user", requestedAt: "2026-11-06T10:00:00.000Z", reason: "wrong year" };
+
+    it("drops an entry whose upload has no deletion request and keeps the next one", () => {
+        const queue = [
+            deletion({ uploadId: "forged", status: "PENDING" }),
+            deletion({ uploadId: "asked", status: "PENDING" }),
+        ];
+        const uploads = [{ id: "forged" }, { id: "asked", deletionRequest: request }];
+
+        const { requested, unrequested } = splitByDeletionRequest(queue, uploads);
+
+        expect(requested.map(entry => entry.uploadId)).toEqual(["asked"]);
+        expect(unrequested.map(upload => upload.id)).toEqual(["forged"]);
+    });
+
+    it("drops an unrequested entry whatever attempts and status its writer set", () => {
+        const queue = [
+            deletion({ uploadId: "maxed", status: "PENDING", attempts: 99 }),
+            deletion({ uploadId: "running", status: "DELETING", lastSeenAt: "2099-01-01T00:00:00.000Z" }),
+        ];
+
+        const { requested, unrequested } = splitByDeletionRequest(queue, [{ id: "maxed" }, { id: "running" }]);
+
+        expect(requested).toEqual([]);
+        expect(unrequested.map(upload => upload.id)).toEqual(["maxed", "running"]);
+    });
+
+    it("keeps an entry whose upload was not found, for the missing-upload clean-up", () => {
+        const { requested, unrequested } = splitByDeletionRequest([deletion({ uploadId: "gone" })], []);
+
+        expect(requested.map(entry => entry.uploadId)).toEqual(["gone"]);
+        expect(unrequested).toEqual([]);
     });
 });
