@@ -1,6 +1,7 @@
 import { UseCase } from "../UseCase";
 import { FutureData, Future } from "../entities/Future";
 import { GlassUploads } from "../entities/GlassUploads";
+import { pickDataSubmission } from "../entities/GlassDataSubmission";
 import { GlassDataSubmissionsRepository } from "../repositories/GlassDataSubmissionRepository";
 import { GlassUploadsRepository } from "../repositories/GlassUploadsRepository";
 import { AMR_INDIVIDUAL_MODULE_ID, AMR_MODULE_ID } from "../entities/GlassMetadataReferences";
@@ -32,7 +33,9 @@ export class GetGlassUploadsByDataSubmissionUseCase implements UseCase {
                 period
             ),
         }).flatMap(({ amrAgg, amrInd }) => {
-            const dataSubmissionIds = [amrAgg[0]?.id, amrInd[0]?.id].filter((id): id is string => id !== undefined);
+            const dataSubmissionIds = [pickDataSubmission(amrAgg)?.id, pickDataSubmission(amrInd)?.id].filter(
+                (id): id is string => id !== undefined
+            );
             return dataSubmissionIds.length > 0
                 ? this.glassUploadsRepository.getByDataSubmissionIds(dataSubmissionIds).map(withoutRisIndividualUploads)
                 : Future.success([]);

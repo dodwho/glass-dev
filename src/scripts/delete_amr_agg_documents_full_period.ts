@@ -19,6 +19,8 @@ import { Instance } from "../data/entities/Instance";
 import { StatusChangedBy } from "../domain/entities/GlassDataSubmission";
 import { SetDataSubmissionStatusUseCase } from "../domain/usecases/SetDataSubmissionStatusUseCase";
 import { DeleteDocumentInfoByUploadIdUseCase } from "../domain/usecases/DeleteDocumentInfoByUploadIdUseCase";
+import { GlassModuleDefaultRepository } from "../data/repositories/GlassModuleDefaultRepository";
+import { InstanceDefaultRepository } from "../data/repositories/InstanceDefaultRepository";
 import { GlassUploadsProgramRepository } from "../data/repositories/GlassUploadsProgramRepository";
 import { getD2APiFromInstance } from "../utils/d2-api";
 import { getUploadsFormDataBuilder } from "../utils/getUploadsFormDataBuilder";
@@ -54,7 +56,10 @@ function initializeGlobals(envVars: any) {
     setSubmissionStatus = new SetDataSubmissionStatusUseCase(glassDataSubmissionRepository);
     deleteDocumentInfoByUploadIdUseCase = new DeleteDocumentInfoByUploadIdUseCase(
         glassDocumentsRepository,
-        glassUploadsRepository
+        glassUploadsRepository,
+        glassDataSubmissionRepository,
+        new GlassModuleDefaultRepository(dataStoreClient),
+        new InstanceDefaultRepository(instance, dataStoreClient)
     );
 }
 
@@ -176,7 +181,13 @@ const cmd = command({
                         }
                     }
 
-                    await setSubmissionStatus.execute(dataSubmissionId.id, "NOT_COMPLETED", changedBy).toPromise();
+                    await setSubmissionStatus
+                        .execute(
+                            dataSubmissionId.id,
+                            { from: [dataSubmissionId.status], to: "NOT_COMPLETED" },
+                            changedBy
+                        )
+                        .toPromise();
                 } catch (innerError) {
                     console.error(`Error processing OrgUnit: ${orgUnit.name}, Error: ${innerError}`);
                     throw innerError;

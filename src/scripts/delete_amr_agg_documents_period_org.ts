@@ -20,6 +20,8 @@ import { CodedRef } from "../domain/entities/Ref";
 import { StatusChangedBy } from "../domain/entities/GlassDataSubmission";
 import { SetDataSubmissionStatusUseCase } from "../domain/usecases/SetDataSubmissionStatusUseCase";
 import { DeleteDocumentInfoByUploadIdUseCase } from "../domain/usecases/DeleteDocumentInfoByUploadIdUseCase";
+import { GlassModuleDefaultRepository } from "../data/repositories/GlassModuleDefaultRepository";
+import { InstanceDefaultRepository } from "../data/repositories/InstanceDefaultRepository";
 import { GlassUploadsProgramRepository } from "../data/repositories/GlassUploadsProgramRepository";
 import { getUploadsFormDataBuilder } from "../utils/getUploadsFormDataBuilder";
 import { getD2APiFromInstance } from "../utils/d2-api";
@@ -56,7 +58,10 @@ async function initializeGlobals(envVars: any) {
     setSubmissionStatus = new SetDataSubmissionStatusUseCase(glassDataSubmissionRepository);
     deleteDocumentInfoByUploadIdUseCase = new DeleteDocumentInfoByUploadIdUseCase(
         glassDocumentsRepository,
-        glassUploadsRepository
+        glassUploadsRepository,
+        glassDataSubmissionRepository,
+        new GlassModuleDefaultRepository(dataStoreClient),
+        new InstanceDefaultRepository(instance, dataStoreClient)
     );
 }
 
@@ -158,7 +163,9 @@ function main() {
                     await deleteDocumentInfoByUploadIdUseCase.execute(upload.id).toPromise();
                 }
 
-                await setSubmissionStatus.execute(dataSubmissionId.id, "NOT_COMPLETED", changedBy).toPromise();
+                await setSubmissionStatus
+                    .execute(dataSubmissionId.id, { from: [dataSubmissionId.status], to: "NOT_COMPLETED" }, changedBy)
+                    .toPromise();
             } catch (error) {
                 console.error(`Error thrown while trying to delete Document: ${error}`);
             }

@@ -22,6 +22,7 @@ import { StyledLoaderContainer } from "./ConsistencyChecks";
 import { BlockingErrors } from "./BlockingErrors";
 import { OtherFileErrorsNotice } from "./OtherFileErrorsNotice";
 import { canCompleteUpload } from "../../../domain/entities/GlassUploads";
+import { EDIT_MODE_STATUSES } from "../../../domain/entities/GlassDataSubmission";
 
 interface ReviewDataSummaryProps {
     changeStep: (step: number) => void;
@@ -150,7 +151,11 @@ export const ReviewDataSummary: React.FC<ReviewDataSummaryProps> = ({
                                                 currentQuestionnaires?.every(q => q.isMandatory && q.isCompleted))
                                         ) {
                                             compositionRoot.glassDataSubmission
-                                                .setStatus(dataSubmissionId, "COMPLETE", changedBy)
+                                                .setStatus(
+                                                    dataSubmissionId,
+                                                    { from: EDIT_MODE_STATUSES, to: "COMPLETE" },
+                                                    changedBy
+                                                )
                                                 .run(() => {
                                                     changeStep(4);
                                                     setIsLoading(false);
@@ -226,7 +231,11 @@ export const ReviewDataSummary: React.FC<ReviewDataSummaryProps> = ({
                                             currentQuestionnaires?.every(q => q.isMandatory && q.isCompleted))
                                     ) {
                                         compositionRoot.glassDataSubmission
-                                            .setStatus(dataSubmissionId, "COMPLETE", changedBy)
+                                            .setStatus(
+                                                dataSubmissionId,
+                                                { from: EDIT_MODE_STATUSES, to: "COMPLETE" },
+                                                changedBy
+                                            )
                                             .run(() => {
                                                 changeStep(4);
                                                 setIsLoading(false);

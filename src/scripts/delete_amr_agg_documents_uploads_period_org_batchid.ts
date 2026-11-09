@@ -17,6 +17,8 @@ import { GlassDocumentsDefaultRepository } from "../data/repositories/GlassDocum
 
 import { Instance } from "../data/entities/Instance";
 import { DeleteDocumentInfoByUploadIdUseCase } from "../domain/usecases/DeleteDocumentInfoByUploadIdUseCase";
+import { GlassModuleDefaultRepository } from "../data/repositories/GlassModuleDefaultRepository";
+import { InstanceDefaultRepository } from "../data/repositories/InstanceDefaultRepository";
 import { GlassUploadsProgramRepository } from "../data/repositories/GlassUploadsProgramRepository";
 import { getD2APiFromInstance } from "../utils/d2-api";
 import { getUploadsFormDataBuilder } from "../utils/getUploadsFormDataBuilder";
@@ -49,7 +51,10 @@ async function initializeGlobals(envVars: any) {
     glassDataSubmissionRepository = new GlassDataSubmissionsDefaultRepository(dataStoreClient);
     deleteDocumentInfoByUploadIdUseCase = new DeleteDocumentInfoByUploadIdUseCase(
         glassDocumentsRepository,
-        glassUploadsRepository
+        glassUploadsRepository,
+        glassDataSubmissionRepository,
+        new GlassModuleDefaultRepository(dataStoreClient),
+        new InstanceDefaultRepository(instance, dataStoreClient)
     );
 }
 

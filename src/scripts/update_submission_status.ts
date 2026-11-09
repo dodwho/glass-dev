@@ -76,7 +76,13 @@ function main() {
             //1: Get the directory
 
             try {
-                await setSubmissionStatus.execute("fHLfaB7MSst", "UPDATE_REQUEST_ACCEPTED", changedBy).toPromise();
+                await setSubmissionStatus
+                    .execute(
+                        "fHLfaB7MSst",
+                        { from: ["PENDING_UPDATE_APPROVAL"], to: "UPDATE_REQUEST_ACCEPTED" },
+                        changedBy
+                    )
+                    .toPromise();
             } catch (error) {
                 console.error(`Error thrown while trying to update the submission status: ${error}`);
             }

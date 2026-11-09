@@ -7,7 +7,10 @@ import { useAppContext } from "../../contexts/app-context";
 import { useCurrentOrgUnitContext } from "../../contexts/current-orgUnit-context";
 import { useCurrentModuleContext } from "../../contexts/current-module-context";
 import { useCurrentDataSubmissionId } from "../../hooks/useCurrentDataSubmissionId";
-import { DataSubmissionStatusTypes } from "../../../domain/entities/GlassDataSubmission";
+import { DataSubmissionStatusTypes, StatusChange } from "../../../domain/entities/GlassDataSubmission";
+
+// The Advanced tab is shown only in these statuses (UploadSteps).
+const REQUEST_UPDATE: StatusChange = { from: ["PENDING_APPROVAL", "APPROVED"], to: "PENDING_UPDATE_APPROVAL" };
 import { CircularProgress } from "material-ui";
 import { useCurrentUserGroupsAccess } from "../../hooks/useCurrentUserGroupsAccess";
 import { useCurrentPeriodContext } from "../../contexts/current-period-context";
@@ -36,7 +39,7 @@ export const AdvancedButtons: React.FC<AdvancedButtonsProps> = ({ setRefetchStat
 
     const requestDatasetUpdate = () => {
         setLoading(true);
-        compositionRoot.glassDataSubmission.setStatus(dataSubmissionId, "PENDING_UPDATE_APPROVAL", changedBy).run(
+        compositionRoot.glassDataSubmission.setStatus(dataSubmissionId, REQUEST_UPDATE, changedBy).run(
             () => {
                 setRefetchStatus("PENDING_UPDATE_APPROVAL");
                 if (captureAccessGroup.kind === "loaded" && approveAccessGroup.kind === "loaded") {
