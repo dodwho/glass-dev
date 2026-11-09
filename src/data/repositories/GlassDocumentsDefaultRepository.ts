@@ -1,9 +1,8 @@
 import { D2Api, MetadataResponse } from "@eyeseetea/d2-api/2.41";
 import FormData from "form-data";
 import { Future, FutureData } from "../../domain/entities/Future";
-import { GlassDocuments } from "../../domain/entities/GlassDocuments";
+import { GlassModule } from "../../domain/entities/GlassModule";
 import { GlassDocumentsRepository } from "../../domain/repositories/GlassDocumentsRepository";
-import { cache } from "../../utils/cache";
 import { getD2APiFromInstance } from "../../utils/d2-api";
 import { DataStoreClient } from "../data-store/DataStoreClient";
 import { DataStoreKeys } from "../data-store/DataStoreKeys";
@@ -22,21 +21,14 @@ type PartialSaveFileResourceResponse = {
     };
 };
 
-type UploadFileBufferResponse = {
-    id: string;
-    fileResourceId: string;
-};
+type UserGroupAccess = { id: Id; name: string; access: string };
+
 export class GlassDocumentsDefaultRepository implements GlassDocumentsRepository {
     private api: D2Api;
     private dataStoreClient: DataStoreClient;
     constructor(dataStoreClient: DataStoreClient, instance: Instance) {
         this.api = getD2APiFromInstance(instance);
         this.dataStoreClient = dataStoreClient;
-    }
-
-    @cache()
-    getAll(): FutureData<GlassDocuments[]> {
-        return this.dataStoreClient.listCollection<GlassDocuments>(DataStoreKeys.DOCUMENTS);
     }
 
     save(file: File, module: string): FutureData<string> {
@@ -49,43 +41,49 @@ export class GlassDocumentsDefaultRepository implements GlassDocumentsRepository
                 this.saveBuffer(Buffer.from(arrayBuffer), file.name, module)
             );
         }
-        return Future.join2(
+        return this.getUserGroupAccesses(module).flatMap(userGroupAccesses =>
             apiToFuture(
                 this.api.files.upload({
                     name: file?.name as string,
                     data: file as Blob,
                 })
-            ),
-            this.dataStoreClient.listCollection<GlassDocuments>(DataStoreKeys.DOCUMENTS)
-        )
-            .flatMapError((error: unknown) => {
-                return Future.error(typeof error === "string" ? error : "Error while saving file");
-            })
-            .flatMap(([fileUploadResult, documents]: [FileUploadResult, GlassDocuments[]]) => {
-                return this.saveSharingSettingsAndNewDocument(
-                    fileUploadResult.id,
-                    fileUploadResult.fileResourceId,
-                    documents,
-                    module
-                );
-            });
+            )
+                .flatMapError((error: unknown) => {
+                    return Future.error(typeof error === "string" ? error : "Error while saving file");
+                })
+                .flatMap((fileUploadResult: FileUploadResult) =>
+                    this.shareDocument(fileUploadResult.id, userGroupAccesses)
+                )
+        );
     }
 
     saveBuffer(fileBuffer: Buffer, fileName: string, module: string): FutureData<string> {
-        return Future.join2(
-            this.uploadFileBuffer(fileBuffer, fileName),
-            this.dataStoreClient.listCollection<GlassDocuments>(DataStoreKeys.DOCUMENTS)
-        ).flatMap(([fileUploadResult, documents]: [UploadFileBufferResponse, GlassDocuments[]]) => {
-            return this.saveSharingSettingsAndNewDocument(
-                fileUploadResult.id,
-                fileUploadResult.fileResourceId,
-                documents,
-                module
-            );
-        });
+        return this.getUserGroupAccesses(module).flatMap(userGroupAccesses =>
+            this.uploadFileBuffer(fileBuffer, fileName).flatMap(documentId =>
+                this.shareDocument(documentId, userGroupAccesses)
+            )
+        );
     }
 
-    private uploadFileBuffer(fileBuffer: Buffer, fileName: string): FutureData<UploadFileBufferResponse> {
+    // Files are shared with the groups the module is configured with (glass/modules), resolved before the file is
+    // uploaded so a module without groups never leaves an unshared file behind. A group in both lists gets write access.
+    private getUserGroupAccesses(moduleName: string): FutureData<UserGroupAccess[]> {
+        return this.dataStoreClient
+            .getObjectCollectionByProp<GlassModule>(DataStoreKeys.MODULES, "name", moduleName)
+            .flatMapError(error => Future.error(`Cannot find module ${moduleName} to share its files: ${error}`))
+            .flatMap(glassModule => {
+                const { readAccess = [], captureAccess = [] } = glassModule.userGroups ?? {};
+                const accesses = new Map<Id, UserGroupAccess>();
+                readAccess.forEach(group => accesses.set(group.id, { ...group, access: "r-------" }));
+                captureAccess.forEach(group => accesses.set(group.id, { ...group, access: "rw------" }));
+
+                return accesses.size === 0
+                    ? Future.error(`No user groups are configured for module ${moduleName} to share its files with`)
+                    : Future.success([...accesses.values()]);
+            });
+    }
+
+    private uploadFileBuffer(fileBuffer: Buffer, fileName: string): FutureData<Id> {
         const formData = new FormData();
         formData.append("file", fileBuffer, fileName);
         formData.append("domain", "DOCUMENT");
@@ -114,22 +112,8 @@ export class GlassDocumentsDefaultRepository implements GlassDocumentsRepository
                     { documents: [document] }
                 )
             ).flatMap(() => {
-                return Future.success({ id: document.id, fileResourceId });
+                return Future.success(document.id);
             });
-        });
-    }
-
-    delete(id: string): FutureData<string> {
-        return this.dataStoreClient.listCollection<GlassDocuments>(DataStoreKeys.DOCUMENTS).flatMap(documents => {
-            // The list can miss a document: every upload rewrites it whole, so two files attached together can lose
-            // an entry. Nothing reads the list, so a missing entry must not stop the file itself from being deleted.
-            if (!documents.some(document => document.id === id)) return Future.success(id);
-            return this.dataStoreClient
-                .saveObject(
-                    DataStoreKeys.DOCUMENTS,
-                    documents.filter(document => document.id !== id)
-                )
-                .map(() => id);
         });
     }
 
@@ -159,54 +143,12 @@ export class GlassDocumentsDefaultRepository implements GlassDocumentsRepository
         });
     }
 
-    private saveSharingSettingsAndNewDocument(
-        id: Id,
-        fileResourceId: Id,
-        documents: GlassDocuments[],
-        module: string
-    ): FutureData<string> {
+    private shareDocument(id: Id, userGroupAccesses: UserGroupAccess[]): FutureData<string> {
         return apiToFuture(
-            this.api.sharing.search({
-                key: `AMR-${module.substring(0, module.indexOf(" ") !== -1 ? module.indexOf(" ") : module.length)}`,
-            })
-        ).flatMap(({ userGroups }) => {
-            const dataVisualizerGroup = userGroups.find(group => group.name.includes("visualizer"));
-            const dataCaptureGroup = userGroups.find(group => group.name.includes("capture"));
-            if (!dataVisualizerGroup || !dataCaptureGroup) {
-                return Future.error("Error getting data visualizer/capture groups for selected module");
-            }
-            return apiToFuture(
-                this.api.sharing.post(
-                    {
-                        id: id,
-                        type: "document",
-                    },
-                    {
-                        externalAccess: false,
-                        publicAccess: "--------",
-                        userGroupAccesses: [
-                            {
-                                access: "r-------",
-                                ...dataVisualizerGroup,
-                            },
-                            {
-                                access: "rw------",
-                                ...dataCaptureGroup,
-                            },
-                        ],
-                    }
-                )
-            ).flatMap(() => {
-                const document = {
-                    id: id,
-                    fileResourceId: fileResourceId,
-                    createdAt: new Date().toISOString(),
-                };
-                const newDocuments = [...documents, document];
-                return this.dataStoreClient
-                    .saveObject(DataStoreKeys.DOCUMENTS, newDocuments)
-                    .flatMap(() => Future.success(document.id));
-            });
-        });
+            this.api.sharing.post(
+                { id: id, type: "document" },
+                { externalAccess: false, publicAccess: "--------", userGroupAccesses }
+            )
+        ).map(() => id);
     }
 }

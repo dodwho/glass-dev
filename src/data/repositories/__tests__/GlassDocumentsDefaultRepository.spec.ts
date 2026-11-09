@@ -1,36 +1,104 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Future } from "../../../domain/entities/Future";
-import { GlassDocuments } from "../../../domain/entities/GlassDocuments";
 import { DataStoreClient } from "../../data-store/DataStoreClient";
 import { Instance } from "../../entities/Instance";
+
+const fakeApi = vi.hoisted(() => ({
+    files: { upload: vi.fn() },
+    post: vi.fn(),
+    sharing: { search: vi.fn(), post: vi.fn() },
+}));
+
+vi.mock("../../../utils/d2-api", () => ({ getD2APiFromInstance: () => fakeApi }));
+
 import { GlassDocumentsDefaultRepository } from "../GlassDocumentsDefaultRepository";
 
-// Every upload rewrites the DataStore list glass/documents whole, so RIS and SAMPLE attached together can lose an
-// entry (29 live PROD uploads, Oct 2026). Deleting such an upload failed after its record was gone, leaving the file.
-describe("GlassDocumentsDefaultRepository.delete", () => {
-    const document = (id: string) => ({ id, fileResourceId: `fr-${id}`, createdAt: "2026-10-25T00:00:00Z" });
+const response = <Data>(data: Data) => ({ getData: () => Promise.resolve(data), cancel: () => {} });
+const group = (id: string) => ({ id, name: `group ${id}` });
 
-    function repository(documents: GlassDocuments[]) {
-        const saveObject = vi.fn(() => Future.success(undefined));
-        const dataStoreClient = {
-            listCollection: () => Future.success(documents),
-            saveObject,
-        } as unknown as DataStoreClient;
-        const instance = new Instance({ url: "http://localhost" });
-        return { saveObject, repository: new GlassDocumentsDefaultRepository(dataStoreClient, instance) };
-    }
+// DS-1: the DataStore list glass/documents is gone, so saving a file must read nothing but the module's groups.
+// WP2-21: those groups come from glass/modules, never from a group-name search.
+describe("GlassDocumentsDefaultRepository save and saveBuffer", () => {
+    const modules = [
+        {
+            name: "AMR - Individual",
+            userGroups: {
+                readAccess: [group("admin"), group("visualizer")],
+                captureAccess: [group("admin"), group("capture")],
+            },
+        },
+        { name: "AMR - No groups", userGroups: { readAccess: [], captureAccess: [] } },
+    ];
+    const getObjectCollectionByProp = vi.fn((key: string, prop: string, value: unknown) => {
+        const found = key === "modules" && modules.find(module => module[prop as "name"] === value);
+        return found ? Future.success(found) : Future.error(`Object with prop ${prop}=${value} not found`);
+    });
+    const dataStoreClient = new Proxy(
+        { getObjectCollectionByProp },
+        {
+            get: (target, name) => {
+                if (name in target) return target[name as keyof typeof target];
+                throw new Error(`Only the module groups may be read from the DataStore: ${String(name)}`);
+            },
+        }
+    ) as unknown as DataStoreClient;
+    const repository = new GlassDocumentsDefaultRepository(dataStoreClient, new Instance({ url: "http://localhost" }));
 
-    it("removes the document from the list and returns its id", async () => {
-        const { saveObject, repository: documents } = repository([document("doc1"), document("doc2")]);
-
-        expect(await documents.delete("doc1").toPromise()).toBe("doc1");
-        expect(saveObject).toHaveBeenCalledWith("documents", [document("doc2")]);
+    beforeEach(() => {
+        vi.clearAllMocks();
+        fakeApi.files.upload.mockReturnValue(response({ id: "doc1", fileResourceId: "fr1" }));
+        fakeApi.post.mockImplementation((path: string) =>
+            response(path === "/fileResources" ? { response: { fileResource: { id: "fr1" } } } : {})
+        );
+        fakeApi.sharing.post.mockReturnValue(response({}));
     });
 
-    it("returns the id without rewriting the list when the list misses the document", async () => {
-        const { saveObject, repository: documents } = repository([document("doc2")]);
+    it("saveBuffer shares the new document with the module's groups: write for capture, read for the rest", async () => {
+        const id = await repository.saveBuffer(Buffer.from("a,b\n1,2\n"), "file.csv", "AMR - Individual").toPromise();
 
-        expect(await documents.delete("doc1").toPromise()).toBe("doc1");
-        expect(saveObject).not.toHaveBeenCalled();
+        const metadataCall = fakeApi.post.mock.calls.find(([path]) => path === "/metadata");
+        expect(metadataCall?.[2]).toEqual({ documents: [{ id, name: "file.csv", url: "fr1" }] });
+        expect(getObjectCollectionByProp).toHaveBeenCalledWith("modules", "name", "AMR - Individual");
+        expect(fakeApi.sharing.search).not.toHaveBeenCalled();
+        expect(fakeApi.sharing.post).toHaveBeenCalledTimes(1);
+        expect(fakeApi.sharing.post).toHaveBeenCalledWith(
+            { id, type: "document" },
+            {
+                externalAccess: false,
+                publicAccess: "--------",
+                // "admin" is in both lists and gets the stronger access, once.
+                userGroupAccesses: [
+                    { id: "admin", name: "group admin", access: "rw------" },
+                    { id: "visualizer", name: "group visualizer", access: "r-------" },
+                    { id: "capture", name: "group capture", access: "rw------" },
+                ],
+            }
+        );
     });
+
+    it("save shares the uploaded document the same way", async () => {
+        const file = new File(["a,b\n1,2\n"], "file.csv");
+
+        // In a browser `save` uploads the File itself (id "doc1"); in Node it goes through `saveBuffer` (generated id).
+        const id = await repository.save(file, "AMR - Individual").toPromise();
+
+        expect(fakeApi.sharing.search).not.toHaveBeenCalled();
+        expect(fakeApi.sharing.post).toHaveBeenCalledWith({ id, type: "document" }, expect.anything());
+    });
+
+    it.each([["AMR - No groups"], ["AMR - Unknown"]])(
+        "refuses a file of module %s before anything is uploaded or shared",
+        async moduleName => {
+            await expect(repository.saveBuffer(Buffer.from("x"), "file.csv", moduleName).toPromise()).rejects.toContain(
+                moduleName
+            );
+            await expect(repository.save(new File(["x"], "file.csv"), moduleName).toPromise()).rejects.toContain(
+                moduleName
+            );
+
+            expect(fakeApi.post).not.toHaveBeenCalled();
+            expect(fakeApi.files.upload).not.toHaveBeenCalled();
+            expect(fakeApi.sharing.post).not.toHaveBeenCalled();
+        }
+    );
 });
