@@ -430,12 +430,13 @@ export class InstanceDefaultRepository implements InstanceRepository {
     }
 }
 
-const formatDataElement = (de: SelectedPick<D2DataElementSchema, typeof dataElementFields>): DataElement => ({
+// The API leaves optionSet out for fields without one (dates, numbers, text): options is then empty, never undefined.
+export const formatDataElement = (de: SelectedPick<D2DataElementSchema, typeof dataElementFields>): DataElement => ({
     id: de.id,
     name: de.formName ?? de.name ?? "",
     valueType: de.valueType,
     categoryOptionCombos: de.categoryCombo?.categoryOptionCombos ?? [],
-    options: de.optionSet?.options,
+    options: de.optionSet?.options ?? [],
 });
 type TrackedEntityTypeApi = Pick<D2TrackedEntityType, "id" | "featureType">;
 

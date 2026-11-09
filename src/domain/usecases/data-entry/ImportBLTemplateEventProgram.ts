@@ -9,7 +9,7 @@ import { GlassDocumentsRepository } from "../../repositories/GlassDocumentsRepos
 import { GlassUploadsRepository } from "../../repositories/GlassUploadsRepository";
 import { MetadataRepository } from "../../repositories/MetadataRepository";
 import * as templates from "../../entities/data-entry/program-templates";
-import { DataForm } from "../../entities/DataForm";
+import { DataElement, DataForm } from "../../entities/DataForm";
 import { ValidationResult } from "../../entities/program-rules/EventEffectTypes";
 import { generateId, Id, NamedRef } from "../../entities/Ref";
 import { DataPackage, DataPackageDataValue } from "../../entities/data-entry/DataPackage";
@@ -18,6 +18,8 @@ import { TrackerImportResult } from "../../entities/data-entry/TrackerImportResu
 import { ProgramRuleValidationForBLEventProgram } from "../program-rules-processing/ProgramRuleValidationForBLEventProgram";
 import { ProgramRulesMetadataRepository } from "../../repositories/program-rules/ProgramRulesMetadataRepository";
 import { CustomValidationForEventProgram, PATIENT_DATAELEMENT_ID } from "./egasp/CustomValidationForEventProgram";
+import { checkEgaspValuesAgainstMetadata } from "./egasp/checkEgaspValuesAgainstMetadata";
+import { runEgaspChecks } from "./egasp/egaspChecks";
 import { Template } from "../../entities/Template";
 import { ExcelReader } from "../../utils/ExcelReader";
 import { InstanceRepository } from "../../repositories/InstanceRepository";
@@ -89,7 +91,8 @@ export class ImportBLTemplateEventProgram {
                                         orgUnitId,
                                         orgUnitName,
                                         period,
-                                        programId
+                                        programId,
+                                        program.dataElements
                                     ).flatMap(validatedEventResults => {
                                         if (validatedEventResults.blockingErrors.length > 0) {
                                             const errorSummary: ImportSummary = {
@@ -117,7 +120,9 @@ export class ImportBLTemplateEventProgram {
                                                 return e;
                                             });
                                             return this.dhis2EventsDefaultRepository
-                                                .import({ events: eventsWithId ?? [] }, action)
+                                                .import({ events: eventsWithId ?? [] }, action, {
+                                                    skipRuleEngine: programId === EGASP_PROGRAM_ID,
+                                                })
                                                 .flatMap(result => {
                                                     return mapToImportSummary(
                                                         result,
@@ -205,7 +210,8 @@ export class ImportBLTemplateEventProgram {
                                         orgUnitId,
                                         orgUnitName,
                                         period,
-                                        programId
+                                        programId,
+                                        program.dataElements
                                     ).flatMap(validatedEventResults => {
                                         if (validatedEventResults.blockingErrors.length > 0) {
                                             const errorSummary: ImportSummary = {
@@ -233,7 +239,9 @@ export class ImportBLTemplateEventProgram {
                                                 return e;
                                             });
                                             return this.dhis2EventsDefaultRepository
-                                                .import({ events: eventsWithId ?? [] }, action)
+                                                .import({ events: eventsWithId ?? [] }, action, {
+                                                    skipRuleEngine: programId === EGASP_PROGRAM_ID,
+                                                })
                                                 .flatMap(result => {
                                                     return mapToImportSummary(
                                                         result,
@@ -409,39 +417,38 @@ export class ImportBLTemplateEventProgram {
         orgUnitId: string,
         orgUnitName: string,
         period: string,
-        programId: string
+        programId: string,
+        dataElements: DataElement[]
     ): FutureData<ValidationResult> {
-        //1. Run Program Rule Validations
-        const programRuleValidations = new ProgramRuleValidationForBLEventProgram(this.programRulesMetadataRepository);
+        const isEgasp = programId === EGASP_PROGRAM_ID;
 
-        //2. Run Custom EGASP Validations
+        // 1. Rules: EGASP runs its own check list (the DHIS2 EGASP rules are for the Capture form only, decided
+        // 5 Nov 2026); AMC substance keeps the browser copy of its DHIS2 program rules.
+        const ruleResults: FutureData<ValidationResult> = isEgasp
+            ? Future.success(runEgaspChecks(events, moment().format("YYYY-MM-DD")))
+            : new ProgramRuleValidationForBLEventProgram(this.programRulesMetadataRepository).getValidatedTeisAndEvents(
+                  programId,
+                  events
+              );
+
+        // 2. Country, period and duplicate checks.
         const customValidations = new CustomValidationForEventProgram(
             this.dhis2EventsDefaultRepository,
             this.metadataRepository
         );
 
         return Future.joinObj({
-            programRuleValidationResults: programRuleValidations.getValidatedTeisAndEvents(programId, events),
-            customRuleValidationsResults: customValidations.getValidatedEvents(
-                events,
-                orgUnitId,
-                orgUnitName,
-                period,
-                programId
-            ),
-        }).flatMap(({ programRuleValidationResults, customRuleValidationsResults }) => {
-            const consolidatedValidationResults: ValidationResult = {
-                events: programRuleValidationResults.events,
-                blockingErrors: [
-                    ...programRuleValidationResults.blockingErrors,
-                    ...customRuleValidationsResults.blockingErrors,
-                ],
-                nonBlockingErrors: [
-                    ...programRuleValidationResults.nonBlockingErrors,
-                    ...customRuleValidationsResults.nonBlockingErrors,
-                ],
-            };
-            return Future.success(consolidatedValidationResults);
+            ruleResults,
+            customResults: customValidations.getValidatedEvents(events, orgUnitId, orgUnitName, period, programId),
+        }).flatMap(({ ruleResults, customResults }) => {
+            // 3. EGASP values against the live option sets and value types, on the rows as they will be posted.
+            const invalidValues =
+                isEgasp && ruleResults.events ? checkEgaspValuesAgainstMetadata(ruleResults.events, dataElements) : [];
+            return Future.success({
+                events: ruleResults.events,
+                blockingErrors: [...ruleResults.blockingErrors, ...customResults.blockingErrors, ...invalidValues],
+                nonBlockingErrors: [...ruleResults.nonBlockingErrors, ...customResults.nonBlockingErrors],
+            });
         });
     }
 

@@ -6,7 +6,11 @@ import { TrackerEvent, TrackerEventDataValue, TrackerEventsPostRequest } from ".
 
 export interface EventsRepository {
     getEGASPEventsByOrgUnit(orgUnit: string): FutureData<TrackerEvent[]>;
-    import(events: TrackerEventsPostRequest, action: ImportStrategy): FutureData<TrackerImportResult>;
+    import(
+        events: TrackerEventsPostRequest,
+        action: ImportStrategy,
+        options?: { skipRuleEngine?: boolean; validateOnly?: boolean }
+    ): FutureData<TrackerImportResult>;
     getEventById(id: Id): FutureData<TrackerEvent>;
     getAMCDataQuestionnaireEvtsByOUAndPeriod(
         orgUnitId: Id,

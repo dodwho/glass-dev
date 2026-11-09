@@ -78,6 +78,23 @@ describe("ExcelReader, event program template", () => {
 
         expect(dataPackage?.dataEntries.map(entry => entry.group)).toEqual(["6", "7"]);
     });
+
+    it("gives a row after blank rows its own line in the file, so error lines do not shift", async () => {
+        const reader = fakeExcel({
+            A4: "program",
+            G5: "dataElementA",
+            F6: "2023-03-01",
+            G6: "12",
+            G7: " ",
+            H8: "",
+            F9: "2023-03-01",
+            G9: "34",
+        });
+
+        const dataPackage = await reader.readTemplate(new ProgramGenerated04(), "program");
+
+        expect(dataPackage?.dataEntries.map(entry => entry.group)).toEqual(["6", "9"]);
+    });
 });
 
 /** The AMC product template (tracker v3): sheets "TEI Instances" (attribute ids in row 5, products from row 6) and

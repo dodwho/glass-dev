@@ -11,7 +11,9 @@ depends on, before the app is installed there:
   2. Every id in GlassMetadataReferences exists (programs, stages, data elements, data sets,
      category combos, tracked entity types and attributes). The default category combination is checked
      by name, because DHIS2 gives it a different uid on every instance.
-  3. Every GLASS module id is in the `glass/modules` DataStore key, and prints the upload settings
+  3. Every EGASP field the GLASS checks read is in the EGASP program, and the option codes they compare
+     against (retest 1/2/9, specqual 1-4, sti 0/1/9, MIC 9999, alert labels N/A/HA...) are in its option sets.
+  4. Every GLASS module id is in the `glass/modules` DataStore key, and prints the upload settings
      of AMR - Individual and AMR - Fungal.
 
 Exits with code 1 if anything is missing.
@@ -20,6 +22,7 @@ Run with:  yarn release-preflight
 */
 
 import dotenv from "dotenv";
+import _ from "lodash";
 
 import { D2Api } from "../types/d2-api";
 import { getD2APiFromInstance } from "../utils/d2-api";
@@ -30,7 +33,15 @@ import {
     uploadsDHIS2Ids,
 } from "../data/repositories/GlassUploadsProgramRepository";
 import { GlassModule } from "../domain/entities/GlassModule";
-import { collectReferenceIds, findMissing, NamedId, REFERENCE_METADATA_TYPES } from "./utils/releasePreflightChecks";
+import { EGASP_FIELDS, getEgaspReliedOptionCodes } from "../domain/usecases/data-entry/egasp/egaspChecks";
+import {
+    collectReferenceIds,
+    findMissing,
+    findOptionDrift,
+    NamedId,
+    ProgramDataElement,
+    REFERENCE_METADATA_TYPES,
+} from "./utils/releasePreflightChecks";
 
 dotenv.config({ path: ".env.local" });
 dotenv.config();
@@ -68,6 +79,36 @@ function report(title: string, missing: NamedId[]): boolean {
     }
     console.log(`FAIL  ${title}: ${missing.length} missing`);
     missing.forEach(({ name, id }) => console.log(`        ${id}  ${name}`));
+    return false;
+}
+
+/** The EGASP checks run in GLASS: their fields must be in the program and the option codes they compare must exist. */
+async function checkEgaspDrift(api: D2Api): Promise<boolean> {
+    const program = await api
+        .get<{ programStages: { programStageDataElements: { dataElement: ProgramDataElement }[] }[] }>(
+            `/programs/${references.EGASP_PROGRAM_ID}`,
+            { fields: "programStages[programStageDataElements[dataElement[id,optionSet[options[code]]]]]" }
+        )
+        .getData();
+    const programDataElements = program.programStages.flatMap(stage =>
+        stage.programStageDataElements.map(({ dataElement }) => dataElement)
+    );
+    const names = _.invert(EGASP_FIELDS);
+    const problems = findOptionDrift(
+        programDataElements,
+        [
+            ...Object.values(EGASP_FIELDS),
+            ...Object.values(references.EGASP_MIC_DATAELEMENTS).flatMap(ids => Object.values(ids)),
+        ],
+        getEgaspReliedOptionCodes(),
+        names
+    );
+    if (problems.length === 0) {
+        console.log("OK    EGASP checks: every field and option code they rely on is in the program");
+        return true;
+    }
+    console.log(`FAIL  EGASP checks: ${problems.length} problem(s)`);
+    problems.forEach(problem => console.log(`        ${problem}`));
     return false;
 }
 
@@ -109,6 +150,8 @@ async function main(): Promise<void> {
         defaultCombos.length === 1 ? [] : [{ name: `found ${defaultCombos.length}`, id: "default" }]
     );
 
+    const egaspOk = await checkEgaspDrift(api);
+
     const modules = await api.get<GlassModule[]>("/dataStore/glass/modules").getData();
     const modulesOk = report(
         "glass/modules has every GLASS module",
@@ -129,7 +172,7 @@ async function main(): Promise<void> {
             )
         );
 
-    if (!(uploadsOk && metadataOk && defaultComboOk && modulesOk)) {
+    if (!(uploadsOk && metadataOk && defaultComboOk && egaspOk && modulesOk)) {
         console.log("\nNOT READY: import the missing metadata before installing this version.");
         process.exitCode = 1;
     } else {

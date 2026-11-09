@@ -1,6 +1,36 @@
 import * as references from "../../domain/entities/GlassMetadataReferences";
 import { uploadsDHIS2Ids } from "../../data/repositories/GlassUploadsProgramRepository";
-import { collectReferenceIds, findMissing } from "../utils/releasePreflightChecks";
+import { EGASP_FIELDS, getEgaspReliedOptionCodes } from "../../domain/usecases/data-entry/egasp/egaspChecks";
+import { collectReferenceIds, findMissing, findOptionDrift } from "../utils/releasePreflightChecks";
+
+describe("findOptionDrift", () => {
+    const element = (id: string, codes?: string[]) => ({
+        id,
+        optionSet: codes ? { options: codes.map(code => ({ code })) } : undefined,
+    });
+
+    it("reports nothing when the fields and codes are all there", () => {
+        const found = [element("a", ["1", "2", "9"]), element("b")];
+        expect(findOptionDrift(found, ["a", "b"], { a: ["1", "9"] }, {})).toEqual([]);
+    });
+
+    it("reports a missing data element, a missing code and an element with no option set", () => {
+        const found = [element("a", ["1", "2"]), element("b")];
+        expect(findOptionDrift(found, ["a", "b", "c"], { a: ["1", "9"], b: ["1"], c: ["1"] }, { a: "retest" })).toEqual(
+            ["c (c) is not in the program", "retest (a) lacks option codes: 9", "b (b) lacks option codes: 1"]
+        );
+    });
+});
+
+describe("getEgaspReliedOptionCodes", () => {
+    it("lists the codes by data element id for fields, MIC 9999 and alert labels", () => {
+        const codes = getEgaspReliedOptionCodes();
+
+        expect(codes[EGASP_FIELDS.retest]).toEqual(["1", "2", "9"]);
+        expect(codes[EGASP_FIELDS.azm]).toEqual(["9999"]);
+        expect(Object.values(codes).filter(list => list.join() === "N,A,HA")).toHaveLength(12);
+    });
+});
 
 describe("collectReferenceIds", () => {
     it("separates module ids from metadata ids and reads nested objects", () => {

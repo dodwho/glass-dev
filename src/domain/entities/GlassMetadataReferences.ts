@@ -165,6 +165,46 @@ export const EGASP_PROGRAM_ID: Id = "SOjanrinfuG";
 export const EGASP_DATAELEMENT_ID: Id = "KaS2YBRN8eH";
 export const PATIENT_DATAELEMENT_ID: Id = "aocFHBxcQa0";
 
+/**
+ * EGASP MIC data elements per antibiotic: the first MIC (`azm`), the confirmation MIC after a retest (`azm_1`),
+ * the final MIC (`azm_final`) and the alert label (N / A / HA) of each. GLASS computes the final MIC and the
+ * three alerts (deriveEgaspMicValues). Codes and ids read from PROD on 2 Nov 2026.
+ */
+export const EGASP_MIC_DATAELEMENTS = {
+    AZM: {
+        first: "aO6iH8wdwjT",
+        confirmation: "mcMe7fSUGjU",
+        final: "yUwVWs1UP1I",
+        firstAlert: "eGyqqlhiPtK",
+        confirmationAlert: "yauwar4jJW3",
+        finalAlert: "GaKCNlrmjkR",
+    },
+    CFM: {
+        first: "ySkRx6VjqA8",
+        confirmation: "ayuEsg6IfJp",
+        final: "s2ZysASpUxf",
+        firstAlert: "ztlTTWLm9iV",
+        confirmationAlert: "XdbaeWbU5eH",
+        finalAlert: "mUWsTbWenAz",
+    },
+    CRO: {
+        first: "OyCc479B41Z",
+        confirmation: "amwVwMwMq3b",
+        final: "SyCSvR1kZEt",
+        firstAlert: "CQWMdxIPeIL",
+        confirmationAlert: "SSKeB3gBcJx",
+        finalAlert: "OymeVyZl592",
+    },
+    GEN: {
+        first: "iuUJQlv8w4t",
+        confirmation: "GMGyUJWBBFo",
+        final: "WwYZQnQ2VJs",
+        firstAlert: "qkQBBlGLo03",
+        confirmationAlert: "uUkn2ckL2nH",
+        finalAlert: "ykWiOVOL6Yr",
+    },
+} as const;
+
 // --- EAR (signals) -------------------------------------------------------------------------------
 
 /** Event program: EAR signals, and its stage. */

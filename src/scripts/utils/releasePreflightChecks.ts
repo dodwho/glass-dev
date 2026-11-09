@@ -46,6 +46,31 @@ export function collectReferenceIds(references: Record<string, unknown>): {
     return { metadataIds, moduleIds, instanceSpecificIds };
 }
 
+export type ProgramDataElement = { id: string; optionSet?: { options: { code: string }[] } };
+
+/**
+ * What the program lacks of what the code relies on: data elements not in the program, and option codes not in their
+ * option set. `reliedCodes` maps a data element id to the codes the code compares against; `names` labels the ids.
+ */
+export function findOptionDrift(
+    programDataElements: ProgramDataElement[],
+    reliedIds: string[],
+    reliedCodes: Record<string, string[]>,
+    names: Record<string, string>
+): string[] {
+    const byId = new Map(programDataElements.map(element => [element.id, element]));
+    const label = (id: string) => `${names[id] ?? id} (${id})`;
+    const missingElements = reliedIds.filter(id => !byId.has(id)).map(id => `${label(id)} is not in the program`);
+    const missingCodes = Object.entries(reliedCodes).flatMap(([id, codes]) => {
+        const element = byId.get(id);
+        if (!element) return [];
+        const present = new Set(element.optionSet?.options.map(option => option.code));
+        const lacking = codes.filter(code => !present.has(code));
+        return lacking.length > 0 ? [`${label(id)} lacks option codes: ${lacking.join(", ")}`] : [];
+    });
+    return [...missingElements, ...missingCodes];
+}
+
 /** The entries whose id is not in `found`. */
 export function findMissing(expected: NamedId[], found: Iterable<string>): NamedId[] {
     const foundIds = new Set(found);

@@ -160,7 +160,9 @@ export class CustomValidationForEventProgram {
                         line: parseInt(event.event),
                     };
                 }
-                if (eventDate.getUTCFullYear().toString() !== period) {
+                // The year as written: "2025-01-01T00:00" is read as local time, which east of UTC is still 2024 in UTC
+                const yearInFile = /^\d{4}(?=-)/.exec(event.occurredAt)?.[0] ?? eventDate.getUTCFullYear().toString();
+                if (yearInFile !== period) {
                     return {
                         error: i18n.t(
                             `Event date is incorrect: Selected period : ${period}, date in file: ${event.occurredAt}`
