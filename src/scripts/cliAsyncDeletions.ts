@@ -356,6 +356,13 @@ function getRequestedAsyncDeletions(
     return new GetRequestedAsyncDeletionsUseCase({ glassAsyncDeletionsRepository, glassUploadsRepository })
         .execute()
         .map(result => {
+            result.malformedEntries.forEach(entry =>
+                consoleLogger.error(
+                    `Deletion queue entry ${JSON.stringify(
+                        entry
+                    )} has no valid upload id: removed from the deletion queue, nothing deleted`
+                )
+            );
             result.refusedUploads.forEach(upload =>
                 consoleLogger.error(
                     `Upload ${upload.id} (org unit ${upload.orgUnit}, module ${upload.module}, period ${upload.period}, file ${upload.fileName}) has no recorded deletion request: removed from the deletion queue, nothing deleted`

@@ -2,6 +2,7 @@ import { UseCase } from "../UseCase";
 import { Future, FutureData } from "../entities/Future";
 import { GlassAsyncDeletion, splitByDeletionRequest } from "../entities/GlassAsyncDeletions";
 import { GlassUploads } from "../entities/GlassUploads";
+import { isValidId } from "../entities/Ref";
 import { GlassAsyncDeletionsRepository } from "../repositories/GlassAsyncDeletionsRepository";
 import { GlassUploadsRepository } from "../repositories/GlassUploadsRepository";
 
@@ -12,9 +13,14 @@ export type RequestedAsyncDeletions = {
     queuedUploads: GlassUploads[];
     /** Uploads queued with no deletion request: removed from the queue, the upload itself is left untouched. */
     refusedUploads: GlassUploads[];
+    /** Entries whose id is not a DHIS2 uid: removed from the queue, as one would make every read of uploads fail. */
+    malformedEntries: GlassAsyncDeletion[];
 };
 
-/** Reads the deletion queue and removes from it every entry whose upload has no recorded deletion request. */
+/**
+ * Reads the deletion queue and removes from it every entry whose upload has no recorded deletion request, and every
+ * entry whose id is not a valid uid (any logged-in user can write the queue).
+ */
 export class GetRequestedAsyncDeletionsUseCase implements UseCase {
     constructor(
         private repositories: {
@@ -27,22 +33,29 @@ export class GetRequestedAsyncDeletionsUseCase implements UseCase {
         const { glassAsyncDeletionsRepository, glassUploadsRepository } = this.repositories;
 
         return glassAsyncDeletionsRepository.getAsyncDeletions().flatMap(queue => {
-            if (!queue || queue.length === 0) {
-                return Future.success({ asyncUploadsToDelete: [], queuedUploads: [], refusedUploads: [] });
-            }
+            const validQueue = (queue ?? []).filter(entry => isValidId(entry.uploadId));
+            const malformedEntries = (queue ?? []).filter(entry => !isValidId(entry.uploadId));
 
-            return glassUploadsRepository.getByIds(queue.map(entry => entry.uploadId)).flatMap(uploads => {
-                const { requested, unrequested } = splitByDeletionRequest(queue, uploads);
+            const uploadsFuture: FutureData<GlassUploads[]> =
+                validQueue.length > 0
+                    ? glassUploadsRepository.getByIds(validQueue.map(entry => entry.uploadId))
+                    : Future.success([]);
+
+            return uploadsFuture.flatMap(uploads => {
+                const { requested, unrequested } = splitByDeletionRequest(validQueue, uploads);
                 const result = {
                     asyncUploadsToDelete: requested,
                     queuedUploads: uploads.filter(upload => upload.deletionRequest),
                     refusedUploads: unrequested,
+                    malformedEntries,
                 };
-                if (unrequested.length === 0) return Future.success(result);
+                const idsToRemove = [
+                    ...malformedEntries.map(entry => entry.uploadId),
+                    ...unrequested.map(upload => upload.id),
+                ];
+                if (idsToRemove.length === 0) return Future.success(result);
 
-                return glassAsyncDeletionsRepository
-                    .removeAsyncDeletions(unrequested.map(upload => upload.id))
-                    .map(() => result);
+                return glassAsyncDeletionsRepository.removeAsyncDeletions(idsToRemove).map(() => result);
             });
         });
     }
