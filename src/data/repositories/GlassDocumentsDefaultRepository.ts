@@ -1,9 +1,11 @@
 import { D2Api, MetadataResponse } from "@eyeseetea/d2-api/2.41";
 import FormData from "form-data";
 import { Future, FutureData } from "../../domain/entities/Future";
+import { GlassModule } from "../../domain/entities/GlassModule";
 import { GlassDocumentsRepository } from "../../domain/repositories/GlassDocumentsRepository";
 import { getD2APiFromInstance } from "../../utils/d2-api";
 import { DataStoreClient } from "../data-store/DataStoreClient";
+import { DataStoreKeys } from "../data-store/DataStoreKeys";
 import { Instance } from "../entities/Instance";
 import { apiToFuture } from "../../utils/futures";
 import { FileUploadResult } from "@eyeseetea/d2-api/api/files";
@@ -18,6 +20,8 @@ type PartialSaveFileResourceResponse = {
         };
     };
 };
+
+type UserGroupAccess = { id: Id; name: string; access: string };
 
 export class GlassDocumentsDefaultRepository implements GlassDocumentsRepository {
     private api: D2Api;
@@ -37,22 +41,46 @@ export class GlassDocumentsDefaultRepository implements GlassDocumentsRepository
                 this.saveBuffer(Buffer.from(arrayBuffer), file.name, module)
             );
         }
-        return apiToFuture(
-            this.api.files.upload({
-                name: file?.name as string,
-                data: file as Blob,
-            })
-        )
-            .flatMapError((error: unknown) => {
-                return Future.error(typeof error === "string" ? error : "Error while saving file");
-            })
-            .flatMap((fileUploadResult: FileUploadResult) => this.shareDocument(fileUploadResult.id, module));
+        return this.getUserGroupAccesses(module).flatMap(userGroupAccesses =>
+            apiToFuture(
+                this.api.files.upload({
+                    name: file?.name as string,
+                    data: file as Blob,
+                })
+            )
+                .flatMapError((error: unknown) => {
+                    return Future.error(typeof error === "string" ? error : "Error while saving file");
+                })
+                .flatMap((fileUploadResult: FileUploadResult) =>
+                    this.shareDocument(fileUploadResult.id, userGroupAccesses)
+                )
+        );
     }
 
     saveBuffer(fileBuffer: Buffer, fileName: string, module: string): FutureData<string> {
-        return this.uploadFileBuffer(fileBuffer, fileName).flatMap(documentId =>
-            this.shareDocument(documentId, module)
+        return this.getUserGroupAccesses(module).flatMap(userGroupAccesses =>
+            this.uploadFileBuffer(fileBuffer, fileName).flatMap(documentId =>
+                this.shareDocument(documentId, userGroupAccesses)
+            )
         );
+    }
+
+    // Files are shared with the groups the module is configured with (glass/modules), resolved before the file is
+    // uploaded so a module without groups never leaves an unshared file behind. A group in both lists gets write access.
+    private getUserGroupAccesses(moduleName: string): FutureData<UserGroupAccess[]> {
+        return this.dataStoreClient
+            .getObjectCollectionByProp<GlassModule>(DataStoreKeys.MODULES, "name", moduleName)
+            .flatMapError(error => Future.error(`Cannot find module ${moduleName} to share its files: ${error}`))
+            .flatMap(glassModule => {
+                const { readAccess = [], captureAccess = [] } = glassModule.userGroups ?? {};
+                const accesses = new Map<Id, UserGroupAccess>();
+                readAccess.forEach(group => accesses.set(group.id, { ...group, access: "r-------" }));
+                captureAccess.forEach(group => accesses.set(group.id, { ...group, access: "rw------" }));
+
+                return accesses.size === 0
+                    ? Future.error(`No user groups are configured for module ${moduleName} to share its files with`)
+                    : Future.success([...accesses.values()]);
+            });
     }
 
     private uploadFileBuffer(fileBuffer: Buffer, fileName: string): FutureData<Id> {
@@ -115,39 +143,12 @@ export class GlassDocumentsDefaultRepository implements GlassDocumentsRepository
         });
     }
 
-    private shareDocument(id: Id, module: string): FutureData<string> {
+    private shareDocument(id: Id, userGroupAccesses: UserGroupAccess[]): FutureData<string> {
         return apiToFuture(
-            this.api.sharing.search({
-                key: `AMR-${module.substring(0, module.indexOf(" ") !== -1 ? module.indexOf(" ") : module.length)}`,
-            })
-        ).flatMap(({ userGroups }) => {
-            const dataVisualizerGroup = userGroups.find(group => group.name.includes("visualizer"));
-            const dataCaptureGroup = userGroups.find(group => group.name.includes("capture"));
-            if (!dataVisualizerGroup || !dataCaptureGroup) {
-                return Future.error("Error getting data visualizer/capture groups for selected module");
-            }
-            return apiToFuture(
-                this.api.sharing.post(
-                    {
-                        id: id,
-                        type: "document",
-                    },
-                    {
-                        externalAccess: false,
-                        publicAccess: "--------",
-                        userGroupAccesses: [
-                            {
-                                access: "r-------",
-                                ...dataVisualizerGroup,
-                            },
-                            {
-                                access: "rw------",
-                                ...dataCaptureGroup,
-                            },
-                        ],
-                    }
-                )
-            ).map(() => id);
-        });
+            this.api.sharing.post(
+                { id: id, type: "document" },
+                { externalAccess: false, publicAccess: "--------", userGroupAccesses }
+            )
+        ).map(() => id);
     }
 }
