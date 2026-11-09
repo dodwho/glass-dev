@@ -2,7 +2,7 @@ import _ from "lodash";
 import { LinearProgress, makeStyles } from "@material-ui/core";
 import React, { useCallback, useMemo } from "react";
 import { Id } from "../../../domain/entities/Base";
-import { Question, QuestionnaireBase } from "../../../domain/entities/Questionnaire";
+import { Question, QuestionnaireBase, QuestionnarieM } from "../../../domain/entities/Questionnaire";
 import { DataTable, TableHead, DataTableRow, DataTableColumnHeader, TableBody } from "@dhis2/ui";
 import QuestionRow from "./QuestionRow";
 import { PageHeader } from "../page-header/PageHeader";
@@ -35,16 +35,19 @@ const QuestionnaireForm: React.FC<QuestionnarieFormProps> = props => {
         (newQuestion: Question) => {
             actions.setQuestion(newQuestion);
 
-            setQuestionsToSave(prevState => {
-                const existingQuestion = prevState.find(question => question.id === newQuestion.id);
-                if (!existingQuestion) {
-                    return [...prevState, newQuestion];
-                } else {
-                    return prevState.map(question => (question.id === newQuestion.id ? newQuestion : question));
-                }
-            });
+            // Answers emptied by a rule (e.g. Q3 when Q2 becomes No) must be saved too, or DHIS2 keeps the old value
+            const clearedByRules = questionnaire
+                ? QuestionnarieM.getQuestionsClearedByRules(
+                      questionnaire,
+                      QuestionnarieM.updateQuestion(questionnaire, newQuestion)
+                  )
+                : [];
+
+            setQuestionsToSave(prevState =>
+                _.unionBy([newQuestion, ...clearedByRules], prevState, question => question.id)
+            );
         },
-        [actions, setQuestionsToSave]
+        [actions, questionnaire, setQuestionsToSave]
     );
 
     const validationErrors = useMemo(() => {
@@ -106,7 +109,7 @@ const QuestionnaireForm: React.FC<QuestionnarieFormProps> = props => {
                                     <QuestionRow
                                         key={question.id}
                                         selector={selector}
-                                        disabled={disabled}
+                                        disabled={disabled || !!question.disabled}
                                         question={question}
                                         handleQuestionChange={handleQuestionChange}
                                     />

@@ -103,6 +103,7 @@ export interface QuestionOption extends NamedRef {
 
 export type QuestionnaireRule =
     | RuleToggleSectionsVisibility
+    | RuleToggleQuestionsEnabled
     | RuleSectionValuesHigherThan
     | RuleSectionValuesHigherThanOrEqualTo
     | RuleQuestionValueLessThanConst
@@ -112,6 +113,13 @@ interface RuleToggleSectionsVisibility {
     type: "setSectionsVisibility";
     dataElementCode: Code;
     sectionCodes: Code[];
+}
+
+// Questions listed in questionCodes are disabled (and their answer cleared) unless the toggle question answers "Yes".
+interface RuleToggleQuestionsEnabled {
+    type: "setQuestionsEnabled";
+    dataElementCode: Code;
+    questionCodes: Code[];
 }
 
 interface RuleSectionValuesHigherThan {
@@ -154,6 +162,30 @@ export class QuestionnarieM {
         });
     }
 
+    // Questions that a setQuestionsEnabled rule has just emptied (answered in `before`, empty in `after`).
+    // The caller must save them, otherwise the cleared answer stays stored in DHIS2.
+    static getQuestionsClearedByRules(before: Questionnaire, after: Questionnaire): Question[] {
+        const enabledRuleCodes = after.rules.flatMap(rule =>
+            rule.type === "setQuestionsEnabled" ? rule.questionCodes : []
+        );
+        if (_.isEmpty(enabledRuleCodes)) return [];
+
+        const answeredBefore = _(before.sections)
+            .flatMap(section => section.questions)
+            .filter(question => question.value !== undefined && question.value !== "")
+            .keyBy(question => question.id)
+            .value();
+
+        return after.sections
+            .flatMap(section => section.questions)
+            .filter(
+                question =>
+                    enabledRuleCodes.includes(question.code) &&
+                    question.value === undefined &&
+                    answeredBefore[question.id] !== undefined
+            );
+    }
+
     static applyRules(questionnaire: Questionnaire) {
         const questionsByCode = _(questionnaire.sections)
             .flatMap(section => section.questions)
@@ -164,11 +196,7 @@ export class QuestionnarieM {
             const ruleType = rule.type;
             switch (ruleType) {
                 case "setSectionsVisibility": {
-                    const toggleQuestion = questionsByCode[rule.dataElementCode];
-                    const areRuleSectionsVisible =
-                        toggleQuestion?.type === "select"
-                            ? toggleQuestion.value?.name === "Yes"
-                            : Boolean(toggleQuestion?.value);
+                    const areRuleSectionsVisible = isToggleOn(questionsByCode[rule.dataElementCode]);
 
                     return {
                         ...questionnaireAcc,
@@ -187,6 +215,25 @@ export class QuestionnarieM {
                                             }),
                                   }
                                 : section;
+                        }),
+                    };
+                }
+                case "setQuestionsEnabled": {
+                    const areRuleQuestionsEnabled = isToggleOn(questionsByCode[rule.dataElementCode]);
+
+                    return {
+                        ...questionnaireAcc,
+                        sections: questionnaireAcc.sections.map((section): QuestionnaireSection => {
+                            return {
+                                ...section,
+                                questions: section.questions.map((question): Question => {
+                                    if (!rule.questionCodes.includes(question.code)) return question;
+
+                                    return areRuleQuestionsEnabled
+                                        ? { ...question, disabled: false }
+                                        : { ...question, disabled: true, value: undefined };
+                                }),
+                            };
                         }),
                     };
                 }
@@ -366,6 +413,10 @@ export class QuestionnaireQuestionM {
     static update<Q extends Question>(question: Q, value: Q["value"]): Q {
         return { ...question, value };
     }
+}
+
+function isToggleOn(toggleQuestion: Question | undefined): boolean {
+    return toggleQuestion?.type === "select" ? toggleQuestion.value?.name === "Yes" : Boolean(toggleQuestion?.value);
 }
 
 function isInteger(s: string): boolean {
