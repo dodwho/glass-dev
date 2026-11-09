@@ -16,9 +16,10 @@ import { CountryDefaultRepository } from "../data/repositories/CountryDefaultRep
 import { ImportBLTemplateEventProgram } from "../domain/usecases/data-entry/ImportBLTemplateEventProgram";
 import { Dhis2EventsDefaultRepository } from "../data/repositories/Dhis2EventsDefaultRepository";
 import { getPreprodInstance } from "./utils/preprodInstance";
+import { ErrorSummary, mask, summarise } from "./utils/egaspReplaySummary";
 import { EGASP_PROGRAM_ID } from "../domain/entities/GlassMetadataReferences";
 import { Future } from "../domain/entities/Future";
-import { ConsistencyError, ImportStrategy } from "../domain/entities/data-entry/ImportSummary";
+import { ImportStrategy } from "../domain/entities/data-entry/ImportSummary";
 import { EventsRepository } from "../domain/repositories/EventsRepository";
 import { GlassDocumentsRepository } from "../domain/repositories/GlassDocumentsRepository";
 import { GlassUploadsRepository } from "../domain/repositories/GlassUploadsRepository";
@@ -37,39 +38,38 @@ import { TrackerEventsPostRequest } from "../domain/entities/TrackedEntityInstan
 // and stores nothing. Saving the upload record and the event-id file are no-ops. Patient ids are encrypted with a
 // throwaway key.
 //
-// npx ts-node -P src/scripts/tsconfig.json src/scripts/egasp_checks_replay.ts <manifest.csv> <files folder> <out.json> [--validate-on-preprod] [--with-duplicate-check]
-// manifest columns used: event, country, period, status, uploadDate, localFile.
+// npx ts-node -P src/scripts/tsconfig.json src/scripts/egasp_checks_replay.ts <manifest.csv> <files folder> <out.json> [--validate-on-preprod] [--with-duplicate-check] [--with-lines]
+// manifest columns used: event, country, period, status, uploadDate, localFile (and fileName with --with-lines).
 
-type ManifestRow = Record<"event" | "country" | "period" | "status" | "uploadDate" | "localFile", string>;
+type ManifestRow = Record<"event" | "country" | "period" | "status" | "uploadDate" | "localFile", string> & {
+    fileName?: string;
+};
 
 type FileVerdict = Omit<ManifestRow, "localFile"> & {
     verdict: "would post" | "server accepted" | "server refused" | "blocked" | "read error" | "file missing";
     eventsPosted: number;
-    blocking: { error: string; count: number }[];
-    warnings: { error: string; count: number }[];
+    fileName?: string;
+    blocking: ErrorSummary[];
+    warnings: ErrorSummary[];
     message?: string;
 };
 
 // eslint-disable-next-line no-console
 const log = (text: string) => console.log(text);
 
-const mask = (text: string) => text.replace(/\d{3,}/g, "#");
-
-const summarise = (errors: ConsistencyError[]) =>
-    errors.map(e => ({ error: mask(e.error), count: e.lines?.length || e.count }));
-
 async function main() {
     const [manifestPath, filesFolder, outPath, ...flags] = process.argv.slice(2);
     const validateOnPreprod = flags.includes("--validate-on-preprod");
     const withDuplicateCheck = flags.includes("--with-duplicate-check");
+    const withLines = flags.includes("--with-lines");
     if (
         !manifestPath ||
         !filesFolder ||
         !outPath ||
-        flags.some(flag => flag !== "--validate-on-preprod" && flag !== "--with-duplicate-check")
+        flags.some(flag => !["--validate-on-preprod", "--with-duplicate-check", "--with-lines"].includes(flag))
     ) {
         throw new Error(
-            "Usage: egasp_checks_replay.ts <manifest.csv> <files folder> <out.json> [--validate-on-preprod] [--with-duplicate-check]"
+            "Usage: egasp_checks_replay.ts <manifest.csv> <files folder> <out.json> [--validate-on-preprod] [--with-duplicate-check] [--with-lines]"
         );
     }
 
@@ -145,7 +145,17 @@ async function main() {
     for (const [index, row] of rows.entries()) {
         const { localFile, event, country: code, period, status, uploadDate } = row;
         const filePath = path.join(filesFolder, localFile);
-        const base = { event, country: code, period, status, uploadDate, eventsPosted: 0, blocking: [], warnings: [] };
+        const base = {
+            event,
+            country: code,
+            period,
+            status,
+            uploadDate,
+            ...(withLines ? { fileName: row.fileName } : {}),
+            eventsPosted: 0,
+            blocking: [],
+            warnings: [],
+        };
         const fileStartedAt = Date.now();
         const country = countryByCode.get(row.country);
 
@@ -183,8 +193,8 @@ async function main() {
                     ...base,
                     verdict: posted > 0 ? postedVerdict : "blocked",
                     eventsPosted: posted,
-                    blocking: summarise(summary.blockingErrors),
-                    warnings: summarise(summary.nonBlockingErrors),
+                    blocking: summarise(summary.blockingErrors, withLines),
+                    warnings: summarise(summary.nonBlockingErrors, withLines),
                 });
             } catch (error) {
                 verdicts.push({ ...base, verdict: "read error", message: mask(String(error)).slice(0, 300) });
