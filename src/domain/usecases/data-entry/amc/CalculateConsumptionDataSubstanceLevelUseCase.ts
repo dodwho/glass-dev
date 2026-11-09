@@ -1,6 +1,7 @@
 import { logger } from "../../../../utils/logger";
 import { Future, FutureData } from "../../../entities/Future";
 import { CODE_PRODUCT_NOT_HAVE_ATC, createAtcVersionKey } from "../../../entities/GlassAtcVersionData";
+import { ALREADY_CALCULATED_ERROR, hasCalculatedData } from "../../../entities/GlassUploads";
 import { Id } from "../../../entities/Ref";
 import { ImportSummary, ImportSummaryWithEventIdList } from "../../../entities/data-entry/ImportSummary";
 import { GlassATCRepository } from "../../../repositories/GlassATCRepository";
@@ -161,6 +162,9 @@ export class CalculateConsumptionDataSubstanceLevelUseCase {
             if (!upload?.eventListFileId) {
                 logger.error(`[${new Date().toISOString()}] Cannot find upload with id ${uploadId}`);
                 return Future.error("Cannot find upload");
+            } else if (hasCalculatedData(upload)) {
+                logger.error(`[${new Date().toISOString()}] Upload ${uploadId} already has calculated data.`);
+                return Future.error(ALREADY_CALCULATED_ERROR);
             } else {
                 return this.glassDocumentsRepository.download(upload.eventListFileId).flatMap(listFileFileBlob => {
                     return getStringFromFileBlob(listFileFileBlob).flatMap(idsList => {

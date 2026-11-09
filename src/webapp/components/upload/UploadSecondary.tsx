@@ -15,6 +15,7 @@ import { EffectFn, useCallbackEffect } from "../../hooks/use-callback-effect";
 import { useCurrentPeriodContext } from "../../contexts/current-period-context";
 import { moduleProperties } from "../../../domain/utils/ModuleProperties";
 import { Maybe } from "../../../utils/ts-utils";
+import { useStoreUnlessAlreadyUploaded } from "./useStoreUnlessAlreadyUploaded";
 
 interface UploadSecondaryProps {
     secondaryFile: File | null;
@@ -53,6 +54,7 @@ export const UploadSecondary: React.FC<UploadSecondaryProps> = ({
     const { currentPeriod } = useCurrentPeriodContext();
     const snackbar = useSnackbar();
     const secondaryFileUploadRef = useRef<DropzoneRef>(null);
+    const storeUnlessAlreadyUploaded = useStoreUnlessAlreadyUploaded({ isSecondaryFile: true, setIsLoading });
 
     useEffect(() => {
         if (secondaryFile) {
@@ -84,35 +86,43 @@ export const UploadSecondary: React.FC<UploadSecondaryProps> = ({
                             }
 
                             if (sampleData.isValid) {
-                                setSecondaryFile(uploadedSample);
-                                setSecondaryFileTotalRows(sampleData.rows);
-                                const data = {
-                                    batchId,
-                                    fileType: moduleProperties.get(moduleName)?.secondaryFileType ?? "",
-                                    dataSubmission: dataSubmissionId,
-                                    moduleId,
-                                    moduleName,
-                                    period: currentPeriod.toString(),
-                                    orgUnitId: orgUnitId,
-                                    orgUnitCode: orgUnitCode,
-                                    rows: sampleData.rows,
-                                    specimens: [],
+                                const fileType = moduleProperties.get(moduleName)?.secondaryFileType ?? "";
+                                const storeFile = () => {
+                                    setSecondaryFile(uploadedSample);
+                                    setSecondaryFileTotalRows(sampleData.rows);
+                                    const data = {
+                                        batchId,
+                                        fileType,
+                                        dataSubmission: dataSubmissionId,
+                                        moduleId,
+                                        moduleName,
+                                        period: currentPeriod.toString(),
+                                        orgUnitId: orgUnitId,
+                                        orgUnitCode: orgUnitCode,
+                                        rows: sampleData.rows,
+                                        specimens: [],
+                                    };
+                                    return compositionRoot.glassDocuments.upload({ file: uploadedSample, data }).run(
+                                        uploadId => {
+                                            localStorage.setItem("secondaryUploadId", uploadId);
+                                            setIsLoading(false);
+                                            setHasSecondaryFile(true);
+                                        },
+                                        error => {
+                                            console.error(`Error in file upload: ${error}`);
+                                            snackbar.error(i18n.t(`Error in file upload: ${error}`));
+                                            // Without its upload record the file must not be imported: its data could
+                                            // then not be found or deleted.
+                                            setSecondaryFile(null);
+                                            setSecondaryFileTotalRows(undefined);
+                                            setIsLoading(false);
+                                        }
+                                    );
                                 };
-                                return compositionRoot.glassDocuments.upload({ file: uploadedSample, data }).run(
-                                    uploadId => {
-                                        localStorage.setItem("secondaryUploadId", uploadId);
-                                        setIsLoading(false);
-                                        setHasSecondaryFile(true);
-                                    },
-                                    error => {
-                                        console.error(`Error in file upload: ${error}`);
-                                        snackbar.error(i18n.t(`Error in file upload: ${error}`));
-                                        // Without its upload record the file must not be imported: its data could
-                                        // then not be found or deleted.
-                                        setSecondaryFile(null);
-                                        setSecondaryFileTotalRows(undefined);
-                                        setIsLoading(false);
-                                    }
+
+                                return storeUnlessAlreadyUploaded(
+                                    { fileName: uploadedSample.name, fileType, rows: sampleData.rows },
+                                    storeFile
                                 );
                             } else {
                                 snackbar.error(i18n.t("Incorrect File Format. Please retry with a valid file"));
@@ -144,6 +154,7 @@ export const UploadSecondary: React.FC<UploadSecondaryProps> = ({
             setSecondaryFile,
             setSecondaryFileTotalRows,
             snackbar,
+            storeUnlessAlreadyUploaded,
         ]
     );
 

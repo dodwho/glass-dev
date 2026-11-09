@@ -76,4 +76,42 @@ describe("findAlreadyImportedUpload", () => {
         ];
         expect(findAlreadyImportedUpload(uploads, noneQueued, file)).toBeUndefined();
     });
+
+    describe("with the one-per-period rule", () => {
+        const onePerPeriod = (uploads: GlassUploads[], queued = noneQueued) =>
+            findAlreadyImportedUpload(uploads, queued, file, "one-per-period");
+
+        it.each(["IMPORTED", "VALIDATED", "COMPLETED"] as const)(
+            "finds a different file, of another type and size, with status %s",
+            status => {
+                const existing = upload({ status, fileName: "other.xlsx", fileType: "Substance Level Data", rows: 3 });
+                expect(onePerPeriod([existing])).toBe(existing);
+            }
+        );
+
+        it("finds a different file that is waiting in the async-upload queue", () => {
+            const existing = upload({ status: "UPLOADED", fileName: "other.xlsx" });
+            expect(onePerPeriod([existing], new Set(["upload1"]))).toBe(existing);
+        });
+
+        // The AMC delete removes the raw events, then the calculated ones; stopped in between, calculated data remains.
+        it("finds an upload whose raw events were deleted but whose calculated events were not", () => {
+            const halfDeleted = upload({
+                status: "VALIDATED",
+                eventListDataDeleted: true,
+                calculatedEventListFileId: "calc-list",
+            });
+            expect(onePerPeriod([halfDeleted])).toBe(halfDeleted);
+            expect(onePerPeriod([{ ...halfDeleted, calculatedEventListDataDeleted: true }])).toBeUndefined();
+        });
+
+        it("ignores uploads that hold no data, so the file can be replaced or retried", () => {
+            const uploads = [
+                upload({ status: "UPLOADED", fileName: "a.xlsx" }),
+                upload({ status: "DELETED", fileName: "b.xlsx" }),
+                upload({ status: "VALIDATED", fileName: "c.xlsx", eventListDataDeleted: true }),
+            ];
+            expect(onePerPeriod(uploads)).toBeUndefined();
+        });
+    });
 });

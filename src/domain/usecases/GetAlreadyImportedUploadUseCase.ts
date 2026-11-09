@@ -1,10 +1,11 @@
 import { UseCase } from "../UseCase";
 import { Future, FutureData } from "../entities/Future";
-import { GlassUploads, GlassUploadsStatus } from "../entities/GlassUploads";
+import { GlassUploads, GlassUploadsStatus, hasCalculatedData } from "../entities/GlassUploads";
 import { Id } from "../entities/Ref";
 import { GlassAsyncUploadsRepository } from "../repositories/GlassAsyncUploadsRepository";
 import { GlassUploadsRepository } from "../repositories/GlassUploadsRepository";
 import { Maybe } from "../../utils/ts-utils";
+import { DuplicateUploadRule } from "../utils/ModuleProperties";
 
 export type FileToUpload = { fileName: string; fileType: string; rows: number };
 
@@ -16,23 +17,29 @@ function withoutCopySuffix(fileName: string): string {
 }
 
 /**
- * An earlier upload of the same file (same name, type and row count) for the same module, org unit and period
- * whose data is in DHIS2 or is queued to be imported. Uploading it again would import the same records twice.
- * A browser copy suffix such as "file (1).csv" is ignored in the name.
+ * An earlier upload for the same module, org unit and period whose data is in DHIS2 or is queued to be imported.
+ * With rule "same-file" it must be the same file (same name, type and row count), because uploading it again would
+ * import the same records twice; a browser copy suffix such as "file (1).csv" is ignored in the name.
+ * With rule "one-per-period" any such upload counts, whatever its file.
  * Deleted uploads and failed uploads that are not queued do not count, so a file can still be replaced or retried.
  */
 export function findAlreadyImportedUpload(
     uploads: GlassUploads[],
     queuedUploadIds: Set<Id>,
-    file: FileToUpload
+    file: FileToUpload,
+    rule: DuplicateUploadRule = "same-file"
 ): Maybe<GlassUploads> {
     const fileName = withoutCopySuffix(file.fileName);
     return uploads.find(
         upload =>
-            withoutCopySuffix(upload.fileName) === fileName &&
-            upload.fileType === file.fileType &&
-            upload.rows === file.rows &&
-            ((STATUSES_WITH_DATA_IN_DHIS2.includes(upload.status) && !upload.eventListDataDeleted) ||
+            (rule === "one-per-period" ||
+                (withoutCopySuffix(upload.fileName) === fileName &&
+                    upload.fileType === file.fileType &&
+                    upload.rows === file.rows)) &&
+            ((STATUSES_WITH_DATA_IN_DHIS2.includes(upload.status) &&
+                // AMC deletes the raw events first and the calculated ones after: stopped in between, the upload
+                // is still live with only its calculated events left.
+                (!upload.eventListDataDeleted || hasCalculatedData(upload))) ||
                 (upload.status === "UPLOADED" && queuedUploadIds.has(upload.id)))
     );
 }
@@ -50,14 +57,15 @@ export class GetAlreadyImportedUploadUseCase implements UseCase {
         orgUnit: Id;
         period: string;
         file: FileToUpload;
+        rule: DuplicateUploadRule;
     }): FutureData<Maybe<GlassUploads>> {
-        const { moduleId, orgUnit, period, file } = params;
+        const { moduleId, orgUnit, period, file, rule } = params;
 
         return Future.joinObj({
             uploads: this.repositories.glassUploadsRepository.getUploadsByModuleOUPeriod({ moduleId, orgUnit, period }),
             queued: this.repositories.glassAsyncUploadsRepository.getAsyncUploads(),
         }).map(({ uploads, queued }) =>
-            findAlreadyImportedUpload(uploads, new Set(queued.map(({ uploadId }) => uploadId)), file)
+            findAlreadyImportedUpload(uploads, new Set(queued.map(({ uploadId }) => uploadId)), file, rule)
         );
     }
 }

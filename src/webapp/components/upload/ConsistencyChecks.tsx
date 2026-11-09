@@ -11,6 +11,7 @@ import i18n from "@eyeseetea/d2-ui-components/locales";
 import { useAppContext } from "../../contexts/app-context";
 import { useCurrentModuleContext } from "../../contexts/current-module-context";
 import { Future, FutureData } from "../../../domain/entities/Future";
+import { ALREADY_CALCULATED_ERROR } from "../../../domain/entities/GlassUploads";
 import { ImportSummary } from "../../../domain/entities/data-entry/ImportSummary";
 import { useCurrentPeriodContext } from "../../contexts/current-period-context";
 import { useCurrentOrgUnitContext } from "../../contexts/current-orgUnit-context";
@@ -230,6 +231,8 @@ export const ConsistencyChecks: React.FC<ConsistencyChecksProps> = ({
                             setImportLoading(false);
                             setIsRunningCalculation(false);
                             console.error(error);
+                            // Refused because the data was already calculated: the upload stays as it is.
+                            if (error === ALREADY_CALCULATED_ERROR) return;
 
                             // If calculation fails, set the upload status to IMPORTED
                             compositionRoot.glassUploads
@@ -288,6 +291,8 @@ export const ConsistencyChecks: React.FC<ConsistencyChecksProps> = ({
                             setImportLoading(false);
                             setIsRunningCalculation(false);
                             console.error(error);
+                            // Refused because the data was already calculated: the upload stays as it is.
+                            if (error === ALREADY_CALCULATED_ERROR) return;
 
                             // If calculation fails, set the upload status to IMPORTED
                             compositionRoot.glassUploads

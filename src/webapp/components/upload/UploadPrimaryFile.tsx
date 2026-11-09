@@ -14,6 +14,8 @@ import { EffectFn, useCallbackEffect } from "../../hooks/use-callback-effect";
 import { useCurrentPeriodContext } from "../../contexts/current-period-context";
 import { moduleProperties } from "../../../domain/utils/ModuleProperties";
 import { Maybe } from "../../../utils/ts-utils";
+import { useStoreUnlessAlreadyUploaded } from "./useStoreUnlessAlreadyUploaded";
+
 interface UploadPrimaryFileProps {
     primaryFile: File | null;
     setPrimaryFile: React.Dispatch<React.SetStateAction<File | null>>;
@@ -49,6 +51,7 @@ export const UploadPrimaryFile: React.FC<UploadPrimaryFileProps> = ({
 
     const { currentPeriod } = useCurrentPeriodContext();
     const snackbar = useSnackbar();
+    const storeUnlessAlreadyUploaded = useStoreUnlessAlreadyUploaded({ isSecondaryFile: false, setIsLoading });
 
     const primaryFileUploadRef = useRef<DropzoneRef>(null);
 
@@ -124,38 +127,10 @@ export const UploadPrimaryFile: React.FC<UploadPrimaryFileProps> = ({
                                 );
                             };
 
-                            if (!moduleProperties.get(moduleName)?.blockDuplicateUploads) return storeFile();
-
-                            const file = { fileName: uploadedPrimaryFile.name, fileType, rows: primaryFileData.rows };
-                            return compositionRoot.glassUploads
-                                .getAlreadyImported({ moduleId, orgUnit: orgUnitId, period, file })
-                                .run(
-                                    existingUpload => {
-                                        if (!existingUpload) return storeFile();
-                                        snackbar.error(
-                                            i18n.t(
-                                                'This file was already uploaded for {{period}} on {{date}} ("{{fileName}}", {{rows}} rows) and its data is already in GLASS or waiting to be imported. Uploading it again would count the same data twice. To replace it, delete the earlier upload first.',
-                                                {
-                                                    period,
-                                                    date: existingUpload.uploadDate.slice(0, 10),
-                                                    fileName: existingUpload.fileName,
-                                                    rows: existingUpload.rows,
-                                                    nsSeparator: false,
-                                                }
-                                            )
-                                        );
-                                        setIsLoading(false);
-                                    },
-                                    error => {
-                                        console.error(`Error checking earlier uploads: ${error}`);
-                                        snackbar.error(
-                                            i18n.t(
-                                                "Could not check whether this file was already uploaded. Please try again."
-                                            )
-                                        );
-                                        setIsLoading(false);
-                                    }
-                                );
+                            return storeUnlessAlreadyUploaded(
+                                { fileName: uploadedPrimaryFile.name, fileType, rows: primaryFileData.rows },
+                                storeFile
+                            );
                         },
                         error => {
                             console.error(error);
@@ -170,7 +145,6 @@ export const UploadPrimaryFile: React.FC<UploadPrimaryFileProps> = ({
             batchId,
             compositionRoot.fileSubmission,
             compositionRoot.glassDocuments,
-            compositionRoot.glassUploads,
             currentPeriod,
             dataSubmissionId,
             moduleId,
@@ -181,6 +155,7 @@ export const UploadPrimaryFile: React.FC<UploadPrimaryFileProps> = ({
             setPrimaryFile,
             setPrimaryFileTotalRows,
             snackbar,
+            storeUnlessAlreadyUploaded,
         ]
     );
 

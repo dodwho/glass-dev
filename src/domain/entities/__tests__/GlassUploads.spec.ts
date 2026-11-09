@@ -1,4 +1,9 @@
-import { canCompleteUpload, GlassUploadsStatus, secondaryUploadMayHoldValues } from "../GlassUploads";
+import {
+    canCompleteUpload,
+    GlassUploadsStatus,
+    hasCalculatedData,
+    secondaryUploadMayHoldValues,
+} from "../GlassUploads";
 
 const statuses: GlassUploadsStatus[] = ["UPLOADED", "IMPORTED", "VALIDATED", "COMPLETED", "DELETED"];
 
@@ -23,5 +28,15 @@ describe("secondaryUploadMayHoldValues", () => {
     // An AMR aggregate import cut off before its status was saved leaves values behind an UPLOADED upload (Norway 2024)
     it("deletes the values of an AMR aggregate (dry-run) file whatever its status", () => {
         expect(statuses.every(status => secondaryUploadMayHoldValues(status, true))).toBe(true);
+    });
+});
+
+describe("hasCalculatedData", () => {
+    it("is true only when the upload lists calculated events that were not deleted", () => {
+        expect(hasCalculatedData({})).toBe(false);
+        expect(hasCalculatedData({ calculatedEventListFileId: "list" })).toBe(true);
+        expect(hasCalculatedData({ calculatedEventListFileId: "list", calculatedEventListDataDeleted: true })).toBe(
+            false
+        );
     });
 });

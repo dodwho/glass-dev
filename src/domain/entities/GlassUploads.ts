@@ -9,6 +9,19 @@ export function canCompleteUpload(status: GlassUploadsStatus): boolean {
 }
 
 /**
+ * The AMC calculation writes new calculated events (random ids) and overwrites the upload's list of them, so running
+ * it twice for one upload stores every calculated record twice and loses track of the first set.
+ */
+export const ALREADY_CALCULATED_ERROR =
+    "The consumption data of this upload was already calculated. To calculate it again, delete the upload and upload the file again.";
+
+export function hasCalculatedData(
+    upload: Pick<GlassUploads, "calculatedEventListFileId" | "calculatedEventListDataDeleted">
+): boolean {
+    return !!upload.calculatedEventListFileId && !upload.calculatedEventListDataDeleted;
+}
+
+/**
  * Whether deleting a SAMPLE-type (secondary) upload must also delete its file's values (a primary upload's always
  * are). An UPLOADED one holds none, except in AMR aggregate (isDryRunReq): its real import runs after the dry run and
  * can stop after writing values but before the status is saved.

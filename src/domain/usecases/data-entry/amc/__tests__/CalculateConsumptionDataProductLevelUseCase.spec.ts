@@ -6,7 +6,7 @@ import {
     GlassAtcVersionData,
 } from "../../../../entities/GlassAtcVersionData";
 import { GlassModule } from "../../../../entities/GlassModule";
-import { GlassUploads } from "../../../../entities/GlassUploads";
+import { ALREADY_CALCULATED_ERROR, GlassUploads } from "../../../../entities/GlassUploads";
 import {
     AMC_RAW_SUBSTANCE_CONSUMPTION_CALCULATED_STAGE_ID,
     AMR_GLASS_AMC_TEA_ATC,
@@ -146,6 +146,18 @@ describe("CalculateConsumptionDataProductLevelUseCase", () => {
             expect((await run()).error).toBe("Cannot find upload");
             expect(importProducts).not.toHaveBeenCalled();
             expect(importSubstances).not.toHaveBeenCalled();
+        });
+
+        it("the upload already has a list of calculated events, so the calculation cannot run twice", async () => {
+            const { run, importProducts, importSubstances, save, setCalculatedEventListFileId } = setup({
+                upload: { eventListFileId: "list-file", calculatedEventListFileId: "calculated-file" },
+            });
+
+            expect((await run()).error).toBe(ALREADY_CALCULATED_ERROR);
+            expect(importProducts).not.toHaveBeenCalled();
+            expect(importSubstances).not.toHaveBeenCalled();
+            expect(save).not.toHaveBeenCalled();
+            expect(setCalculatedEventListFileId).not.toHaveBeenCalled();
         });
 
         it("the list of products is empty", async () => {

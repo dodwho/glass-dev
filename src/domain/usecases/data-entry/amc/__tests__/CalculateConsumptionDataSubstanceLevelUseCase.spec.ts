@@ -2,7 +2,7 @@ import { vi } from "vitest";
 import { Future } from "../../../../entities/Future";
 import { CODE_PRODUCT_NOT_HAVE_ATC, GlassAtcVersionData } from "../../../../entities/GlassAtcVersionData";
 import { GlassModule } from "../../../../entities/GlassModule";
-import { GlassUploads } from "../../../../entities/GlassUploads";
+import { ALREADY_CALCULATED_ERROR, GlassUploads } from "../../../../entities/GlassUploads";
 import { RawSubstanceConsumptionData } from "../../../../entities/data-entry/amc/RawSubstanceConsumptionData";
 import { TrackerImportResult } from "../../../../entities/data-entry/TrackerImportResult";
 import { GlassATCRepository } from "../../../../repositories/GlassATCRepository";
@@ -144,6 +144,17 @@ describe("CalculateConsumptionDataSubstanceLevelUseCase", () => {
 
             expect((await run()).error).toBe("Cannot find upload");
             expect(importCalculations).not.toHaveBeenCalled();
+        });
+
+        it("the upload already has a list of calculated events, so the calculation cannot run twice", async () => {
+            const { run, importCalculations, save, setCalculatedEventListFileId } = setup({
+                upload: { eventListFileId: "list-file", calculatedEventListFileId: "calculated-file" },
+            });
+
+            expect((await run()).error).toBe(ALREADY_CALCULATED_ERROR);
+            expect(importCalculations).not.toHaveBeenCalled();
+            expect(save).not.toHaveBeenCalled();
+            expect(setCalculatedEventListFileId).not.toHaveBeenCalled();
         });
 
         it("the list of substance events is empty", async () => {

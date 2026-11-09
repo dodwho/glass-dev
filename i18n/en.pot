@@ -899,6 +899,12 @@ msgid ""
 "To replace it, delete the earlier upload first."
 msgstr ""
 
+msgid ""
+"Only one file can be uploaded per country and year for {{moduleName}}, and a "
+"file was already uploaded for {{period}} on {{date}} (\"{{fileName}}\", "
+"{{rows}} rows). To upload a different file, delete the earlier upload first."
+msgstr ""
+
 msgid "Could not check whether this file was already uploaded. Please try again."
 msgstr ""
 

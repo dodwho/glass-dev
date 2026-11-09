@@ -1,5 +1,6 @@
 import _ from "lodash";
 import { Future, FutureData } from "../../../entities/Future";
+import { ALREADY_CALCULATED_ERROR, hasCalculatedData } from "../../../entities/GlassUploads";
 import { Id } from "../../../entities/Ref";
 import {
     CODE_PRODUCT_NOT_HAVE_ATC,
@@ -221,6 +222,9 @@ export class CalculateConsumptionDataProductLevelUseCase {
             if (!upload?.eventListFileId) {
                 logger.error(`[${new Date().toISOString()}] Cannot find upload with id ${uploadId}`);
                 return Future.error("Cannot find upload");
+            } else if (hasCalculatedData(upload)) {
+                logger.error(`[${new Date().toISOString()}] Upload ${uploadId} already has calculated data.`);
+                return Future.error(ALREADY_CALCULATED_ERROR);
             } else {
                 return this.glassDocumentsRepository.download(upload.eventListFileId).flatMap(listFileFileBlob => {
                     return getStringFromFileBlob(listFileFileBlob).flatMap(idsList => {
