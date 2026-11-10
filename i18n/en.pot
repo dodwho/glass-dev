@@ -5,8 +5,8 @@ msgstr ""
 "Content-Type: text/plain; charset=utf-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=2; plural=(n != 1)\n"
-"POT-Creation-Date: 2026-11-09T16:39:21.138Z\n"
-"PO-Revision-Date: 2026-11-09T16:39:21.140Z\n"
+"POT-Creation-Date: 2026-11-10T00:16:38.625Z\n"
+"PO-Revision-Date: 2026-11-10T00:16:38.628Z\n"
 
 msgid "TEI Instances tab — rows with a blank \"TEIid\""
 msgstr ""
@@ -1002,6 +1002,9 @@ msgid "Error fetching user Modules"
 msgstr ""
 
 msgid "The user groups of this module could not be loaded"
+msgstr ""
+
+msgid "The import summary of this upload could not be read"
 msgstr ""
 
 msgid "Country Information"

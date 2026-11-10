@@ -7,6 +7,7 @@ import { glassColors } from "../../pages/app/themes/dhis2.theme";
 import WarningIcon from "@material-ui/icons/WarningOutlined";
 import i18n from "../../../locales";
 import { NavLink } from "react-router-dom";
+import { Cancel } from "../../../domain/entities/Future";
 import { GlassModule } from "../../../domain/entities/GlassModule";
 import { useCurrentModuleContext } from "../../contexts/current-module-context";
 import { useAppContext } from "../../contexts/app-context";
@@ -52,6 +53,8 @@ export const ModuleCard: React.FC<ModuleCardProps> = ({ period, module }) => {
     };
 
     useEffect(() => {
+        // Every request started here is cancelled when the country or period changes, including the nested one.
+        const cancels: Cancel[] = [];
         if (moduleProperties.get(module.name)?.isQuestionnaireReq) {
             const moduleCaptureAccess = currentUser.userModulesAccess.find(
                 m => m.moduleId === module.id
@@ -63,31 +66,39 @@ export const ModuleCard: React.FC<ModuleCardProps> = ({ period, module }) => {
                 (moduleCaptureAccess ? moduleCaptureAccess : false) &&
                 (orgUnitCaptureAccess ? orgUnitCaptureAccess : false);
 
-            compositionRoot.glassModules.getById(module.id).run(
-                currentModule => {
-                    compositionRoot.questionnaires
-                        .getList(currentModule, { orgUnitId, year: period }, hasCurrentUserCaptureAccess)
-                        .run(
-                            questionnairesData => {
-                                setQuestionnaires(questionnairesData);
-                            },
-                            error => snackbar.error(`${i18n.t("Error fetching questionnaires.")} ${error}`)
+            cancels.push(
+                compositionRoot.glassModules.getById(module.id).run(
+                    currentModule => {
+                        cancels.push(
+                            compositionRoot.questionnaires
+                                .getList(currentModule, { orgUnitId, year: period }, hasCurrentUserCaptureAccess)
+                                .run(
+                                    questionnairesData => {
+                                        setQuestionnaires(questionnairesData);
+                                    },
+                                    error => snackbar.error(`${i18n.t("Error fetching questionnaires.")} ${error}`)
+                                )
                         );
-                },
-                () => {
-                    snackbar.error(i18n.t("Error fetching questionnaires."));
-                }
+                    },
+                    () => {
+                        snackbar.error(i18n.t("Error fetching questionnaires."));
+                    }
+                )
             );
         }
-        compositionRoot.glassUploads.getByModuleOUPeriod(module.id, orgUnitId, period.toString()).run(
-            glassUploads => {
-                const completedUploads = glassUploads.filter(({ status }) => status === COMPLETED_STATUS);
-                setUploadsCount(completedUploads.length);
-            },
-            () => {
-                snackbar.error(i18n.t("Error fetching uploads."));
-            }
+        cancels.push(
+            compositionRoot.glassUploads.getByModuleOUPeriod(module.id, orgUnitId, period.toString()).run(
+                glassUploads => {
+                    const completedUploads = glassUploads.filter(({ status }) => status === COMPLETED_STATUS);
+                    setUploadsCount(completedUploads.length);
+                },
+                () => {
+                    snackbar.error(i18n.t("Error fetching uploads."));
+                }
+            )
         );
+
+        return () => cancels.forEach(cancel => cancel());
     }, [
         compositionRoot.glassModules,
         compositionRoot.glassUploads,

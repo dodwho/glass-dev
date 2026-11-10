@@ -26,7 +26,8 @@ export function useGlassUploadsByModuleOUPeriod(period: string, includeShared = 
         const fetchFn = includeShared
             ? compositionRoot.glassUploads.getIncludeSharedByModuleOUPeriod
             : compositionRoot.glassUploads.getByModuleOUPeriod;
-        fetchFn(moduleId, orgUnitId, period).run(
+        // Changing country or period cancels the previous request, so a slow answer cannot replace the list.
+        return fetchFn(moduleId, orgUnitId, period).run(
             uploads => setUploads({ kind: "loaded", data: uploads }),
             error => setUploads({ kind: "error", message: error })
         );

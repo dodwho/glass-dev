@@ -181,7 +181,7 @@ function setup(rows: CustomDataColumns[], lines = rows.map((_row, index) => inde
                 saved.eventListFileId = fileId;
                 return Future.success(undefined);
             },
-            getById: () => Future.success({ asyncImportSummaries: saved.summaries }),
+            getImportSummaries: () => Future.success({ asyncImportSummaries: saved.summaries }),
         } as unknown as GlassUploadsRepository,
         metadataRepository: { getD2Ids: () => Future.success([]) } as unknown as MetadataRepository,
         asyncUploadProgressRepository: progress,
@@ -366,6 +366,19 @@ describe("AsyncImportRISIndividualFungalFile", () => {
         expect(dhis2.importCalls).toBe(importCalls);
         expect(dhis2.trackedEntities.size).toBe(6);
         expect(data?.length).toBeGreaterThan(0);
+    });
+
+    it("fails, rather than report no errors, when the summaries of an already completed upload cannot be read", async () => {
+        const { repositories, run } = setup(sixRows);
+        await run();
+        Object.assign(repositories.glassUploadsRepository, {
+            getImportSummaries: () => Future.error("HTTP 500"),
+        });
+
+        const { data, error } = await run();
+
+        expect(data).toBeUndefined();
+        expect(error).toBe("HTTP 500");
     });
 });
 

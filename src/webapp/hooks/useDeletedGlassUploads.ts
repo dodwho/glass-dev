@@ -15,7 +15,7 @@ export function useDeletedGlassUploads(compositionRoot: CompositionRoot) {
     const [uploads, setUploads] = React.useState<GlassUploadsState>({ kind: "loading" });
 
     React.useEffect(() => {
-        compositionRoot.glassUploads.getDeletedByModuleOU(moduleId, orgUnitId).run(
+        return compositionRoot.glassUploads.getDeletedByModuleOU(moduleId, orgUnitId).run(
             uploads => setUploads({ kind: "loaded", data: uploads }),
             error => setUploads({ kind: "error", message: error })
         );

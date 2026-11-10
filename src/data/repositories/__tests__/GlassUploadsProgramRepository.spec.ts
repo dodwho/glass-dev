@@ -29,18 +29,27 @@ function buildEvent(overrides: { event?: string; deleted?: boolean; dataValues?:
     };
 }
 
-function buildRepository(events: ReturnType<typeof buildEvent>[]) {
+/** `files` maps a summary file path to its content; a path that is not there answers with a server error. */
+function buildRepository(events: ReturnType<typeof buildEvent>[], files: Record<string, unknown> = {}) {
     const post = vi.fn((_params: unknown, _body: { events: PostedEvent[] }) => response({ status: "OK" }));
     const get = vi.fn((_params: Record<string, unknown>) => response({ instances: events, page: 1, pageCount: 1 }));
+    const fileGet = vi.fn((path: string) =>
+        path in files
+            ? response(files[path])
+            : { getData: () => Promise.reject(new Error("HTTP 500")), cancel: () => undefined }
+    );
     const api = {
+        get: fileGet,
         tracker: {
             events: { getById: (id: string) => response(events.find(event => event.event === id)), get },
             post,
         },
     } as unknown as D2Api;
 
-    return { repository: new GlassUploadsProgramRepository(api, {} as UploadsFormDataBuilder), post, get };
+    return { repository: new GlassUploadsProgramRepository(api, {} as UploadsFormDataBuilder), post, get, fileGet };
 }
+
+const summaryPath = (event: string, dataElement: string) => `/tracker/events/${event}/dataValues/${dataElement}/file`;
 
 function postedValues(post: Mock): Record<string, string | null> {
     const [, body] = post.mock.calls[0] as [unknown, { events: PostedEvent[] }];
@@ -113,5 +122,144 @@ describe("GlassUploadsProgramRepository audit trail", () => {
                 filter: `${uploadsDHIS2Ids.moduleId}:eq:IVnpk5xiXGG`,
             })
         );
+    });
+});
+
+describe("GlassUploadsProgramRepository without summary downloads", () => {
+    const withSummaries = (event = "event000001") =>
+        buildEvent({
+            event,
+            dataValues: { [uploadsDHIS2Ids.importSummary]: "file-1", [uploadsDHIS2Ids.asyncImportSummaries]: "file-2" },
+        });
+
+    it("a status change reads and writes the upload without any summary file call", async () => {
+        const { repository, post, fileGet } = buildRepository([withSummaries()]);
+
+        await repository.setStatus("event000001", "COMPLETED").toPromise();
+
+        expect(fileGet).not.toHaveBeenCalled();
+        expect(postedValues(post)[uploadsDHIS2Ids.status]).toBe("COMPLETED");
+    });
+
+    it("a status change still works when the summary files cannot be read", async () => {
+        const { repository, post } = buildRepository([withSummaries()], {});
+
+        await expect(repository.setStatus("event000001", "COMPLETED").toPromise()).resolves.toBeUndefined();
+
+        expect(post).toHaveBeenCalledTimes(1);
+    });
+
+    it("does not touch the stored summaries when only the status changes", async () => {
+        const { repository, post } = buildRepository([withSummaries()]);
+
+        await repository.setStatus("event000001", "COMPLETED").toPromise();
+
+        const values = postedValues(post);
+        expect(values).not.toHaveProperty(uploadsDHIS2Ids.importSummary);
+        expect(values).not.toHaveProperty(uploadsDHIS2Ids.asyncImportSummaries);
+    });
+
+    it("lists uploads without downloading summaries and marks the ones that have one", async () => {
+        const { repository, fileGet } = buildRepository([
+            withSummaries("event000001"),
+            buildEvent({ event: "event000002" }),
+        ]);
+
+        const uploads = await repository
+            .getUploadsByModuleOUPeriod({ moduleId: "IVnpk5xiXGG", orgUnit: "countryOu01", period: "2024" })
+            .toPromise();
+
+        expect(fileGet).not.toHaveBeenCalled();
+        expect(uploads.map(upload => [upload.id, upload.hasImportSummary])).toEqual([
+            ["event000001", true],
+            ["event000002", false],
+        ]);
+        expect(uploads[0]?.importSummary).toBeUndefined();
+    });
+
+    it("every read of uploads (by id, by ids, by module, by submission) makes no summary call", async () => {
+        const { repository, fileGet } = buildRepository([withSummaries()]);
+
+        await repository.getById("event000001").toPromise();
+        await repository.getByIds(["event000001"]).toPromise();
+        await repository.getUploadsByModuleOU("IVnpk5xiXGG", "countryOu01").toPromise();
+        await repository.getUploadsByDataSubmission("submission1").toPromise();
+        await repository.getByDataSubmissionIds(["submission1"]).toPromise();
+        await repository.getByCorrespondingRisUploadId("event000001").toPromise();
+
+        expect(fileGet).not.toHaveBeenCalled();
+    });
+
+    it("asks DHIS2 for the period and the modules in one request, so other modules' uploads are never read", async () => {
+        const { repository, get } = buildRepository([buildEvent()]);
+
+        await repository
+            .getUploadsByModuleOUPeriod({
+                moduleId: "IVnpk5xiXGG",
+                orgUnit: "countryOu01",
+                period: "2024",
+                additionalFilters: { moduleIds: ["BVnik5xiXGJ", "IVnpk5xiXGG"], fileTypes: [] },
+            })
+            .toPromise();
+
+        expect(get).toHaveBeenCalledWith(
+            expect.objectContaining({
+                filter: `${uploadsDHIS2Ids.period}:eq:2024,${uploadsDHIS2Ids.moduleId}:in:BVnik5xiXGJ;IVnpk5xiXGG`,
+            })
+        );
+    });
+
+    it("keeps filtering by file type in the app", async () => {
+        const { repository } = buildRepository([
+            buildEvent({ event: "event000001", dataValues: { [uploadsDHIS2Ids.documentFileType]: "RIS" } }),
+            buildEvent({ event: "event000002", dataValues: { [uploadsDHIS2Ids.documentFileType]: "SAMPLE" } }),
+        ]);
+
+        const uploads = await repository
+            .getUploadsByModuleOUPeriod({
+                moduleId: "IVnpk5xiXGG",
+                orgUnit: "countryOu01",
+                period: "2024",
+                additionalFilters: { moduleIds: [], fileTypes: ["SAMPLE"] },
+            })
+            .toPromise();
+
+        expect(uploads.map(upload => upload.id)).toEqual(["event000002"]);
+    });
+
+    it("getImportSummaries reads both files of one upload", async () => {
+        const importSummary = { nonBlockingErrors: [], blockingErrors: [{ error: "bad", count: 1, lines: [2] }] };
+        const asyncImportSummaries = [{ status: "SUCCESS" }];
+        const { repository, fileGet } = buildRepository([withSummaries()], {
+            [summaryPath("event000001", uploadsDHIS2Ids.importSummary)]: importSummary,
+            [summaryPath("event000001", uploadsDHIS2Ids.asyncImportSummaries)]: asyncImportSummaries,
+        });
+
+        const summaries = await repository.getImportSummaries("event000001").toPromise();
+
+        expect(summaries).toEqual({ importSummary, asyncImportSummaries });
+        expect(fileGet).toHaveBeenCalledTimes(2);
+    });
+
+    it("getImportSummaries reads only the file an upload has", async () => {
+        const importSummary = { nonBlockingErrors: [], blockingErrors: [] };
+        const event = buildEvent({ dataValues: { [uploadsDHIS2Ids.importSummary]: "file-1" } });
+        const { repository, fileGet } = buildRepository([event], {
+            [summaryPath("event000001", uploadsDHIS2Ids.importSummary)]: importSummary,
+        });
+
+        const summaries = await repository.getImportSummaries("event000001").toPromise();
+
+        expect(summaries).toEqual({ importSummary, asyncImportSummaries: undefined });
+        expect(fileGet).toHaveBeenCalledTimes(1);
+    });
+
+    it("getImportSummaries fails when a file cannot be read, so the import server never guesses", async () => {
+        const { repository } = buildRepository([withSummaries()], {});
+        const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+        await expect(repository.getImportSummaries("event000001").toPromise()).rejects.toBe("HTTP 500");
+
+        consoleError.mockRestore();
     });
 });

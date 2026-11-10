@@ -4,7 +4,11 @@ import { Future, FutureData } from "../../domain/entities/Future";
 import { DeletionRequest, GlassUploads, GlassUploadsStatus } from "../../domain/entities/GlassUploads";
 import { Id } from "../../domain/entities/Ref";
 import { ImportSummary, ImportSummaryErrors } from "../../domain/entities/data-entry/ImportSummary";
-import { GetUploadsByModuleOuParams, GlassUploadsRepository } from "../../domain/repositories/GlassUploadsRepository";
+import {
+    GetUploadsByModuleOuParams,
+    GlassUploadsRepository,
+    UploadImportSummaries,
+} from "../../domain/repositories/GlassUploadsRepository";
 import {
     D2Api,
     D2TrackerEventSchema,
@@ -70,14 +74,36 @@ export class GlassUploadsProgramRepository implements GlassUploadsRepository {
                 return Future.error("Upload not found");
             }
 
-            return this.buildGlassUploadFromEvent(d2Event);
+            return Future.success(this.mapEventToUpload(d2Event));
         });
     }
 
     getByIds(ids: Id[], options?: { chunkSize: number }): FutureData<GlassUploads[]> {
         const { chunkSize = DEFAULT_CHUNK_SIZE } = options || {};
-        return this.getEventsIdsChunked(ids, chunkSize).flatMap(d2Events => {
-            return Future.sequential(d2Events.map(event => this.buildGlassUploadFromEvent(event)));
+        return this.getEventsIdsChunked(ids, chunkSize).map(d2Events =>
+            d2Events.map(event => this.mapEventToUpload(event))
+        );
+    }
+
+    getImportSummaries(id: Id): FutureData<UploadImportSummaries> {
+        return apiToFuture(
+            this.api.tracker.events.getById(id, {
+                fields: eventFields,
+                program: AMR_GLASS_PROE_UPLOADS_PROGRAM_ID,
+            })
+        ).flatMap((d2Event: D2TrackerEvent) => {
+            if (!d2Event) {
+                return Future.error("Upload not found");
+            }
+
+            return Future.joinObj({
+                importSummary: this.hasValue(d2Event, uploadsDHIS2Ids.importSummary)
+                    ? this.getImportSummary(d2Event.event, uploadsDHIS2Ids.importSummary)
+                    : Future.success(undefined),
+                asyncImportSummaries: this.hasValue(d2Event, uploadsDHIS2Ids.asyncImportSummaries)
+                    ? this.getAsyncImportSummaries(d2Event.event, uploadsDHIS2Ids.asyncImportSummaries)
+                    : Future.success(undefined),
+            });
         });
     }
 
@@ -123,20 +149,18 @@ export class GlassUploadsProgramRepository implements GlassUploadsRepository {
     getUploadsByModuleOUPeriod(props: GetUploadsByModuleOuParams): FutureData<GlassUploads[]> {
         const { moduleId, orgUnit, period, additionalFilters } = props;
 
-        const modulesToQuery = new Set([...(additionalFilters?.moduleIds ?? []), moduleId]);
+        const modulesToQuery = [...new Set([...(additionalFilters?.moduleIds ?? []), moduleId])];
 
+        // Two filters, comma-separated, both applied by DHIS2; the module ids are a ";"-separated "in" list.
         return this.getUploadsByFilters({
             orgUnit: orgUnit,
             orgUnitMode: "SELECTED",
-            filter: `${uploadsDHIS2Ids.period}:eq:${period}`,
+            filter: `${uploadsDHIS2Ids.period}:eq:${period},${uploadsDHIS2Ids.moduleId}:in:${modulesToQuery.join(";")}`,
         }).map(uploads =>
             uploads.filter(upload => {
                 const doNotHaveFileTypesFilters =
                     !additionalFilters?.fileTypes || additionalFilters.fileTypes.length === 0;
-                return (
-                    modulesToQuery.has(upload.module) &&
-                    (doNotHaveFileTypesFilters || additionalFilters.fileTypes.includes(upload.fileType))
-                );
+                return doNotHaveFileTypesFilters || additionalFilters.fileTypes.includes(upload.fileType);
             })
         );
     }
@@ -176,9 +200,7 @@ export class GlassUploadsProgramRepository implements GlassUploadsRepository {
         filter?: string;
         orgUnitMode?: "SELECTED" | "CHILDREN" | "DESCENDANTS" | "ACCESSIBLE" | "CAPTURE" | "ALL";
     }): FutureData<GlassUploads[]> {
-        return this.getEventsWithFilters(filters).flatMap(d2Events =>
-            Future.sequential(d2Events.map(event => this.buildGlassUploadFromEvent(event)))
-        );
+        return this.getEventsWithFilters(filters).map(d2Events => d2Events.map(event => this.mapEventToUpload(event)));
     }
 
     getByCorrespondingRisUploadId(correspondingRisUploadId: Id): FutureData<GlassUploads> {
@@ -187,9 +209,7 @@ export class GlassUploadsProgramRepository implements GlassUploadsRepository {
         }).flatMap(d2Events => {
             const event = d2Events[0];
             if (event) {
-                return this.buildGlassUploadFromEvent(event).flatMap(glassUpload => {
-                    return Future.success(glassUpload);
-                });
+                return Future.success(this.mapEventToUpload(event));
             } else {
                 return Future.error("No event found");
             }
@@ -322,25 +342,11 @@ export class GlassUploadsProgramRepository implements GlassUploadsRepository {
         });
     }
 
-    private buildGlassUploadFromEvent(event: D2TrackerEvent): FutureData<GlassUploads> {
-        const areAsyncImportSummariesPresent = getValueById(event.dataValues, uploadsDHIS2Ids.asyncImportSummaries);
-        const isImportSummariesPresent = getValueById(event.dataValues, uploadsDHIS2Ids.importSummary);
-
-        return Future.joinObj({
-            importSummary: isImportSummariesPresent
-                ? this.getImportSummary(event.event, uploadsDHIS2Ids.importSummary)
-                : Future.success(undefined),
-            asyncImportSummaries: areAsyncImportSummariesPresent
-                ? this.getAsyncImportSummaries(event.event, uploadsDHIS2Ids.asyncImportSummaries)
-                : Future.success(undefined),
-        }).map(({ importSummary, asyncImportSummaries }) => ({
-            ...this.mapEventToUpload(event),
-            importSummary: importSummary,
-            asyncImportSummaries: asyncImportSummaries,
-        }));
+    private hasValue(event: D2TrackerEvent, dataElement: Id): boolean {
+        return !!getValueById(event.dataValues, dataElement);
     }
 
-    /** Maps the event data values only; import summaries are separate files, fetched by buildGlassUploadFromEvent. */
+    /** Maps the event data values only; the import summaries are separate files, fetched by getImportSummaries. */
     private mapEventToUpload(event: D2TrackerEvent): GlassUploads {
         return {
             id: event.event,
@@ -365,6 +371,7 @@ export class GlassUploadsProgramRepository implements GlassUploadsRepository {
             eventListFileId: getValueById(event.dataValues, uploadsDHIS2Ids.eventListDocumentId) || undefined,
             calculatedEventListFileId:
                 getValueById(event.dataValues, uploadsDHIS2Ids.calculatedEventListDocumentId) || undefined,
+            hasImportSummary: this.hasValue(event, uploadsDHIS2Ids.importSummary),
             eventListDataDeleted: this.getBooleanValue(event.dataValues, uploadsDHIS2Ids.eventListDataDeleted),
             calculatedEventListDataDeleted: this.getBooleanValue(
                 event.dataValues,
