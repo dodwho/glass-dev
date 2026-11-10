@@ -121,7 +121,7 @@ async function trackedEntities(program: string, orgUnit: string, stage?: string)
     );
 }
 
-async function dataValues(dataSet: string, orgUnit: string): Promise<string[]> {
+export async function dataValues(dataSet: string, orgUnit: string): Promise<string[]> {
     const response = await get<{ dataValues?: (DataValue & Record<string, string>)[] }>(
         `dataValueSets?dataSet=${dataSet}&orgUnit=${orgUnit}&period=${testYear}`
     );
