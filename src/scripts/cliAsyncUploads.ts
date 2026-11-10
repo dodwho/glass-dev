@@ -48,8 +48,10 @@ import { TrackerDefaultRepository } from "../data/repositories/TrackerDefaultRep
 import { AsyncUploadProgressDataStoreRepository } from "../data/repositories/AsyncUploadProgressDataStoreRepository";
 import {
     findStuckAsyncUploads,
+    mayHaveCompletedImport,
     recoverInterruptedAsyncUploads,
     removeCompletedProgress,
+    splitByMaxAttempts,
 } from "../domain/usecases/data-entry/utils/AsyncUploadProgressTracker";
 import { MetadataDefaultRepository } from "../data/repositories/MetadataDefaultRepository";
 import { DataValuesDefaultRepository } from "../data/repositories/data-entry/DataValuesDefaultRepository";
@@ -106,17 +108,20 @@ async function main() {
                             trackerRepository,
                             glassAsyncUploadsRepository,
                         })
-                            .flatMap(() => getAsyncUploadsFromDatastore(glassAsyncUploadsRepository))
+                            .flatMap(() =>
+                                Future.joinObj({
+                                    asyncUploads: getAsyncUploadsFromDatastore(glassAsyncUploadsRepository),
+                                    progresses: asyncUploadProgressRepository.getAll(),
+                                })
+                            )
                             .run(
-                                asyncUploads => {
+                                ({ asyncUploads, progresses }) => {
                                     if (asyncUploads && asyncUploads.length > 0) {
-                                        const uploadIdsToSetAsyncUploadErrorStatus: Id[] = asyncUploads
-                                            .filter(upload => upload.attempts >= maxAttemptsForAsyncUploads)
-                                            .flatMap(upload => [upload.uploadId]);
-
-                                        const uploadsToContinueAsyncUpload = asyncUploads.filter(
-                                            upload => upload.attempts < maxAttemptsForAsyncUploads
-                                        );
+                                        // An upload whose import finished is never marked failed (see splitByMaxAttempts).
+                                        const {
+                                            toFail: uploadIdsToSetAsyncUploadErrorStatus,
+                                            toContinue: uploadsToContinueAsyncUpload,
+                                        } = splitByMaxAttempts(asyncUploads, progresses, maxAttemptsForAsyncUploads);
 
                                         consoleLogger.debug(
                                             `There are ${asyncUploads.length} uploads marked for being imported. ${uploadIdsToSetAsyncUploadErrorStatus.length} of them have reached the maximum number of attempts and will be marked as error`
@@ -374,32 +379,47 @@ function removeAsyncUploadByIdFromDatastore(
 }
 
 function incrementAsyncUploadsOrDeleteIfMaxAttemptAndSetErrorStatus(
-    glassAsyncUploadsRepository: GlassAsyncUploadsRepository,
-    glassUploadsRepository: GlassUploadsRepository,
+    repositories: {
+        glassAsyncUploadsRepository: GlassAsyncUploadsRepository;
+        glassUploadsRepository: GlassUploadsRepository;
+        asyncUploadProgressRepository: AsyncUploadProgressRepository;
+    },
     asyncUpload: GlassAsyncUpload,
     maxAttemptsForAsyncDeletions: number
 ): FutureData<void> {
-    const nextAttempt = asyncUpload.attempts + 1;
-    if (nextAttempt >= maxAttemptsForAsyncDeletions) {
-        consoleLogger.debug(
-            `Upload ${asyncUpload.uploadId} has reached the maximum number of attempts (${maxAttemptsForAsyncDeletions}). Setting errorAsyncUploading in upload and removing from async-uploads in Datastore.`
-        );
-        return removeAsyncUploadByIdFromDatastore(
-            glassAsyncUploadsRepository,
-            glassUploadsRepository,
+    const { glassAsyncUploadsRepository, glassUploadsRepository } = repositories;
+    const retry = () =>
+        new IncrementAsyncUploadAttemptsAndResetStatusUseCase(glassAsyncUploadsRepository).execute(
             asyncUpload.uploadId
-        ).flatMap(() => {
-            return setUploadStatus(glassUploadsRepository, asyncUpload.uploadId, "UPLOADED").flatMap(() => {
-                return new SetMultipleUploadErrorAsyncUploadingUseCase(glassUploadsRepository).execute([
-                    asyncUpload.uploadId,
-                ]);
+        );
+
+    if (asyncUpload.attempts + 1 < maxAttemptsForAsyncDeletions) return retry();
+
+    return mayHaveCompletedImport(repositories.asyncUploadProgressRepository, asyncUpload.uploadId).flatMap(
+        mayHaveCompleted => {
+            if (mayHaveCompleted) {
+                consoleLogger.error(
+                    `Upload ${asyncUpload.uploadId} has used its attempts but its import finished: it is not marked as failed and is tried again to save its final status`
+                );
+                return retry();
+            }
+
+            consoleLogger.debug(
+                `Upload ${asyncUpload.uploadId} has reached the maximum number of attempts (${maxAttemptsForAsyncDeletions}). Setting errorAsyncUploading in upload and removing from async-uploads in Datastore.`
+            );
+            return removeAsyncUploadByIdFromDatastore(
+                glassAsyncUploadsRepository,
+                glassUploadsRepository,
+                asyncUpload.uploadId
+            ).flatMap(() => {
+                return setUploadStatus(glassUploadsRepository, asyncUpload.uploadId, "UPLOADED").flatMap(() => {
+                    return new SetMultipleUploadErrorAsyncUploadingUseCase(glassUploadsRepository).execute([
+                        asyncUpload.uploadId,
+                    ]);
+                });
             });
-        });
-    } else {
-        return new IncrementAsyncUploadAttemptsAndResetStatusUseCase(glassAsyncUploadsRepository).execute(
-            asyncUpload.uploadId
-        );
-    }
+        }
+    );
 }
 
 function setFinalStatus(
@@ -727,8 +747,7 @@ function uploadDatasets(
                             `ERROR - An error occured while importing: ${error}. Incrementing attempts and setting errorAsyncUploading in upload.`
                         );
                         return incrementAsyncUploadsOrDeleteIfMaxAttemptAndSetErrorStatus(
-                            repositories.glassAsyncUploadsRepository,
-                            repositories.glassUploadsRepository,
+                            repositories,
                             asyncUpload,
                             maxAttemptsForAsyncUploads
                         ).flatMap(() => {
@@ -740,8 +759,7 @@ function uploadDatasets(
                     `ERROR - An error occured while importing: ${e}. Incrementing attempts and setting errorAsyncUploading in upload.`
                 );
                 return incrementAsyncUploadsOrDeleteIfMaxAttemptAndSetErrorStatus(
-                    repositories.glassAsyncUploadsRepository,
-                    repositories.glassUploadsRepository,
+                    repositories,
                     asyncUpload,
                     maxAttemptsForAsyncUploads
                 ).flatMap(() => {
