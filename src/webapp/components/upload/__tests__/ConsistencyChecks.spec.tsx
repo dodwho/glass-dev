@@ -43,6 +43,8 @@ type Options = {
     /** The dataset saved on the upload records (the screen shows DS1). */
     recordBatchId?: string;
     isRunningCalculation?: boolean;
+    /** AMR - Individual: a SAMPLE file alone, imported into the AMR aggregate SAMPLE data set. */
+    sampleOnly?: { realImport: FutureData<ImportSummary>; withoutUploadId?: boolean };
 };
 
 function renderStep(options: Options) {
@@ -54,20 +56,35 @@ function renderStep(options: Options) {
         setStatusFails = false,
         recordBatchId = "DS1",
         isRunningCalculation = false,
+        sampleOnly,
     } = options;
+    /** What happened, in order: "import-sample", "delete-sample", "save-errors" and "status:<upload>:<status>". */
+    const events: string[] = [];
     const primaryFile = vi.fn((..._args: unknown[]) => realImport);
-    const setStatus = vi.fn((_params: { id: string; status: GlassUploadsStatus }) =>
-        setStatusFails ? Future.error<string, void>("network error") : Future.success<void, string>(undefined)
-    );
-    const saveImportSummaryErrorsOfFiles = vi.fn((_params: unknown) => Future.success(undefined));
+    const setStatus = vi.fn((params: { id: string; status: GlassUploadsStatus }) => {
+        events.push(`status:${params.id}:${params.status}`);
+        return setStatusFails ? Future.error<string, void>("network error") : Future.success<void, string>(undefined);
+    });
+    const saveImportSummaryErrorsOfFiles = vi.fn((_params: unknown) => {
+        events.push("save-errors");
+        return Future.success(undefined);
+    });
     const deletePrimaryFile = vi.fn((..._args: unknown[]) => Future.success<ImportSummary, string>(summary()));
+    const deleteSecondaryFile = vi.fn((..._args: unknown[]) => {
+        events.push("delete-sample");
+        return Future.success<ImportSummary, string>(summary());
+    });
     const changeStep = vi.fn();
     const context = {
         compositionRoot: {
             fileSubmission: {
                 primaryFile,
-                secondaryFile: () => Future.success(secondaryRealImport),
+                secondaryFile: () => {
+                    events.push("import-sample");
+                    return sampleOnly ? sampleOnly.realImport : Future.success(secondaryRealImport);
+                },
                 deletePrimaryFile,
+                deleteSecondaryFile,
             },
             glassUploads: {
                 setStatus,
@@ -84,7 +101,7 @@ function renderStep(options: Options) {
         currentModuleAccess: {
             ...defaultModuleContextState.currentModuleAccess,
             moduleId: "AVnpk4xiXGG",
-            moduleName: "AMR",
+            moduleName: sampleOnly ? "AMR - Individual" : "AMR",
         },
     };
 
@@ -95,8 +112,8 @@ function renderStep(options: Options) {
             <ConsistencyChecks
                 changeStep={changeStep}
                 batchId="DS1"
-                primaryFile={new File(["x"], "ris.csv")}
-                secondaryFile={secondaryRealImport ? new File(["x"], "sample.csv") : null}
+                primaryFile={sampleOnly ? null : new File(["x"], "ris.csv")}
+                secondaryFile={secondaryRealImport || sampleOnly ? new File(["x"], "sample.csv") : null}
                 primaryFileImportSummary={primarySummary}
                 secondaryFileImportSummary={secondarySummary}
                 setPrimaryFileImportSummary={setPrimarySummary}
@@ -107,8 +124,10 @@ function renderStep(options: Options) {
         );
     };
 
-    localStorage.setItem("primaryUploadId", "upload-1");
-    if (secondaryRealImport) localStorage.setItem("secondaryUploadId", "upload-2");
+    if (sampleOnly) localStorage.removeItem("primaryUploadId");
+    else localStorage.setItem("primaryUploadId", "upload-1");
+    if (secondaryRealImport || (sampleOnly && !sampleOnly.withoutUploadId))
+        localStorage.setItem("secondaryUploadId", "upload-2");
     else localStorage.removeItem("secondaryUploadId");
     render(
         <AppContext.Provider value={context}>
@@ -118,7 +137,16 @@ function renderStep(options: Options) {
         </AppContext.Provider>
     );
     const continueButton = () => screen.getByRole("button", { name: /continue/i });
-    return { continueButton, primaryFile, setStatus, saveImportSummaryErrorsOfFiles, deletePrimaryFile, changeStep };
+    return {
+        continueButton,
+        primaryFile,
+        setStatus,
+        saveImportSummaryErrorsOfFiles,
+        deletePrimaryFile,
+        deleteSecondaryFile,
+        changeStep,
+        events,
+    };
 }
 
 describe("ConsistencyChecks (consistency checks step)", () => {
@@ -263,5 +291,183 @@ describe("ConsistencyChecks (consistency checks step)", () => {
 
         expect(screen.getByText("Validation rule 'R1' violated")).toBeTruthy();
         expect(screen.queryByText(/file has errors/)).toBeNull();
+    });
+});
+
+/*
+ * AMR - Individual uploads a SAMPLE file alone. It is stored in the AMR aggregate SAMPLE data set, so the same rule
+ * applies as for the AMR aggregate import above: the upload must say IMPORTED before the first value is written, or a
+ * stopped import leaves values that no delete removes (3A-04).
+ */
+describe("ConsistencyChecks (AMR - Individual SAMPLE file)", () => {
+    beforeEach(() => {
+        snackbar.error.mockReset();
+    });
+
+    it("imports the SAMPLE file and marks the upload VALIDATED when DHIS2 reports no error", async () => {
+        const { continueButton, changeStep, events } = renderStep({
+            dryRunSummary: summary(),
+            sampleOnly: { realImport: Future.success(summary()) },
+        });
+
+        await userEvent.click(continueButton());
+
+        await waitFor(() => expect(changeStep).toHaveBeenCalledWith(3));
+        expect(events).toContain("import-sample");
+        expect(events[events.length - 1]).toBe("status:upload-2:VALIDATED");
+    });
+
+    // 3A-04: before this, the upload was marked only after the import (events: import-sample, save-errors, VALIDATED).
+    it("marks the upload IMPORTED before the SAMPLE import starts, and VALIDATED after it", async () => {
+        const { continueButton, changeStep, events } = renderStep({
+            dryRunSummary: summary(),
+            sampleOnly: { realImport: Future.success(summary()) },
+        });
+
+        await userEvent.click(continueButton());
+
+        await waitFor(() => expect(changeStep).toHaveBeenCalledWith(3));
+        expect(events).toEqual([
+            "status:upload-2:IMPORTED",
+            "import-sample",
+            "save-errors",
+            "status:upload-2:VALIDATED",
+        ]);
+    });
+
+    it("marks the upload IMPORTED and stays on the step when DHIS2 reports errors after saving", async () => {
+        const { continueButton, changeStep, events } = renderStep({
+            dryRunSummary: summary(),
+            sampleOnly: { realImport: Future.success(summary({ status: "ERROR", blockingErrors: [blockingError] })) },
+        });
+
+        await userEvent.click(continueButton());
+
+        await waitFor(() => expect(events).toContain("status:upload-2:IMPORTED"));
+        expect(events).not.toContain("status:upload-2:VALIDATED");
+        expect(changeStep).not.toHaveBeenCalled();
+    });
+
+    // Not part of 3A-04, but on the same lines: the error list used to be saved on an upload with the empty id "" (the
+    // repository answers "Upload does not exist"), and together with the status write, which would lose one of the two.
+    it("saves the error list on the SAMPLE upload, before it writes the final status", async () => {
+        const { continueButton, saveImportSummaryErrorsOfFiles, events } = renderStep({
+            dryRunSummary: summary(),
+            sampleOnly: { realImport: Future.success(summary({ status: "ERROR", blockingErrors: [blockingError] })) },
+        });
+
+        await userEvent.click(continueButton());
+
+        await waitFor(() => expect(events).toContain("status:upload-2:IMPORTED"));
+        expect(saveImportSummaryErrorsOfFiles).toHaveBeenCalledWith(
+            expect.objectContaining({
+                primaryUploadId: "upload-2",
+                primaryImportSummaryErrors: { nonBlockingErrors: [], blockingErrors: [blockingError] },
+            })
+        );
+        // The first IMPORTED is the one written before the import started.
+        expect(events).toEqual([
+            "status:upload-2:IMPORTED",
+            "import-sample",
+            "save-errors",
+            "status:upload-2:IMPORTED",
+        ]);
+    });
+
+    // With one file there are no tabs, so the screen shows the first summary: the errors of the real import used to go
+    // to the hidden one, while Continue stayed disabled by them.
+    it("shows the errors DHIS2 reported for the SAMPLE file after saving", async () => {
+        const { continueButton } = renderStep({
+            dryRunSummary: summary(),
+            sampleOnly: { realImport: Future.success(summary({ status: "ERROR", blockingErrors: [blockingError] })) },
+        });
+
+        await userEvent.click(continueButton());
+
+        await waitFor(() => expect(screen.getByText("Validation rule 'R1' violated")).toBeTruthy());
+    });
+
+    it("removes what the SAMPLE import wrote, keeps the upload IMPORTED and says so when the import fails", async () => {
+        const { continueButton, deleteSecondaryFile, changeStep, events } = renderStep({
+            dryRunSummary: summary(),
+            sampleOnly: { realImport: Future.error<string, ImportSummary>("DHIS2 could not be reached") },
+        });
+
+        await userEvent.click(continueButton());
+
+        await waitFor(() =>
+            expect(screen.getByText(/some data may have been saved.*\(DHIS2 could not be reached\)/)).toBeTruthy()
+        );
+        expect(deleteSecondaryFile).toHaveBeenCalledTimes(1);
+        // IMPORTED before the import, and never set back: DHIS2 can still write the import after the app gave up
+        expect(events).toEqual(["status:upload-2:IMPORTED", "import-sample", "delete-sample"]);
+        expect(changeStep).not.toHaveBeenCalled();
+    });
+
+    it("does not start the import when the upload cannot be marked IMPORTED", async () => {
+        const { continueButton, changeStep, events } = renderStep({
+            dryRunSummary: summary(),
+            setStatusFails: true,
+            sampleOnly: { realImport: Future.success(summary()) },
+        });
+
+        await userEvent.click(continueButton());
+
+        await waitFor(() => expect(screen.getByText(/nothing was saved.*\(network error\)/)).toBeTruthy());
+        expect(events).toEqual(["status:upload-2:IMPORTED"]);
+        expect(changeStep).not.toHaveBeenCalled();
+    });
+
+    it("does not start the import, and says so, when the browser has lost the SAMPLE upload id", async () => {
+        const { continueButton, changeStep, events } = renderStep({
+            dryRunSummary: summary(),
+            sampleOnly: { realImport: Future.success(summary()), withoutUploadId: true },
+        });
+
+        await userEvent.click(continueButton());
+
+        await waitFor(() => expect(snackbar.error).toHaveBeenCalledWith(expect.stringMatching(/could not be started/)));
+        expect(events).toEqual([]);
+        expect(changeStep).not.toHaveBeenCalled();
+    });
+
+    // 3B-18: closing the tab while the import runs stops it half-way.
+    it("asks the browser to confirm leaving while the SAMPLE import runs, and stops asking when it has ended", async () => {
+        const wouldAsk = () => {
+            const event = new Event("beforeunload", { cancelable: true });
+            window.dispatchEvent(event);
+            return event.defaultPrevented;
+        };
+        let finish: (value: ImportSummary) => void = () => {};
+        const running = Future.fromComputation<string, ImportSummary>(resolve => {
+            finish = resolve;
+            return () => {};
+        });
+        const { continueButton, changeStep } = renderStep({
+            dryRunSummary: summary(),
+            sampleOnly: { realImport: running },
+        });
+        expect(wouldAsk()).toBe(false);
+
+        await userEvent.click(continueButton());
+
+        await waitFor(() => expect(wouldAsk()).toBe(true));
+        finish(summary());
+        await waitFor(() => expect(changeStep).toHaveBeenCalledWith(3));
+        expect(wouldAsk()).toBe(false);
+    });
+
+    it("does not leave the loading screen up after a failed SAMPLE import", async () => {
+        const { continueButton } = renderStep({
+            dryRunSummary: summary(),
+            sampleOnly: { realImport: Future.error<string, ImportSummary>("DHIS2 could not be reached") },
+        });
+
+        await userEvent.click(continueButton());
+
+        await waitFor(() => expect(screen.getByText(/\(DHIS2 could not be reached\)/)).toBeTruthy());
+        // MUI keeps a closed backdrop mounted and fades it out: opacity 0 at once, visibility hidden after the fade.
+        const backdrop = screen.getByText("Importing data and applying validation rules").closest(".MuiBackdrop-root");
+        expect(backdrop?.getAttribute("style")).toContain("opacity: 0");
     });
 });

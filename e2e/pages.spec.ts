@@ -47,6 +47,10 @@ async function readOnly(page: Page): Promise<string[]> {
     return pageErrors;
 }
 
+/** The app's own request for the current user and their groups (DHIS2's start-up check asks for other fields). */
+const isCurrentUserRequest = (url: URL) =>
+    url.pathname.endsWith("/api/me") && url.searchParams.get("fields")?.includes("displayName") === true;
+
 async function expectSameLook(page: Page, name: string) {
     // Some parts render after their data arrives without showing a spinner: wait until the network is quiet too.
     await page.waitForLoadState("networkidle", { timeout: 60_000 }).catch(() => undefined);
@@ -89,6 +93,41 @@ test.describe("Pages", () => {
         await expect(page.getByText(/The data could not be loaded: .*refused on purpose/).first()).toBeVisible();
         expect(pageErrors, "uncaught errors in the page").toEqual([]);
     });
+
+    test("an app that cannot start says why, and offers to reload", async ({ page }) => {
+        await readOnly(page);
+        // Only the app's own request for the current user: DHIS2's start-up check of /api/me stops the page earlier,
+        // at a plain "Login" link, before the app starts.
+        await page.route(isCurrentUserRequest, route => route.abort());
+        await page.goto("#/");
+        await expect(page.getByRole("heading", { name: "The GLASS app could not start" })).toBeVisible();
+        await expect(page.getByText(/Could not load the current user/)).toBeVisible();
+        await expect(page.getByRole("link", { name: "Reload the page" })).toBeVisible();
+    });
+
+    for (const hash of ["#/upload", "#/upload/"]) {
+        test(`a user with read but no capture access is sent away from ${hash}`, async ({ page }) => {
+            await readOnly(page);
+            // The user's own reply, without the groups that give capture access (the app reads them from `userGroups`):
+            // what is left of the module's groups is its "data visualizer" group, which only reads
+            let removed = 0;
+            await page.route(isCurrentUserRequest, async route => {
+                const response = await route.fetch();
+                const me = await response.json();
+                const kept = me.userGroups.filter((group: { name: string }) => !/data capture|admin/i.test(group.name));
+                removed = Math.max(removed, me.userGroups.length - kept.length);
+                await route.fulfill({ response, json: { ...me, userGroups: kept } });
+            });
+            await selectCountry(page, countries.Korea);
+            await clickMenuItem(page, "AMR", "Current Data Submission");
+            expect(removed, "capture groups taken out of the user's reply").toBeGreaterThan(0);
+
+            await page.goto(hash);
+            await expect(page.getByText("You don't have capture access to this page")).toBeVisible();
+            // Back on the home page (the app adds the country, module and period to its address)
+            await expect(page).toHaveURL(/#\/(\?.*)?$/);
+        });
+    }
 
     for (const [name, hash] of [
         ["User profile", "#/user-profile"],

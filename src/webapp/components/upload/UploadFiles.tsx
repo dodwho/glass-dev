@@ -30,6 +30,7 @@ import { useHistory } from "react-router-dom";
 import { Maybe } from "../../../utils/ts-utils";
 import { Id } from "../../../domain/entities/Ref";
 import { useGlassModule } from "../../hooks/useGlassModule";
+import { useWarnBeforeLeaving } from "../../hooks/useWarnBeforeLeaving";
 import { DatasetOptions, useBatchedDataSubmissions } from "./useBatchedDataSubmissions";
 
 interface UploadFilesProps {
@@ -89,6 +90,7 @@ export const UploadFiles: React.FC<UploadFilesProps> = ({
     const [isPrimaryFileValid, setIsPrimaryFileValid] = useState(false);
     const [isSecondaryFileValid, setIsSecondaryFileValid] = useState(false);
     const [importLoading, setImportLoading] = useState<boolean>(false);
+    useWarnBeforeLeaving(importLoading);
     const [loading, setLoading] = useState<boolean>(false);
     const {
         currentModuleAccess: { moduleName },

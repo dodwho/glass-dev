@@ -35,6 +35,7 @@ import { glassColors } from "../../pages/app/themes/dhis2.theme";
 import { useGlassUploadsAsyncDeletions } from "../../hooks/useGlassUploadsAsyncDeletions";
 import { getPrimaryAndSecondaryFilesToDelete } from "../../utils/getPrimaryAndSecondaryFilesToDelete";
 import { useGlassModule } from "../../hooks/useGlassModule";
+import { useWarnBeforeLeaving } from "../../hooks/useWarnBeforeLeaving";
 import { Id } from "../../../domain/entities/Ref";
 import { useQuestionnaires } from "./Questionnaires";
 import { DataSubmissionStatusTypes, EDIT_MODE_STATUSES } from "../../../domain/entities/GlassDataSubmission";
@@ -67,6 +68,7 @@ export const UploadsTableBody: React.FC<UploadsTableBodyProps> = ({
     const snackbar = useSnackbar();
 
     const [loading, setLoading] = useState<boolean>(false);
+    useWarnBeforeLeaving(loading);
     const [deleteOpen, setDeleteOpen] = React.useState(false);
     const [completeOpen, setCompleteOpen] = React.useState(false);
     const { importSummaryErrorsToShow, showImportSummaryErrors, closeImportSummaryErrors } =
@@ -318,6 +320,7 @@ export const UploadsTableBody: React.FC<UploadsTableBodyProps> = ({
                                                                     `Error deleting file, error : ${error} `
                                                                 );
                                                                 console.error(error);
+                                                                setLoading(false);
                                                             }
                                                         );
                                                 } else {
@@ -406,6 +409,7 @@ export const UploadsTableBody: React.FC<UploadsTableBodyProps> = ({
                                                     error => {
                                                         snackbar.error(`Error deleting file, error : ${error} `);
                                                         console.error(error);
+                                                        setLoading(false);
                                                     }
                                                 );
                                         }
@@ -429,6 +433,7 @@ export const UploadsTableBody: React.FC<UploadsTableBodyProps> = ({
                                     error => {
                                         snackbar.error(`Error deleting file, error : ${error} `);
                                         console.error(error);
+                                        setLoading(false);
                                     }
                                 );
                             else {

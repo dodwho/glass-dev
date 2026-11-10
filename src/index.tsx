@@ -39,12 +39,20 @@ const configI18n = ({ keyUiLocale }: { keyUiLocale: string }) => {
     document.documentElement.setAttribute("dir", isLangRTL(keyUiLocale) ? "rtl" : "ltr");
 };
 
+/**
+ * Longest wait for one request from the browser. Imports and deletions are queued and polled with short requests, so
+ * none needs this long; without a limit a request that never answers leaves the loading screen up for ever. DHIS2 may
+ * still finish what it was asked to do after the app stopped waiting.
+ */
+const BROWSER_REQUEST_TIMEOUT_MS = 5 * 60 * 1000;
+
 async function main() {
-    const baseUrl = await getBaseUrl();
+    let baseUrl = "";
 
     try {
+        baseUrl = await getBaseUrl();
         const d2 = await init({ baseUrl: baseUrl + "/api", schemas: [] });
-        const instance = new Instance({ url: baseUrl });
+        const instance = new Instance({ url: baseUrl, requestTimeoutMs: BROWSER_REQUEST_TIMEOUT_MS });
         const api = getD2APiFromInstance(instance);
         if (isDev) window.api = api;
 
