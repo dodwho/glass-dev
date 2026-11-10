@@ -115,6 +115,39 @@ export async function validateCsvHeaders(
 
 type SelectDistinctFromCsvResult<T extends string[]> = { rows: number; distinct: Map<T[number], Set<string>> };
 
+type FieldCountMismatches = { total: number; firstRows: number[] };
+
+/** Why a file with such rows is refused (FIELD_COUNT_NOTE). Rows are counted below the header, blank lines left out. */
+export function fieldCountMismatchMessage({ total, firstRows }: FieldCountMismatches): string {
+    return i18n.t(
+        "{{total}} rows have a different number of values than the header row (the first ones are rows {{rows}}, counted below the header without blank lines). A comma inside a value that is not in quotes shifts the columns. Put the value in quotes or remove the comma, then upload the file again.",
+        { total, rows: firstRows.join(", ") }
+    );
+}
+
+/**
+ * The rows of a whole delimited text (CSV, TSV, TXT) with more or fewer values than the header row (FIELD_COUNT_NOTE).
+ * For text already in memory; the delimiter is detected as the spreadsheet reader does. Rows are not kept.
+ */
+export function findFieldCountMismatches(text: string): FieldCountMismatches {
+    const mismatches: FieldCountMismatches = { total: 0, firstRows: [] };
+    Papa.parse<Record<string, string>>(text, {
+        header: true,
+        skipEmptyLines: true,
+        step: results => {
+            if (isBlankLikeRecord(results.data)) return;
+            results.errors
+                .filter(error => error.type === "FieldMismatch")
+                .forEach(error => {
+                    mismatches.total++;
+                    if (mismatches.firstRows.length < MAX_MALFORMED_ROWS_SHOWN)
+                        mismatches.firstRows.push((error.row ?? -1) + 1);
+                });
+        },
+    });
+    return mismatches;
+}
+
 /**
  * Returns the row count and distinct values for the specified columns from a CSV file.
  * Reads the entire CSV file in chunks for performance. Fails if a row has more or fewer values than the header
@@ -139,9 +172,14 @@ export async function getRowCountAndSelectDistinctFromCsv<T extends string[]>(
             chunk: (results, parser) => {
                 try {
                     consoleLogger.debug(`Processing CSV chunk with ${results.data.length} rows.`);
-                    // Blank lines are skipped here, so `row` counts the rows below the header without them.
+                    // Blank lines are skipped here, so `row` counts the rows below the header without them, and
+                    // `rowCount` (the rows of the chunks before this one) turns it into a position in this chunk.
                     results.errors
                         .filter(error => error.type === "FieldMismatch")
+                        .filter(error => {
+                            const record = results.data[(error.row ?? -1) - rowCount];
+                            return !record || !isBlankLikeRecord(record);
+                        })
                         .forEach(error => {
                             malformedRowCount++;
                             if (firstMalformedRows.length < MAX_MALFORMED_ROWS_SHOWN)
@@ -167,10 +205,7 @@ export async function getRowCountAndSelectDistinctFromCsv<T extends string[]>(
                 if (malformedRowCount > 0) {
                     reject(
                         new Error(
-                            i18n.t(
-                                "{{total}} rows have a different number of values than the header row (the first ones are rows {{rows}}, counted below the header without blank lines). A comma inside a value that is not in quotes shifts the columns. Put the value in quotes or remove the comma, then upload the file again.",
-                                { total: malformedRowCount, rows: firstMalformedRows.join(", ") }
-                            )
+                            fieldCountMismatchMessage({ total: malformedRowCount, firstRows: firstMalformedRows })
                         )
                     );
                     return;
@@ -197,6 +232,14 @@ function isBlankRecord(row: Record<string, string>): boolean {
     return values.length === 1 && values[0] === "";
 }
 
+// A record whose values are all blank: a line of spaces, or the lone "\r" a CR CR LF line ending leaves (found in
+// Sierra Leone's 2024 RIS file). It is a blank line, not a row with missing values.
+function isBlankLikeRecord(record: Record<string, unknown>): boolean {
+    return Object.values(record)
+        .flat()
+        .every(value => String(value ?? "").trim() === "");
+}
+
 // FIELD_COUNT_NOTE: PapaParse flags a record with more or fewer values than the header (FieldMismatch) but still
 // returns it, so after an unquoted comma every later value of the row sits one column to the right. The error's `row`
 // counts the data records of the whole file from 0, so with LINE_NOTE that record is on line row + 2 + the blank lines
@@ -209,7 +252,9 @@ function fieldCountMismatchLines(
     const mismatchedLines = new Set(
         errors.filter(error => error.type === "FieldMismatch").map(error => (error.row ?? -1) + leadingBlankLines + 2)
     );
-    return records.filter(({ row, line }) => mismatchedLines.has(line) && !isBlankRecord(row)).map(({ line }) => line);
+    return records
+        .filter(({ row, line }) => mismatchedLines.has(line) && !isBlankLikeRecord(row))
+        .map(({ line }) => line);
 }
 
 /**

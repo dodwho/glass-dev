@@ -1,5 +1,6 @@
 import { Blob as NodeBlob } from "node:buffer";
 import {
+    findFieldCountMismatches,
     getDateValue,
     getNumberValue,
     getRowCountAndSelectDistinctFromCsv,
@@ -232,6 +233,49 @@ describe("CSV files that are not valid UTF-8", () => {
 
         expect(result.rows).toBe(1);
         expect([...(result.distinct.get("A") ?? [])]).toEqual(["1"]);
+    });
+});
+
+// WP2-14 on text files the spreadsheet reader reads whole (.txt, .tsv: 328 of the 405 AMR uploads of 2024 and 2025).
+describe("findFieldCountMismatches", () => {
+    it("counts rows of a tab-delimited text with the wrong number of values, naming the first rows", () => {
+        // rows below the header: 1 ok, 2 short, 3 ok, (blank line), 4 long
+        const text = "A\tB\tC\n1\ta\tc\n2\tb\n3\tc\tc\n\n4\td\tc\textra\n";
+
+        expect(findFieldCountMismatches(text)).toEqual({ total: 2, firstRows: [2, 4] });
+    });
+
+    it("finds nothing in a well-formed text, in any of the line endings", () => {
+        for (const eol of ["\n", "\r\n"]) {
+            const text = ["A,B,C", '1,"x,y",c', ",,", "3,z,c"].join(eol) + eol;
+            expect(findFieldCountMismatches(text)).toEqual({ total: 0, firstRows: [] });
+        }
+    });
+
+    // Sierra Leone's 2024 RIS file ends every line with CR CR LF; the last "line" is a lone CR. It is no row.
+    it("does not take the lone carriage return of a CR CR LF line ending, or a line of spaces, for a row", () => {
+        const text = "A\tB\tC\r\r\n1\ta\tc\r\r\n2\tb\tc\r\r\n   \r\n";
+
+        expect(findFieldCountMismatches(text)).toEqual({ total: 0, firstRows: [] });
+    });
+});
+
+describe("blank-like lines in CSV files", () => {
+    const columns = [{ key: "A", type: "string" as const }];
+
+    it("are not reported as rows with the wrong number of values by the chunked read or the upload-time scan", async () => {
+        const csv = "A,B,C\r\r\n1,a,c\r\r\n2,b,c\r\r\n";
+        const blob = new NodeBlob([csv]) as unknown as Blob;
+        const reported: number[][] = [];
+
+        await parseCsvBlobInChunks(columns, blob, 100, async (_chunk, _lines, malformedLines) => {
+            reported.push(malformedLines);
+            return true;
+        });
+        const scan = await getRowCountAndSelectDistinctFromCsv(blob, ["A"]);
+
+        expect(reported.flat()).toEqual([]);
+        expect(scan.rows).toBeGreaterThanOrEqual(2);
     });
 });
 

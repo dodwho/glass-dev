@@ -7,6 +7,7 @@ import {
     Spreadsheet,
     SpreadsheetDataSource,
 } from "../../domain/repositories/SpreadsheetXlsxRepository";
+import { fieldCountMismatchMessage, findFieldCountMismatches } from "./utils/CSVUtils";
 import { decodeUtf8Strict, unreadableFileError } from "./utils/fileEncoding";
 
 // READ_OPTIONS_NOTE: we read with { raw: true } (not { cellDates: true }) so every cell is kept
@@ -30,6 +31,10 @@ export class SpreadsheetXlsxDataSource implements SpreadsheetDataSource {
 
     async readFromArrayBuffer(arrayBuffer: ArrayBuffer, fileName?: string): Async<Spreadsheet> {
         const text = decodeTextFile(arrayBuffer, fileName);
+        const mismatches = text === undefined ? undefined : findFieldCountMismatches(text);
+        if (mismatches && mismatches.total > 0) {
+            throw unreadableFileError(fileName, new Error(fieldCountMismatchMessage(mismatches)));
+        }
         try {
             const workbook = readWorkbook(arrayBuffer, text);
 

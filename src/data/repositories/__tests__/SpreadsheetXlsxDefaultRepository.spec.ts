@@ -113,6 +113,36 @@ describe("SpreadsheetXlsxDataSource read failures", () => {
     });
 });
 
+describe("SpreadsheetXlsxDataSource text files with rows of the wrong width (WP2-14)", () => {
+    it("refuses a .txt whose row has more values than the header, naming the file and the row", async () => {
+        const tsv = "COUNTRY\tYEAR\tSPECIMEN\nSLE\t2024\tURINE\nSLE\t2024\tURINE\tEXTRA\n";
+
+        await expect(
+            new SpreadsheetXlsxDataSource().readFromArrayBuffer(csvToArrayBuffer(tsv), "SLE-RIS.txt")
+        ).rejects.toThrow(
+            /^The file SLE-RIS\.txt could not be read \(1 rows have a different number of values.*rows 2,/
+        );
+    });
+
+    it("reads a text file with CR CR LF line endings, as before", async () => {
+        const tsv = "COUNTRY\tYEAR\tSPECIMEN\r\r\nSLE\t2024\tURINE\r\r\nSLE\t2024\tBLOOD\r\r\n";
+
+        const { row } = await readFirstRow(csvToArrayBuffer(tsv));
+
+        expect(row).toMatchObject({ COUNTRY: "SLE", YEAR: "2024" });
+    });
+
+    it("does not look at .xlsx workbooks", async () => {
+        const workbook = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet([["A", "B"], [1], [1, 2, 3]]), "Data");
+        const xlsx: Buffer = XLSX.write(workbook, { type: "buffer", bookType: "xlsx" });
+
+        const spreadsheet = await new SpreadsheetXlsxDataSource().readFromArrayBuffer(bytesToArrayBuffer(xlsx));
+
+        expect(spreadsheet.sheets[0]?.rows).toHaveLength(2);
+    });
+});
+
 describe("getFileLine", () => {
     // Header on line 1, data on line 2, a blank line 3, data on line 4, a row of empty cells on line 5
     // (a spreadsheet cell can hold ""), data on line 6: the rows read are those on lines 2, 4 and 6.
