@@ -395,8 +395,17 @@ export async function runAmcRecalculation(
         }
     }
 
-    // A rehearsal must not consume the DataStore flag either.
-    if (!force && !plan) await disableRecalculations(atcRepository);
+    // A rehearsal must not consume the DataStore flag either, and neither may a run with failed pairs: the flag
+    // stays on so the next scheduled run tries again (until then the countries keep their old figures).
+    if (!force && !plan) {
+        if (summary.failures.length === 0) await disableRecalculations(atcRepository);
+        else
+            consoleLogger.error(
+                `[${new Date().toISOString()}] ${summary.failures.length} of ${
+                    pairs.length
+                } pairs failed: the recalculation flag stays on, so the next run tries again`
+            );
+    }
 
     logger.success(
         `[${new Date().toISOString()}] END - AMC recalculations finished: processed=${summary.processed}, failed=${

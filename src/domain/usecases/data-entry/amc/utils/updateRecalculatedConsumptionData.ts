@@ -80,10 +80,14 @@ export function updateRecalculatedConsumptionData(
                 );
             }
             if (response.status === "ERROR") {
+                const errorReports = JSON.stringify(response.validationReport.errorReports);
                 logger.error(
-                    `[${new Date().toISOString()}] Error updating calculations of substance level updated for orgUnitId ${orgUnitId} and period ${period}: ${JSON.stringify(
-                        response.validationReport.errorReports
-                    )}`
+                    `[${new Date().toISOString()}] Error updating calculations of substance level updated for orgUnitId ${orgUnitId} and period ${period}: ${errorReports}`
+                );
+                // The pair has to count as failed, so the recalculation flag stays on and the next run tries again.
+                // Nothing is deleted: the matched events keep their old values, and a rerun completes them.
+                return Future.error(
+                    `Substance level: DHIS2 rejected the recalculated events of orgUnitId ${orgUnitId} and period ${period}: ${errorReports}`
                 );
             }
             if (response.status === "WARNING") {
@@ -102,19 +106,6 @@ export function updateRecalculatedConsumptionData(
                 .filter((id): id is Id => id !== undefined && !updatedEventIds.has(id));
 
             if (eventIdsNoRecalculated.length) {
-                // After a failed import the matched events keep their old values: deleting the unmatched ones
-                // would leave a half-updated state. A rerun completes it.
-                if (response.status === "ERROR") {
-                    logger.warn(
-                        `[${new Date().toISOString()}] Substance level: NOT deleting ${
-                            eventIdsNoRecalculated.length
-                        } unmatched events for orgUnitId ${orgUnitId} and period ${period} because the import of the recalculated rows failed: events=${eventIdsNoRecalculated.join(
-                            ","
-                        )}`
-                    );
-                    return Future.success(undefined);
-                }
-
                 if (preserveUnmatchedEvents) {
                     logger.warn(
                         `[${new Date().toISOString()}] Substance level: NOT deleting ${
@@ -172,11 +163,11 @@ function deleteNoRecalculatedEvents(
                 );
             }
             if (response.status === "ERROR") {
+                const errorReports = JSON.stringify(response.validationReport.errorReports);
                 logger.error(
-                    `[${new Date().toISOString()}] Substance level: error deleting no recalculated events: ${JSON.stringify(
-                        response.validationReport.errorReports
-                    )}`
+                    `[${new Date().toISOString()}] Substance level: error deleting no recalculated events: ${errorReports}`
                 );
+                return Future.error(`Substance level: DHIS2 refused to delete the stale events: ${errorReports}`);
             }
             if (response.status === "WARNING") {
                 logger.warn(

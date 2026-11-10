@@ -242,10 +242,13 @@ export class RecalculateConsumptionDataProductLevelForAllUseCase {
                                     );
                                 }
                                 if (response.status === "ERROR") {
+                                    const errorReports = JSON.stringify(response.validationReport.errorReports);
                                     logger.error(
-                                        `[${new Date().toISOString()}] Error updating calculations of product level updated for orgUnitId ${orgUnitId} and period ${period}: ${JSON.stringify(
-                                            response.validationReport.errorReports
-                                        )}`
+                                        `[${new Date().toISOString()}] Error updating calculations of product level updated for orgUnitId ${orgUnitId} and period ${period}: ${errorReports}`
+                                    );
+                                    // The pair has to count as failed, so the recalculation flag stays on (nothing was deleted above).
+                                    return Future.error(
+                                        `Product level: DHIS2 rejected the recalculated events of orgUnitId ${orgUnitId} and period ${period}: ${errorReports}`
                                     );
                                 }
 
@@ -300,11 +303,11 @@ export class RecalculateConsumptionDataProductLevelForAllUseCase {
                         );
                     }
                     if (response.status === "ERROR") {
+                        const errorReports = JSON.stringify(response.validationReport.errorReports);
                         logger.error(
-                            `[${new Date().toISOString()}] Product level: error deleting no recalculated events=${JSON.stringify(
-                                response.validationReport.errorReports
-                            )}`
+                            `[${new Date().toISOString()}] Product level: error deleting no recalculated events=${errorReports}`
                         );
+                        return Future.error(`Product level: DHIS2 refused to delete the stale events: ${errorReports}`);
                     }
                     if (response.status === "WARNING") {
                         logger.warn(

@@ -9,7 +9,7 @@ import { AMCProductDataDefaultRepository } from "../data/repositories/data-entry
 import { GlassATCDefaultRepository } from "../data/repositories/GlassATCDefaultRepository";
 import { AMCSubstanceDataDefaultRepository } from "../data/repositories/data-entry/AMCSubstanceDataDefaultRepository";
 import { GlassModuleDefaultRepository } from "../data/repositories/GlassModuleDefaultRepository";
-import { disableRecalculations, runAmcRecalculation } from "./commands/amcRecalculate";
+import { runAmcRecalculation } from "./commands/amcRecalculate";
 import { buildPeriodRange, fetchAmcCountries, findOrgUnitsWithAmcData } from "./commands/resolveAmcScope";
 import consoleLogger from "../utils/consoleLogger";
 
@@ -193,8 +193,7 @@ async function main() {
                 }
             } catch (err) {
                 // Only a setup-level failure reaches here; per-pair failures are collected in the
-                // summary above. Release the DataStore flag so a scheduled run is not left armed.
-                if (!args.force) await disableRecalculations(atcRepository).catch(() => undefined);
+                // summary above. The DataStore flag is left as it is, so the next scheduled run tries again.
                 consoleLogger.error(
                     `[${new Date().toISOString()}] AMC recalculations stopped with error: ${err}. Please restart.`
                 );

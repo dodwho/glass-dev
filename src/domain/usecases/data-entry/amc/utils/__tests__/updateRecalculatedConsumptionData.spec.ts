@@ -164,17 +164,35 @@ describe("updateRecalculatedConsumptionData", () => {
     });
 
     // A failed import leaves the stored events on their old values: deleting the unmatched ones then would leave a
-    // half-updated state. Nothing is deleted, and a rerun completes the recalculation.
-    it("deletes nothing when the import of the recalculated rows failed", async () => {
+    // half-updated state. Nothing is deleted, the pair fails (so the recalculation flag stays on), and a rerun
+    // completes the recalculation.
+    it("fails the pair and deletes nothing when the import of the recalculated rows failed", async () => {
         const { run, deleteCalculatedSubstanceConsumptionDataById } = setup("ERROR");
 
-        await run({
-            next: [row("J01CA04")],
-            current: [stored("J01CA04", "evt1"), stored("J01OLD01", "evt-old")],
-            allowCreation: true,
-        });
+        await expect(
+            run({
+                next: [row("J01CA04")],
+                current: [stored("J01CA04", "evt1"), stored("J01OLD01", "evt-old")],
+                allowCreation: true,
+            })
+        ).rejects.toThrow(/DHIS2 rejected the recalculated events/);
 
         expect(deleteCalculatedSubstanceConsumptionDataById).not.toHaveBeenCalled();
+    });
+
+    it("fails the pair when DHIS2 refuses to delete the stale events", async () => {
+        const { run, deleteCalculatedSubstanceConsumptionDataById } = setup();
+        deleteCalculatedSubstanceConsumptionDataById.mockReturnValue(
+            Future.success({ ...okResult(), status: "ERROR" as const })
+        );
+
+        await expect(
+            run({
+                next: [row("J01CA04")],
+                current: [stored("J01CA04", "evt1"), stored("J01OLD01", "evt-old")],
+                allowCreation: true,
+            })
+        ).rejects.toThrow(/refused to delete the stale events/);
     });
 
     it("still deletes the unmatched events after an import with warnings (the rows were saved)", async () => {
