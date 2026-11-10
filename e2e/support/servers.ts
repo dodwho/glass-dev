@@ -47,10 +47,14 @@ type CycleOptions = {
     fakeUploadIds?: string[];
     /** False when the test expects some of its uploads to still be queued after the cycle (it checks that itself). */
     expectQueueEmptied?: boolean;
+    /** Makes every save of the final status VALIDATED fail once the import has finished (see request-probe.cjs). */
+    failFinalStatus?: boolean;
+    /** Exit code the cycle must end with: 1 when the test makes the server fail on purpose. */
+    expectedExitCode?: number;
 };
 
 export async function runServerCycle(server: keyof typeof servers, testInfo: TestInfo, options: CycleOptions = {}) {
-    const { fakeUploadIds = [], expectQueueEmptied = true } = options;
+    const { fakeUploadIds = [], expectQueueEmptied = true, failFinalStatus = false, expectedExitCode = 0 } = options;
     if (!writesAllowed()) throw new Error("Batch servers write to DHIS2: run with E2E_ALLOW_WRITES=1 against DEV");
     const { script, queue } = servers[server];
 
@@ -64,10 +68,22 @@ export async function runServerCycle(server: keyof typeof servers, testInfo: Tes
     const env: NodeJS.ProcessEnv = { ...process.env, REACT_APP_DHIS2_BASE_URL: getInstance().url };
     otherInstanceTokens.forEach(name => delete env[name]);
 
+    // E2E_REQUEST_LOG (a folder) records every request of the server, one file per cycle; the probe is also needed to fail on purpose.
+    const probe = path.join(__dirname, "request-probe.cjs");
+    const useProbe = Boolean(process.env.E2E_REQUEST_LOG) || failFinalStatus;
+    if (process.env.E2E_REQUEST_LOG) {
+        env.E2E_PROBE_LOG = path.join(
+            process.env.E2E_REQUEST_LOG,
+            `${server}-${new Date().toISOString().replace(/[:.]/g, "-")}.log`
+        );
+    }
+    if (failFinalStatus) env.E2E_PROBE_FAIL_FINAL_STATUS = "1";
+
     const output: string[] = [];
     const tsNode = path.join(serverRoot, "node_modules", "ts-node", "dist", "bin.js");
     const exitCode = await new Promise<number | null>((resolve, reject) => {
-        const child = spawn(serverNode, [tsNode, "--transpile-only", script], { cwd: serverRoot, env });
+        const nodeArgs = [...(useProbe ? ["--require", probe] : []), tsNode, "--transpile-only", script];
+        const child = spawn(serverNode, nodeArgs, { cwd: serverRoot, env });
         child.stdout.on("data", chunk => output.push(String(chunk)));
         child.stderr.on("data", chunk => output.push(String(chunk)));
         child.on("error", reject);
@@ -75,7 +91,7 @@ export async function runServerCycle(server: keyof typeof servers, testInfo: Tes
     });
     await testInfo.attach(`${server}-server.log`, { body: output.join(""), contentType: "text/plain" });
 
-    expect(exitCode, `${server} server exit code (log attached)`).toBe(0);
+    expect(exitCode, `${server} server exit code (log attached)`).toBe(expectedExitCode);
     if (!expectQueueEmptied) return;
     const left = (await getQueue(queue)).filter(item => testUploads.has(item.uploadId));
     expect(left, `${queue}: test uploads still queued after one cycle`).toEqual([]);

@@ -29,6 +29,7 @@ const uploadFields = {
     period: "BXvUeQEf9bT",
     moduleId: "NKDNpVn5FJA",
     calculatedEventList: "jkQyTqUonDr",
+    errorAsyncUploading: "O7EFyS16DBg",
 };
 const yearWindow = (after: string, before: string) => `${after}=${testYear}-01-01&${before}=${testYear}-12-31`;
 
