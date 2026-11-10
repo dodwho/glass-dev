@@ -4,6 +4,7 @@ import { FutureData } from "../../../entities/Future";
 import { PATHOGEN_ANTIBIOTIC_MAP } from "../../../entities/GlassModule";
 import { Id } from "../../../entities/Ref";
 import { Maybe } from "../../../../utils/ts-utils";
+import { checkFieldCount } from "../utils/checkFieldCount";
 import { checkSpecimenPathogenFromDataColumns } from "../utils/checkSpecimenPathogen";
 import { checkFungalPathogenAntifungal } from "./checkFungalPathogenAntifungal";
 import { checkValuesAgainstProgramMetadata, ProgramFieldMetadata } from "./checkValuesAgainstProgramMetadata";
@@ -26,13 +27,14 @@ export type RISIndividualFungalValidationContext = {
  * Each row is checked on its own, so a file can be validated in chunks; `lines[i]` is the file line of `rows[i]`.
  */
 export function validateRISIndividualFungalRows(
-    { rows, lines }: FileRows,
+    { rows, lines, malformedLines }: FileRows,
     context: RISIndividualFungalValidationContext
 ): FutureData<ConsistencyError[]> {
     const { countryCode, period, programStageId, programMetadata, specimenPathogen } = context;
 
     return runCustomValidations(rows, countryCode, period, lines).map(customValidation =>
         mergeConsistencyErrors(
+            checkFieldCount(malformedLines),
             customValidation.blockingErrors,
             checkValuesAgainstProgramMetadata(
                 rows,

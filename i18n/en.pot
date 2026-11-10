@@ -5,8 +5,8 @@ msgstr ""
 "Content-Type: text/plain; charset=utf-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=2; plural=(n != 1)\n"
-"POT-Creation-Date: 2026-11-10T09:58:41.090Z\n"
-"PO-Revision-Date: 2026-11-10T09:58:41.091Z\n"
+"POT-Creation-Date: 2026-11-10T10:11:03.530Z\n"
+"PO-Revision-Date: 2026-11-10T10:11:03.533Z\n"
 
 msgid "TEI Instances tab — rows with a blank \"TEIid\""
 msgstr ""
@@ -117,6 +117,13 @@ msgstr ""
 msgid "The file {{fileName}} could not be read ({{reason}})"
 msgstr ""
 
+msgid ""
+"{{total}} rows have a different number of values than the header row (the "
+"first ones are rows {{rows}}, counted below the header without blank "
+"lines). A comma inside a value that is not in quotes shifts the columns. "
+"Put the value in quotes or remove the comma, then upload the file again."
+msgstr ""
+
 msgid "An unknown validation error occurred"
 msgstr ""
 
@@ -148,6 +155,12 @@ msgid "Invalid strata values selected. TOT / GLOB values must not overlap"
 msgstr ""
 
 msgid "The AST results provided are not valid (they are all empty)"
+msgstr ""
+
+msgid ""
+"These rows have a different number of values than the header row. A comma "
+"inside a value that is not in quotes shifts the columns. Put the value in "
+"quotes or remove the comma, then upload the file again."
 msgstr ""
 
 msgid "{{column}} must be a whole number 0 or higher, such as 0, 25 or 1,234"

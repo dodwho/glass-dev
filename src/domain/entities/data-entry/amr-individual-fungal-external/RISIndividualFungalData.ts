@@ -11,8 +11,11 @@ export interface CustomDataElementNumber {
 
 export type CustomDataColumns = (CustomDataElementString | CustomDataElementNumber)[];
 
-/** Rows of a file with the file line each one was read from (line 1 is the header): lines[i] belongs to rows[i]. */
-export type FileRows = { rows: CustomDataColumns[]; lines: number[] };
+/**
+ * Rows of a file with the file line each one was read from (line 1 is the header): lines[i] belongs to rows[i].
+ * `malformedLines` (CSV only) are the lines among them with more or fewer values than the header row.
+ */
+export type FileRows = { rows: CustomDataColumns[]; lines: number[]; malformedLines?: number[] };
 
 /**
  * Pairs each item with its file line. A missing line becomes 0 instead of throwing: callers run inside Future

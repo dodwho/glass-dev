@@ -147,6 +147,78 @@ describe("parseCsvBlobInChunks", () => {
             expect((await getRowCountAndSelectDistinctFromCsv(blob, ["A"])).rows).toBe(rowCount);
         });
     });
+
+    // WP2-14: an unquoted comma gives a row one value too many, and the values after it shift one column.
+    describe("rows with the wrong number of values", () => {
+        const columns = [
+            { key: "A", type: "string" as const },
+            { key: "B", type: "string" as const },
+            { key: "C", type: "string" as const },
+        ];
+
+        async function readBatches(csv: string, chunkSize: number) {
+            const blob = new NodeBlob([csv]) as unknown as Blob;
+            const batches: Array<{ lines: number[]; malformedLines: number[] }> = [];
+            await parseCsvBlobInChunks<Array<{ value: unknown }>>(
+                columns,
+                blob,
+                chunkSize,
+                async (_chunk, lines, malformedLines) => {
+                    batches.push({ lines, malformedLines });
+                    return true;
+                }
+            );
+            return batches;
+        }
+
+        it("reports the line of a row with too few or too many values, not of a blank line", async () => {
+            // line 2 ok, 3 short, 4 blank, 5 long (an unquoted comma in "Cote d'Ivoire, Rep."), 6 quoted comma ok
+            const csv = 'A,B,C\n1,x,c\n2,y\n\n3,"Cote d\'Ivoire, Rep.",c,extra\n4,"y,z",c\n5,z,c\n';
+
+            const batches = await readBatches(csv, 100);
+
+            expect(batches).toEqual([{ lines: [2, 3, 5, 6, 7], malformedLines: [3, 5] }]);
+        });
+
+        it("gives each batch of rows the malformed lines that belong to it, with blank lines above the header", async () => {
+            // Two blank lines, header on line 3; data on lines 4-9; lines 5 and 8 are short.
+            const csv = "\n\nA,B,C\n1,a,c\n2,b\n3,c,c\n4,d,c\n5,e\n6,f,c\n";
+
+            const batches = await readBatches(csv, 2);
+
+            expect(batches).toEqual([
+                { lines: [4, 5], malformedLines: [5] },
+                { lines: [6, 7], malformedLines: [] },
+                { lines: [8, 9], malformedLines: [8] },
+            ]);
+        });
+
+        it("reports nothing for a well-formed file", async () => {
+            const batches = await readBatches("A,B,C\n1,a,c\n,,\n3,c,c\n", 100);
+
+            expect(batches).toEqual([{ lines: [2, 3, 4], malformedLines: [] }]);
+        });
+    });
+});
+
+describe("getRowCountAndSelectDistinctFromCsv (upload-time check)", () => {
+    const toBlob = (csv: string) => new NodeBlob([csv]) as unknown as Blob;
+
+    it("refuses a CSV with rows of the wrong width, counting them and naming the first rows", async () => {
+        // Below the header, without the blank line: row 2 is short, row 4 is long.
+        const csv = "A,B,C\n1,a,c\n2,b\n\n3,c,c\n4,d,c,extra\n";
+
+        await expect(getRowCountAndSelectDistinctFromCsv(toBlob(csv), ["A"])).rejects.toThrow(
+            /^2 rows have a different number of values than the header row \(the first ones are rows 2, 4,/
+        );
+    });
+
+    it("still reads a well-formed CSV", async () => {
+        const result = await getRowCountAndSelectDistinctFromCsv(toBlob("A,B,C\n1,a,c\n\n2,b,c\n"), ["A"]);
+
+        expect(result.rows).toBe(2);
+        expect([...(result.distinct.get("A") ?? [])]).toEqual(["1", "2"]);
+    });
 });
 
 function row(value: unknown): Row<string> {

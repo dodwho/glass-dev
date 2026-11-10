@@ -144,8 +144,8 @@ export class RISIndividualFungalDataCSVDefaultRepository implements RISIndividua
     ): FutureData<void> {
         if (isCsvFile(blob)) {
             return Future.fromPromise(
-                parseCsvBlobInChunks<CustomDataColumns>(dataColumns, blob, chunkSize, (rows, lines) =>
-                    onChunk({ rows, lines }).toPromise()
+                parseCsvBlobInChunks<CustomDataColumns>(dataColumns, blob, chunkSize, (rows, lines, malformedLines) =>
+                    onChunk({ rows, lines, malformedLines }).toPromise()
                 )
             );
         } else {

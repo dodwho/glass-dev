@@ -2,9 +2,11 @@ import Papa from "papaparse";
 import { Readable } from "stream";
 import * as XLSX from "xlsx";
 import { Row } from "../../../domain/repositories/SpreadsheetXlsxRepository";
+import i18n from "../../../locales";
 import consoleLogger from "../../../utils/consoleLogger";
 
 const CSV_DEFAULT_CHUNK_SIZE = 5000;
+const MAX_MALFORMED_ROWS_SHOWN = 10;
 
 export function getTextValue(row: Row<string>, column: string): string {
     return row[column] || "";
@@ -114,7 +116,8 @@ type SelectDistinctFromCsvResult<T extends string[]> = { rows: number; distinct:
 
 /**
  * Returns the row count and distinct values for the specified columns from a CSV file.
- * Reads the entire CSV file in chunks for performance.
+ * Reads the entire CSV file in chunks for performance. Fails if a row has more or fewer values than the header
+ * row (FIELD_COUNT_NOTE), naming the first ones: this is the upload-time check, so such a file is refused when chosen.
  */
 export async function getRowCountAndSelectDistinctFromCsv<T extends string[]>(
     fileOrBlob: File | Blob,
@@ -123,6 +126,8 @@ export async function getRowCountAndSelectDistinctFromCsv<T extends string[]>(
     return new Promise<SelectDistinctFromCsvResult<T>>((resolve, reject) => {
         const result = new Map(columns.map(col => [col, new Set<string>()])) as Map<T[number], Set<string>>;
         let rowCount = 0;
+        let malformedRowCount = 0;
+        const firstMalformedRows: number[] = [];
         const readable = createReadableInput(fileOrBlob);
 
         Papa.parse<Record<string, string>>(readable, {
@@ -132,6 +137,14 @@ export async function getRowCountAndSelectDistinctFromCsv<T extends string[]>(
             chunk: (results, parser) => {
                 try {
                     consoleLogger.debug(`Processing CSV chunk with ${results.data.length} rows.`);
+                    // Blank lines are skipped here, so `row` counts the rows below the header without them.
+                    results.errors
+                        .filter(error => error.type === "FieldMismatch")
+                        .forEach(error => {
+                            malformedRowCount++;
+                            if (firstMalformedRows.length < MAX_MALFORMED_ROWS_SHOWN)
+                                firstMalformedRows.push((error.row ?? -1) + 1);
+                        });
                     for (const row of results.data) {
                         rowCount++;
                         for (const col of columns) {
@@ -149,6 +162,17 @@ export async function getRowCountAndSelectDistinctFromCsv<T extends string[]>(
             },
             complete: () => {
                 consoleLogger.debug(`Completed processing CSV file with ${rowCount} rows.`);
+                if (malformedRowCount > 0) {
+                    reject(
+                        new Error(
+                            i18n.t(
+                                "{{total}} rows have a different number of values than the header row (the first ones are rows {{rows}}, counted below the header without blank lines). A comma inside a value that is not in quotes shifts the columns. Put the value in quotes or remove the comma, then upload the file again.",
+                                { total: malformedRowCount, rows: firstMalformedRows.join(", ") }
+                            )
+                        )
+                    );
+                    return;
+                }
                 resolve({
                     rows: rowCount,
                     distinct: result,
@@ -171,6 +195,21 @@ function isBlankRecord(row: Record<string, string>): boolean {
     return values.length === 1 && values[0] === "";
 }
 
+// FIELD_COUNT_NOTE: PapaParse flags a record with more or fewer values than the header (FieldMismatch) but still
+// returns it, so after an unquoted comma every later value of the row sits one column to the right. The error's `row`
+// counts the data records of the whole file from 0, so with LINE_NOTE that record is on line row + 2 + the blank lines
+// above the header. A blank line is a record of one empty value: it is dropped, not an error.
+function fieldCountMismatchLines(
+    errors: Papa.ParseError[],
+    records: Array<{ row: Record<string, string>; line: number }>,
+    leadingBlankLines: number
+): number[] {
+    const mismatchedLines = new Set(
+        errors.filter(error => error.type === "FieldMismatch").map(error => (error.row ?? -1) + leadingBlankLines + 2)
+    );
+    return records.filter(({ row, line }) => mismatchedLines.has(line) && !isBlankRecord(row)).map(({ line }) => line);
+}
+
 /**
  * Blank lines (and a byte order mark) at the top of the file, before the header. With skipEmptyLines: false PapaParse
  * would take the first of them as the header, so they are cut off before parsing and counted as lines (LINE_NOTE).
@@ -188,13 +227,18 @@ export async function parseCsvBlobInChunks<T>(
     dataColumns: Array<{ key: string; type: "string" | "number" }>,
     fileOrBlob: Blob | File,
     chunkSize = CSV_DEFAULT_CHUNK_SIZE,
-    /** Callback to process each chunk; lines[i] is the file line of chunk[i]. Return false to stop processing following chunks */
-    onChunk: (chunk: T[], lines: number[]) => Promise<boolean>
+    /**
+     * Callback to process each chunk; lines[i] is the file line of chunk[i], malformedLines the lines among them with
+     * more or fewer values than the header (FIELD_COUNT_NOTE). Return false to stop processing following chunks
+     */
+    onChunk: (chunk: T[], lines: number[], malformedLines: number[]) => Promise<boolean>
 ): Promise<void> {
     consoleLogger.debug(`Starting to parse CSV in chunks of size ${chunkSize}.`);
     return new Promise<void>((resolve, reject) => {
         let currentChunk: T[] = [];
         let currentLines: number[] = [];
+        let currentMalformedLines: number[] = [];
+        let leadingBlankLines = 0;
         let recordCount = 0;
         let shouldContinue = true;
         // Terminal state: set once the stream is finished for good — because onChunk asked to
@@ -217,7 +261,11 @@ export async function parseCsvBlobInChunks<T>(
                 const linesToProcess = currentLines.slice(0, chunkSize);
                 currentChunk = currentChunk.slice(chunkSize);
                 currentLines = currentLines.slice(chunkSize);
-                shouldContinue = await onChunk(chunkToProcess, linesToProcess);
+                // Lines grow with the rows, so the malformed lines of this batch are those up to its last line.
+                const lastLine = linesToProcess[linesToProcess.length - 1] ?? 0;
+                const malformedLinesToProcess = currentMalformedLines.filter(line => line <= lastLine);
+                currentMalformedLines = currentMalformedLines.filter(line => line > lastLine);
+                shouldContinue = await onChunk(chunkToProcess, linesToProcess, malformedLinesToProcess);
             }
         };
 
@@ -228,6 +276,7 @@ export async function parseCsvBlobInChunks<T>(
             beforeFirstChunk: text => {
                 const { blankLines, rest } = splitLeadingBlankLines(text);
                 recordCount = blankLines;
+                leadingBlankLines = blankLines;
                 return rest;
             },
             chunk: async (results, parser) => {
@@ -238,6 +287,9 @@ export async function parseCsvBlobInChunks<T>(
                     // Number every record, blank ones included, then keep only the non-blank rows (LINE_NOTE).
                     const numberedRecords = results.data.map(row => ({ row, line: ++recordCount + 1 }));
                     const keptRecords = numberedRecords.filter(({ row }) => !isBlankRecord(row));
+                    currentMalformedLines.push(
+                        ...fieldCountMismatchLines(results.errors, numberedRecords, leadingBlankLines)
+                    );
 
                     // Transform CSV rows to the desired format
                     consoleLogger.debug(`Transforming CSV rows according to dataColumns specification.`);

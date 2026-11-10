@@ -151,7 +151,7 @@ class FakeProgressRepository implements AsyncUploadProgressRepository {
     }
 }
 
-function setup(rows: CustomDataColumns[], lines = rows.map((_row, index) => index + 2)) {
+function setup(rows: CustomDataColumns[], lines = rows.map((_row, index) => index + 2), malformedLines: number[] = []) {
     const dhis2 = new FakeDhis2();
     const progress = new FakeProgressRepository();
     const saved: { summaries?: ImportSummary[]; eventListFileId?: Id } = {};
@@ -165,6 +165,9 @@ function setup(rows: CustomDataColumns[], lines = rows.map((_row, index) => inde
                         : onChunk({
                               rows: rows.slice(start, start + chunkSize),
                               lines: lines.slice(start, start + chunkSize),
+                              malformedLines: malformedLines.filter(line =>
+                                  lines.slice(start, start + chunkSize).includes(line)
+                              ),
                           }).flatMap((next: boolean) => (next ? run(start + chunkSize) : Future.success(undefined)));
                 return run(0);
             },
@@ -238,6 +241,24 @@ describe("AsyncImportRISIndividualFungalFile", () => {
         expect(dhis2.importCalls).toBe(0);
         expect(progress.records.size).toBe(0);
         expect(data?.[0]?.blockingErrors).toEqual([expect.objectContaining({ count: 2, lines: [2, 4] })]);
+    });
+
+    // WP2-14: rows with more or fewer values than the header hold shifted values, so the file is blocked whole.
+    it("sends nothing when rows have the wrong number of values, and reports their lines across chunks", async () => {
+        // Chunks of 2 rows by line: [2,3] [4,5] [6,7]; the malformed lines 3 and 6 sit in different chunks.
+        const { dhis2, saved, run } = setup(sixRows, undefined, [3, 6]);
+
+        const { data } = await run();
+
+        expect(dhis2.importCalls).toBe(0);
+        expect(saved.eventListFileId).toBeUndefined();
+        expect(data?.[0]?.blockingErrors).toEqual([
+            expect.objectContaining({
+                error: expect.stringContaining("different number of values"),
+                count: 2,
+                lines: [3, 6],
+            }),
+        ]);
     });
 
     // A file that reads as zero rows used to finish as VALIDATED with nothing imported (WP2-16).
