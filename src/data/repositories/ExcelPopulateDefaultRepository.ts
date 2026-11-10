@@ -157,10 +157,12 @@ export class ExcelPopulateDefaultRepository extends ExcelRepository {
 
         const { startCell: destination = cell } = mergedCells.find(range => range.hasCell(cell)) ?? {};
 
-        if (!!value && !isNaN(Number(value))) {
-            destination.value(Number(value));
-        } else if (String(value).startsWith("=")) {
-            destination.formula(String(value));
+        // CELL_VALUE_NOTE: the values written here are data (DHIS2 values, ids, dates), so a value is never turned into
+        // a formula because of how it starts: text such as "=1+1" stays text. The one formula is the template's own
+        // lookup of an id written as "_<id>", which names a defined name of the workbook.
+        const number = toCellNumber(value);
+        if (number !== undefined) {
+            destination.value(number);
         } else if (definedName) {
             destination.formula(`=${definedName}`);
         } else {
@@ -436,6 +438,19 @@ function getValue(cell: Cell): ExcelValue | undefined {
     }
 
     return typeof value === "string" ? normalizeCellText(value) : value;
+}
+
+// A string is written as a number only if it is a plain decimal number that the number holds exactly. "00123" and
+// "1e5" are text (a number would drop the leading zeros or rewrite the digits), and so is an id of more than 15
+// digits (a number keeps about 15, so "123456789012345678" would come back as 123456789012345680).
+const PLAIN_NUMBER = /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/;
+const MAX_EXACT_DIGITS = 15;
+
+export function toCellNumber(value: string | number | boolean): number | undefined {
+    if (typeof value !== "string") return !!value && !isNaN(Number(value)) ? Number(value) : undefined;
+
+    const digits = value.replace(/\D/g, "").replace(/^0+/, "");
+    return PLAIN_NUMBER.test(value) && digits.length <= MAX_EXACT_DIGITS ? Number(value) : undefined;
 }
 
 /* xlsx-populate returns cell text as stored in the file, where Excel escapes characters as `_xHHHH_`
