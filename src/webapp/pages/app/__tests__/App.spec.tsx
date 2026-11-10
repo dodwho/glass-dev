@@ -16,7 +16,6 @@ const startup = vi.hoisted(() => ({
     validateModules: undefined as unknown as () => unknown,
 }));
 
-vi.mock("libsodium-wrappers", () => ({ default: { ready: Promise.resolve() } }));
 vi.mock("../../../../app-config", () => ({ appConfig: { appKey: "glass" } }));
 vi.mock("../../Router", () => ({ Router: () => <div>Landing page</div> }));
 vi.mock("../../../../CompositionRoot", () => ({

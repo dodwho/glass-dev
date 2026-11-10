@@ -28,7 +28,7 @@ import { GlassATCRepository } from "../../repositories/GlassATCRepository";
 import { ListGlassATCLastVersionKeysByYear } from "../../entities/GlassAtcVersionData";
 import { TrackerEvent } from "../../entities/TrackedEntityInstance";
 import { EGASP_PROGRAM_ID } from "../../entities/GlassMetadataReferences";
-import sodium from "libsodium-wrappers";
+import { getPatientIdEncryptor, PatientIdEncryptor } from "./egasp/patientIdEncryptor";
 import { EncryptionData } from "../../entities/EncryptionData";
 import { ATC_VERSION_DATA_ELEMENT_ID } from "../../entities/GlassMetadataReferences";
 
@@ -300,7 +300,10 @@ export class ImportBLTemplateEventProgram {
             if (programId === AMC_RAW_SUBSTANCE_CONSUMPTION_PROGRAM_ID) {
                 return this.buildEventsPayloadForAMCSubstances(dataPackage);
             }
-            return Future.success(this.mapDataPackageToD2TrackerEvents(dataPackage, undefined, encryptionData));
+            if (!encryptionData) return Future.success(this.mapDataPackageToD2TrackerEvents(dataPackage));
+            return getPatientIdEncryptor(encryptionData).map(encryptPatientId =>
+                this.mapDataPackageToD2TrackerEvents(dataPackage, undefined, encryptPatientId)
+            );
         } else if (action === "DELETE") {
             return Future.joinObj({
                 events: eventListFileId ? this.getEventsFromListFileId(eventListFileId) : Future.success([]),
@@ -342,7 +345,7 @@ export class ImportBLTemplateEventProgram {
     mapDataPackageToD2TrackerEvents(
         dataPackage: DataPackage,
         atcVersionKeysByYear?: ListGlassATCLastVersionKeysByYear,
-        encryptionData?: EncryptionData
+        encryptPatientId?: PatientIdEncryptor
     ): TrackerEvent[] {
         return dataPackage.dataEntries.map(
             ({ group, orgUnit, period, attribute, dataValues, dataForm, coordinate }, index) => {
@@ -376,11 +379,10 @@ export class ImportBLTemplateEventProgram {
 
                             const patientId = el.value.toString();
 
-                            if (!encryptionData) {
+                            if (!encryptPatientId) {
                                 throw new Error("Encryption data is required for encrypting patient id, not found");
                             }
-                            const encryptedPatientId = this.encryptString(encryptionData, patientId);
-                            return { ...el, value: encryptedPatientId };
+                            return { ...el, value: encryptPatientId(patientId) };
                         }
 
                         return { ...el, value: el.value.toString() };
@@ -450,15 +452,6 @@ export class ImportBLTemplateEventProgram {
                 nonBlockingErrors: [...ruleResults.nonBlockingErrors, ...customResults.nonBlockingErrors],
             });
         });
-    }
-
-    private encryptString(encryptionData: EncryptionData, input: string): string {
-        const inputBytes = sodium.from_string(input);
-        const nonce = sodium.from_string(encryptionData.nonce);
-        const key = sodium.from_base64(encryptionData.key);
-        const encrypted = sodium.crypto_secretbox_easy(inputBytes, nonce, key);
-        const encryptedString = sodium.to_base64(nonce) + ":" + sodium.to_base64(encrypted);
-        return encryptedString;
     }
 }
 
