@@ -35,6 +35,7 @@ import { RISIndividualFungalDataRepository } from "../domain/repositories/data-e
 import { ImportSummary } from "../domain/entities/data-entry/ImportSummary";
 import { GlassDocumentsRepository } from "../domain/repositories/GlassDocumentsRepository";
 import { DownloadDocumentUseCase } from "../domain/usecases/DownloadDocumentUseCase";
+import { toNamedFile } from "./utils/namedFile";
 import { GlassDocumentsDefaultRepository } from "../data/repositories/GlassDocumentsDefaultRepository";
 import { RISIndividualFungalDataCSVDefaultRepository } from "../data/repositories/data-entry/RISIndividualFungalDataCSVDefaultRepository";
 import { SampleDataRepository } from "../domain/repositories/data-entry/SampleDataRepository";
@@ -373,7 +374,7 @@ function downloadFile(
 ): FutureData<File> {
     return new DownloadDocumentUseCase(glassDocumentsRepository)
         .execute(fileId)
-        .map(blob => new File([blob], fileName, { type: blob.type }));
+        .flatMap(blob => toNamedFile(blob, fileName));
 }
 
 function removeAsyncUploadByIdFromDatastore(
