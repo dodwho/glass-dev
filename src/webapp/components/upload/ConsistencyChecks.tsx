@@ -19,7 +19,11 @@ import { SupportButtons } from "./SupportButtons";
 import { moduleProperties } from "../../../domain/utils/ModuleProperties";
 import { useSnackbar } from "@eyeseetea/d2-ui-components";
 import { csvTextCell } from "../../utils/csv";
-import { importWithImportedStatusFirst } from "../../../domain/usecases/data-entry/amr/importWithImportedStatusFirst";
+import { useWarnBeforeLeaving } from "../../hooks/useWarnBeforeLeaving";
+import {
+    FailedImport,
+    importWithImportedStatusFirst,
+} from "../../../domain/usecases/data-entry/amr/importWithImportedStatusFirst";
 import { uploadBatchMismatches } from "../../../domain/usecases/data-entry/amr/uploadBatchMismatches";
 
 interface ConsistencyChecksProps {
@@ -55,6 +59,7 @@ export const ConsistencyChecks: React.FC<ConsistencyChecksProps> = ({
     const [importLoading, setImportLoading] = useState<boolean>(false);
     const { currentPeriod } = useCurrentPeriodContext();
     const snackbar = useSnackbar();
+    useWarnBeforeLeaving(importLoading || isRunningCalculation);
 
     const changeType = (fileType: string) => {
         setFileType(fileType);
@@ -321,6 +326,28 @@ export const ConsistencyChecks: React.FC<ConsistencyChecksProps> = ({
         ]
     );
 
+    const showFailedImport = ({ error, dataMayRemain }: FailedImport) => {
+        const message = dataMayRemain
+            ? i18n.t(
+                  "The import stopped and some data may have been saved. Delete this upload in the list of uploads, then upload the files again."
+              )
+            : i18n.t("The import could not start, so nothing was saved. Please upload the files again.");
+
+        setPrimaryFileImportSummary({
+            status: "ERROR",
+            importCount: { ignored: 0, imported: 0, deleted: 0, updated: 0, total: 0 },
+            nonBlockingErrors: [],
+            blockingErrors: [{ error: `${message} (${error})`, count: 1 }],
+        });
+
+        setImportLoading(false);
+    };
+
+    const logCleanupFailure = (error: string) => {
+        console.error(`Clean-up after the failed import did not finish: ${error}`);
+        return error;
+    };
+
     const continueClick = () => {
         if (primaryFile && moduleProperties.get(currentModuleAccess.moduleName)?.isDryRunReq) {
             const primaryUploadId = localStorage.getItem("primaryUploadId");
@@ -378,48 +405,25 @@ export const ConsistencyChecks: React.FC<ConsistencyChecksProps> = ({
                                 : []),
                         ])
                             .toVoid()
-                            .mapError(error => {
-                                console.error(`Clean-up after the failed import did not finish: ${error}`);
-                                return error;
-                            }),
-                }).run(
-                    ({ importPrimaryFileSummary, importSecondaryFileSummary }) => {
-                        setPrimaryFileImportSummary(importPrimaryFileSummary);
+                            .mapError(logCleanupFailure),
+                }).run(({ importPrimaryFileSummary, importSecondaryFileSummary }) => {
+                    setPrimaryFileImportSummary(importPrimaryFileSummary);
 
-                        if (importSecondaryFileSummary) {
-                            setSecondaryFileImportSummary(importSecondaryFileSummary);
-                        }
-                        // RIS and SAMPLE are one batch: an error in either file keeps both uploads IMPORTED.
-                        const hasBlockingErrors = [importPrimaryFileSummary, importSecondaryFileSummary].some(
-                            summary => (summary?.blockingErrors.length ?? 0) > 0
-                        );
-                        setUploadStatusAndSaveErrors(
-                            primaryUploadId,
-                            secondaryUploadId,
-                            hasBlockingErrors ? "IMPORTED" : "VALIDATED",
-                            importPrimaryFileSummary,
-                            importSecondaryFileSummary
-                        );
-                    },
-                    ({ error, dataMayRemain }) => {
-                        const message = dataMayRemain
-                            ? i18n.t(
-                                  "The import stopped and some data may have been saved. Delete this upload in the list of uploads, then upload the files again."
-                              )
-                            : i18n.t(
-                                  "The import could not start, so nothing was saved. Please upload the files again."
-                              );
-
-                        setPrimaryFileImportSummary({
-                            status: "ERROR",
-                            importCount: { ignored: 0, imported: 0, deleted: 0, updated: 0, total: 0 },
-                            nonBlockingErrors: [],
-                            blockingErrors: [{ error: `${message} (${error})`, count: 1 }],
-                        });
-
-                        setImportLoading(false);
+                    if (importSecondaryFileSummary) {
+                        setSecondaryFileImportSummary(importSecondaryFileSummary);
                     }
-                );
+                    // RIS and SAMPLE are one batch: an error in either file keeps both uploads IMPORTED.
+                    const hasBlockingErrors = [importPrimaryFileSummary, importSecondaryFileSummary].some(
+                        summary => (summary?.blockingErrors.length ?? 0) > 0
+                    );
+                    setUploadStatusAndSaveErrors(
+                        primaryUploadId,
+                        secondaryUploadId,
+                        hasBlockingErrors ? "IMPORTED" : "VALIDATED",
+                        importPrimaryFileSummary,
+                        importSecondaryFileSummary
+                    );
+                }, showFailedImport);
 
             // Checked before anything is written: a refusal inside the import would run its clean-up.
             const refuse = (reason: string) => {
@@ -446,85 +450,69 @@ export const ConsistencyChecks: React.FC<ConsistencyChecksProps> = ({
                     else startImport();
                 }, refuse);
         } else if (secondaryFile && moduleProperties.get(currentModuleAccess.moduleName)?.isExternalSecondaryFile) {
+            // AMR - Individual: a SAMPLE file alone, stored in the AMR aggregate SAMPLE data set like an AMR one.
+            const secondaryUploadId = localStorage.getItem("secondaryUploadId");
+            if (!secondaryUploadId) {
+                console.error("Real import not started: no secondaryUploadId in localStorage");
+                snackbar.error(
+                    i18n.t("The upload could not be started. Please reload the page and upload the files again.")
+                );
+                return;
+            }
+
             setImportLoading(true);
 
-            compositionRoot.fileSubmission
-                .secondaryFile(
-                    secondaryFile,
-                    batchId,
-                    currentModuleAccess.moduleName,
-                    currentPeriod,
-                    "CREATE_AND_UPDATE",
-                    currentOrgUnitAccess.orgUnitId,
-                    currentOrgUnitAccess.orgUnitName,
-                    currentOrgUnitAccess.orgUnitCode,
-                    false,
-                    ""
-                )
-                .run(
-                    importSecondaryFileSummary => {
-                        if (importSecondaryFileSummary) {
-                            setSecondaryFileImportSummary(importSecondaryFileSummary);
+            importWithImportedStatusFirst({
+                uploadIds: [secondaryUploadId],
+                setStatus: (id, status) => compositionRoot.glassUploads.setStatus({ id, status }),
+                runImport: () =>
+                    compositionRoot.fileSubmission.secondaryFile(
+                        secondaryFile,
+                        batchId,
+                        currentModuleAccess.moduleName,
+                        currentPeriod,
+                        "CREATE_AND_UPDATE",
+                        currentOrgUnitAccess.orgUnitId,
+                        currentOrgUnitAccess.orgUnitName,
+                        currentOrgUnitAccess.orgUnitCode,
+                        false,
+                        ""
+                    ),
+                removeImportedValues: () =>
+                    deleteFileValues(secondaryUploadId, secondaryFile, "secondary").mapError(logCleanupFailure),
+            }).run(importSecondaryFileSummary => {
+                // The only file of this upload: the screen reads its errors from the first summary (there are no tabs).
+                setPrimaryFileImportSummary(importSecondaryFileSummary);
 
-                            const secondaryUploadId = localStorage.getItem("secondaryUploadId");
-                            const params = {
-                                primaryUploadId: "",
-                                primaryImportSummaryErrors: {
-                                    nonBlockingErrors: [],
-                                    blockingErrors: [],
-                                },
-                                secondaryUploadId: secondaryUploadId || "",
-                                secondaryImportSummaryErrors: {
-                                    nonBlockingErrors: importSecondaryFileSummary?.nonBlockingErrors || [],
-                                    blockingErrors: importSecondaryFileSummary?.blockingErrors || [],
-                                },
-                            };
-
-                            compositionRoot.glassUploads
-                                .saveImportSummaryErrorsOfFiles(params)
-                                .run(() => {}, showErrorListNotSaved);
-
-                            if (importSecondaryFileSummary.blockingErrors.length === 0 && secondaryUploadId) {
-                                compositionRoot.glassUploads
-                                    .setStatus({ id: secondaryUploadId, status: "VALIDATED" })
-                                    .run(
-                                        () => {
-                                            changeStep(3);
-                                            setImportLoading(false);
-                                        },
-                                        error => {
-                                            snackbar.error(`${i18n.t("Failed to set upload status")}: ${error}`);
-                                            setImportLoading(false);
-                                        }
-                                    );
-                            } else {
-                                if (secondaryUploadId) {
-                                    compositionRoot.glassUploads
-                                        .setStatus({ id: secondaryUploadId, status: "IMPORTED" })
-                                        .run(
-                                            () => {
-                                                setImportLoading(false);
-                                            },
-                                            error => {
-                                                snackbar.error(`${i18n.t("Failed to set upload status")}: ${error}`);
-                                                setImportLoading(false);
-                                            }
-                                        );
-                                }
+                const hasBlockingErrors = importSecondaryFileSummary.blockingErrors.length > 0;
+                const setFinalStatus = () =>
+                    compositionRoot.glassUploads
+                        .setStatus({ id: secondaryUploadId, status: hasBlockingErrors ? "IMPORTED" : "VALIDATED" })
+                        .run(
+                            () => {
+                                if (!hasBlockingErrors) changeStep(3);
+                                setImportLoading(false);
+                            },
+                            error => {
+                                snackbar.error(`${i18n.t("Failed to set upload status")}: ${error}`);
+                                setImportLoading(false);
                             }
-                        }
-                    },
-                    error => {
-                        setPrimaryFileImportSummary({
-                            status: "ERROR",
-                            importCount: { ignored: 0, imported: 0, deleted: 0, updated: 0, total: 0 },
-                            nonBlockingErrors: [],
-                            blockingErrors: [{ error: error, count: 1 }],
-                        });
+                        );
 
-                        setImportLoading(false);
-                    }
-                );
+                // One after the other: both rewrite the whole upload event, so together one of them would be lost.
+                compositionRoot.glassUploads
+                    .saveImportSummaryErrorsOfFiles({
+                        primaryUploadId: secondaryUploadId,
+                        primaryImportSummaryErrors: {
+                            nonBlockingErrors: importSecondaryFileSummary.nonBlockingErrors,
+                            blockingErrors: importSecondaryFileSummary.blockingErrors,
+                        },
+                    })
+                    .run(setFinalStatus, error => {
+                        showErrorListNotSaved(error);
+                        setFinalStatus();
+                    });
+            }, showFailedImport);
         } else {
             const primaryUploadId = primaryFile ? localStorage.getItem("primaryUploadId") : null;
             const secondaryUploadId = secondaryFile ? localStorage.getItem("secondaryUploadId") : null;

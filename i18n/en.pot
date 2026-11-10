@@ -5,8 +5,8 @@ msgstr ""
 "Content-Type: text/plain; charset=utf-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=2; plural=(n != 1)\n"
-"POT-Creation-Date: 2026-11-10T00:16:38.625Z\n"
-"PO-Revision-Date: 2026-11-10T00:16:38.628Z\n"
+"POT-Creation-Date: 2026-11-10T10:14:54.067Z\n"
+"PO-Revision-Date: 2026-11-10T10:14:54.069Z\n"
 
 msgid "TEI Instances tab — rows with a blank \"TEIid\""
 msgstr ""
@@ -770,11 +770,6 @@ msgid "Failed to calculate consumption data"
 msgstr ""
 
 msgid ""
-"The upload could not be started. Please reload the page and upload the "
-"files again."
-msgstr ""
-
-msgid ""
 "The import stopped and some data may have been saved. Delete this upload in "
 "the list of uploads, then upload the files again."
 msgstr ""
@@ -782,6 +777,11 @@ msgstr ""
 msgid ""
 "The import could not start, so nothing was saved. Please upload the files "
 "again."
+msgstr ""
+
+msgid ""
+"The upload could not be started. Please reload the page and upload the "
+"files again."
 msgstr ""
 
 msgid ""
@@ -1005,6 +1005,24 @@ msgid "The user groups of this module could not be loaded"
 msgstr ""
 
 msgid "The import summary of this upload could not be read"
+msgstr ""
+
+msgid "Could not load the current user"
+msgstr ""
+
+msgid "User not logged in"
+msgstr ""
+
+msgid "Could not load the list of countries"
+msgstr ""
+
+msgid "Could not check the module settings"
+msgstr ""
+
+msgid "The GLASS app could not start"
+msgstr ""
+
+msgid "Reload the page"
 msgstr ""
 
 msgid "Country Information"

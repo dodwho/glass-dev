@@ -1,7 +1,7 @@
 import { useSnackbar } from "@eyeseetea/d2-ui-components";
 import i18n from "@eyeseetea/d2-ui-components/locales";
 import { useEffect } from "react";
-import { useHistory } from "react-router-dom";
+import { matchPath, useHistory } from "react-router-dom";
 import { useGlassCaptureAccess } from "../../hooks/useGlassCaptureAccess";
 import { useGlassReadAccess } from "../../hooks/useGlassReadAccess";
 import { useSideBarModulesContext } from "../../contexts/sidebar-modules-context";
@@ -16,7 +16,8 @@ export const PrivateRoute = ({ children, pathname }: { children: JSX.Element; pa
     const { accessibleModules } = useSideBarModulesContext();
 
     useEffect(() => {
-        if (CAPTURE_ACCESS_PAGES.includes(pathname)) {
+        // Matched as the router matches the page, so "/upload/" is checked like "/upload".
+        if (CAPTURE_ACCESS_PAGES.some(page => matchPath(pathname, { path: page }))) {
             if (hasCaptureAccess === false) {
                 history.push("/");
                 snackbar.warning(i18n.t("You don't have capture access to this page"));

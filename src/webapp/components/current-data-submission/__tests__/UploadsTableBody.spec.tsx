@@ -1,0 +1,227 @@
+import { vi } from "vitest";
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { Table } from "@material-ui/core";
+import OldMuiThemeProvider from "material-ui/styles/MuiThemeProvider";
+import muiThemeLegacy from "../../../pages/app/themes/dhis2-legacy.theme";
+import { Future } from "../../../../domain/entities/Future";
+import { GlassUploadsStatus } from "../../../../domain/entities/GlassUploads";
+import { ImportSummary } from "../../../../domain/entities/data-entry/ImportSummary";
+import { UploadsDataItem } from "../../../entities/uploads";
+import { AppContext, AppContextState } from "../../../contexts/app-context";
+import { CurrentModuleContext, defaultModuleContextState } from "../../../contexts/current-module-context";
+import { UploadsTableBody } from "../UploadsTableBody";
+
+/*
+ * Deleting an upload from the list of uploads. The loading screen ("Deleting Files") covers the page while the delete
+ * runs; it must come down whatever happens, or the user is stuck behind it and has to reload (3B-15).
+ */
+
+const snackbar = { error: vi.fn(), success: vi.fn(), info: vi.fn(), warning: vi.fn() };
+
+vi.mock("@eyeseetea/d2-ui-components", async importOriginal => ({
+    ...(await importOriginal<typeof import("@eyeseetea/d2-ui-components")>()),
+    useSnackbar: () => snackbar,
+}));
+vi.mock("../../../hooks/useStatusDataSubmission", () => ({
+    useStatusDataSubmission: () => ({ kind: "loaded", data: { title: "NOT COMPLETED" } }),
+}));
+vi.mock("../../../hooks/useGlassCaptureAccess", () => ({ useGlassCaptureAccess: () => true }));
+vi.mock("../../../hooks/useGlassUploadsAsyncDeletions", () => ({
+    useGlassUploadsAsyncDeletions: () => ({
+        asyncDeletions: { kind: "loaded", data: [] },
+        setToAsyncDeletions: () => {},
+    }),
+}));
+vi.mock("../../../hooks/useGlassModule", () => ({
+    useGlassModule: () => ({ kind: "loaded", data: { name: "module", maxNumberOfRowsToSyncDeletion: 1000 } }),
+}));
+vi.mock("../Questionnaires", () => ({ useQuestionnaires: () => [undefined] }));
+
+const row = (
+    id: string,
+    fileType: string,
+    status: GlassUploadsStatus,
+    correspondingRisUploadId = ""
+): UploadsDataItem => ({
+    id,
+    batchId: "DS1",
+    countryCode: "fra",
+    fileType,
+    fileId: `file-${id}`,
+    fileName: `${id}.csv`,
+    inputLineNb: 5,
+    outputLineNb: 5,
+    period: "2024",
+    specimens: [],
+    status,
+    uploadDate: "2024-05-01T10:00:00",
+    dataSubmission: "submission",
+    module: "module1",
+    orgUnit: "ou",
+    rows: 5,
+    correspondingRisUploadId,
+});
+
+const deleted: ImportSummary = {
+    status: "SUCCESS",
+    importCount: { imported: 0, updated: 0, ignored: 0, deleted: 5, total: 5 },
+    nonBlockingErrors: [],
+    blockingErrors: [],
+};
+
+/** failingRecordDelete: the upload whose record cannot be deleted (the last step of a delete). */
+function renderList(options: {
+    moduleName: string;
+    rows: UploadsDataItem[];
+    failingRecordDelete?: string;
+    /** The file download that starts a delete waits until release() is called. */
+    pauseDownload?: boolean;
+}) {
+    const { moduleName, rows, failingRecordDelete, pauseDownload } = options;
+    let release: () => void = () => {};
+    const deleteByUploadId = vi.fn((id: string) =>
+        id === failingRecordDelete ? Future.error<string, void>("record is locked") : Future.success<void, string>(undefined)
+    );
+    const compositionRoot = {
+        glassUploads: {
+            requestDeletion: () => Future.success(undefined),
+            removeAsyncUploadById: () => Future.success(undefined),
+        },
+        glassDocuments: {
+            downloadAsArrayBuffer: () =>
+                pauseDownload
+                    ? Future.fromComputation<string, ArrayBuffer>(resolve => {
+                          release = () => resolve(new ArrayBuffer(1));
+                          return () => {};
+                      })
+                    : Future.success(new ArrayBuffer(1)),
+            deleteByUploadId,
+        },
+        fileSubmission: {
+            deletePrimaryFile: () => Future.success(deleted),
+            deleteSecondaryFile: () => Future.success(deleted),
+        },
+    };
+    const refreshUploads = vi.fn();
+    // The loading screen uses the legacy material-ui spinner, which needs the legacy theme the app wraps around it.
+    render(
+        <OldMuiThemeProvider muiTheme={muiThemeLegacy}>
+            <AppContext.Provider
+                value={{ compositionRoot, currentUser: { id: "u", username: "user" } } as unknown as AppContextState}
+            >
+                <CurrentModuleContext.Provider
+                    value={{
+                        ...defaultModuleContextState,
+                        currentModuleAccess: { ...defaultModuleContextState.currentModuleAccess, moduleName },
+                    }}
+                >
+                    <Table>
+                        <UploadsTableBody
+                            rows={rows}
+                            allUploads={[]}
+                            refreshUploads={refreshUploads}
+                            refreshAsyncUploads={() => {}}
+                            asyncUploads={[]}
+                        />
+                    </Table>
+                </CurrentModuleContext.Provider>
+            </AppContext.Provider>
+        </OldMuiThemeProvider>
+    );
+    return { deleteByUploadId, refreshUploads, release: () => release() };
+}
+
+async function deleteUpload(fileName: string) {
+    const uploadRow = screen.getByText(fileName).closest("tr") as HTMLElement;
+    // The delete button holds only an icon; the file name button holds text.
+    const deleteButton = Array.from(uploadRow.querySelectorAll("button")).find(button => !button.textContent);
+    await userEvent.click(deleteButton as HTMLElement);
+    // The dialog's only text box (its label has no id, so it is not linked to the input).
+    await userEvent.type(screen.getByRole("textbox"), "Wrong file");
+    await userEvent.click(screen.getByRole("button", { name: "Ok" }));
+}
+
+/** MUI keeps a closed Backdrop mounted and fades it out: opacity 0 at once, visibility hidden after the fade. */
+function isLoadingScreenShown() {
+    const backdrop = screen.getByText("Deleting Files").closest(".MuiBackdrop-root");
+    return !!backdrop?.getAttribute("style")?.includes("opacity: 1");
+}
+
+describe("UploadsTableBody delete", () => {
+    beforeEach(() => vi.clearAllMocks());
+
+    it("takes the loading screen down once the upload is deleted", async () => {
+        const { deleteByUploadId, refreshUploads } = renderList({
+            moduleName: "AMR",
+            rows: [row("ris-1", "RIS", "IMPORTED"), row("sample-1", "SAMPLE", "IMPORTED", "ris-1")],
+        });
+
+        await deleteUpload("ris-1.csv");
+
+        await waitFor(() => expect(deleteByUploadId).toHaveBeenCalledTimes(2));
+        await waitFor(() => expect(refreshUploads).toHaveBeenCalled());
+        expect(isLoadingScreenShown()).toBe(false);
+    });
+
+    // 3B-18: closing the tab while a delete runs stops it half-way.
+    it("asks the browser to confirm leaving while a delete runs, and stops asking when it has ended", async () => {
+        const wouldAsk = () => {
+            const event = new Event("beforeunload", { cancelable: true });
+            window.dispatchEvent(event);
+            return event.defaultPrevented;
+        };
+        const { refreshUploads, release } = renderList({
+            moduleName: "AMR - Individual",
+            rows: [row("sample-1", "SAMPLE File", "UPLOADED")],
+            pauseDownload: true,
+        });
+        expect(wouldAsk()).toBe(false);
+
+        await deleteUpload("sample-1.csv");
+
+        await waitFor(() => expect(wouldAsk()).toBe(true));
+        release();
+        await waitFor(() => expect(refreshUploads).toHaveBeenCalled());
+        expect(wouldAsk()).toBe(false);
+    });
+
+    it("takes the loading screen down when the SAMPLE record of an AMR upload cannot be deleted", async () => {
+        renderList({
+            moduleName: "AMR",
+            rows: [row("ris-1", "RIS", "IMPORTED"), row("sample-1", "SAMPLE", "IMPORTED", "ris-1")],
+            failingRecordDelete: "sample-1",
+        });
+
+        await deleteUpload("ris-1.csv");
+
+        await waitFor(() => expect(snackbar.error).toHaveBeenCalledWith(expect.stringContaining("record is locked")));
+        expect(isLoadingScreenShown()).toBe(false);
+    });
+
+    it("takes the loading screen down when the record of an imported Individual SAMPLE cannot be deleted", async () => {
+        renderList({
+            moduleName: "AMR - Individual",
+            rows: [row("sample-1", "SAMPLE File", "IMPORTED")],
+            failingRecordDelete: "sample-1",
+        });
+
+        await deleteUpload("sample-1.csv");
+
+        await waitFor(() => expect(snackbar.error).toHaveBeenCalledWith(expect.stringContaining("record is locked")));
+        expect(isLoadingScreenShown()).toBe(false);
+    });
+
+    it("takes the loading screen down when the record of an UPLOADED Individual SAMPLE cannot be deleted", async () => {
+        renderList({
+            moduleName: "AMR - Individual",
+            rows: [row("sample-1", "SAMPLE File", "UPLOADED")],
+            failingRecordDelete: "sample-1",
+        });
+
+        await deleteUpload("sample-1.csv");
+
+        await waitFor(() => expect(snackbar.error).toHaveBeenCalledWith(expect.stringContaining("record is locked")));
+        expect(isLoadingScreenShown()).toBe(false);
+    });
+});
