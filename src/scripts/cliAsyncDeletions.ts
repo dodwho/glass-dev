@@ -8,7 +8,7 @@ import { Id } from "../domain/entities/Ref";
 import { GlassUploadsRepository } from "../domain/repositories/GlassUploadsRepository";
 import { GlassUploadsProgramRepository } from "../data/repositories/GlassUploadsProgramRepository";
 import { Future, FutureData } from "../domain/entities/Future";
-import { GlassModule, GlassModuleName, isGlassModuleName } from "../domain/entities/GlassModule";
+import { GlassModule, GlassModuleName } from "../domain/entities/GlassModule";
 import { GlassModuleRepository } from "../domain/repositories/GlassModuleRepository";
 import { GlassUploads, secondaryUploadMayHoldValues } from "../domain/entities/GlassUploads";
 import { GlassModuleDefaultRepository } from "../data/repositories/GlassModuleDefaultRepository";
@@ -50,7 +50,12 @@ import { DeleteSecondaryFileDataUseCase } from "../domain/usecases/data-entry/De
 import { DownloadDocumentAsArrayBufferUseCase } from "../domain/usecases/DownloadDocumentAsArrayBufferUseCase";
 import { GlassAsyncDeletionsDefaultRepository } from "../data/repositories/GlassAsyncDeletionsDefaultRepository";
 import { GlassAsyncDeletionsRepository } from "../domain/repositories/GlassAsyncDeletionsRepository";
-import { GlassAsyncDeletion, GlassAsyncDeletionStatus, isStaleDeletion } from "../domain/entities/GlassAsyncDeletions";
+import {
+    GlassAsyncDeletion,
+    GlassAsyncDeletionStatus,
+    isStaleDeletion,
+    splitByKnownModule,
+} from "../domain/entities/GlassAsyncDeletions";
 import {
     GetRequestedAsyncDeletionsUseCase,
     RequestedAsyncDeletions,
@@ -234,68 +239,70 @@ async function main() {
                                                   )
                                                 : Future.success(undefined);
 
-                                        return cleanupMissingFuture.flatMap(() => {
-                                            const uploadsToDelete: GlassUploadsWithModuleNameAndAttemps[] =
-                                                glassUploadsToDelete.map(upload => {
-                                                    const moduleName = glassModules.find(
-                                                        module => module.id === upload.module
-                                                    )?.name;
+                                        // An upload of an unknown module cannot be deleted: it leaves the queue and is
+                                        // marked as an error, and the other deletions go on.
+                                        const { known, unknownModule } = splitByKnownModule(
+                                            glassUploadsToDelete,
+                                            glassModules
+                                        );
+                                        unknownModule.forEach(upload =>
+                                            consoleLogger.error(
+                                                `Module name not found for upload ${upload.id} (module ${upload.module}): removed from the deletion queue, nothing deleted`
+                                            )
+                                        );
 
-                                                    const attempts =
-                                                        uploadsToContinueAsyncDeletion.find(
-                                                            uploadAsyncDeletions =>
-                                                                uploadAsyncDeletions.uploadId === upload.id
-                                                        )?.attempts || 0;
-
-                                                    if (!isGlassModuleName(moduleName)) {
-                                                        consoleLogger.error(
-                                                            `Module name not found for upload ${upload.id}`
-                                                        );
-                                                        throw new Error(
-                                                            `Module name not found for upload ${upload.id}`
-                                                        );
-                                                    }
-
-                                                    return {
-                                                        ...upload,
-                                                        moduleName: moduleName,
-                                                        attempts: attempts,
-                                                    };
-                                                });
-
-                                            if (uploadsToDelete.length === 0) {
-                                                consoleLogger.debug(`END - No remaining uploads to delete.`);
-                                                return Future.success(undefined);
-                                            }
-
-                                            return deleteUploadedDatasets(
-                                                uploadsToDelete,
-                                                maxAttemptsForAsyncDeletions,
-                                                glassModules,
-                                                {
-                                                    sampleDataRepository,
-                                                    metadataRepository,
-                                                    dataValuesRepository,
-                                                    excelRepository,
-                                                    instanceRepository,
-                                                    glassDocumentsRepository,
+                                        return cleanupMissingFuture
+                                            .flatMap(() =>
+                                                deleteFromDatastoreAndSetDeletionErrorStatusToUploads(
                                                     glassUploadsRepository,
-                                                    dhis2EventsDefaultRepository,
-                                                    programRulesMetadataRepository:
-                                                        programRulesMetadataDefaultRepository,
-                                                    glassAtcRepository,
-                                                    risDataRepository,
-                                                    risIndividualFungalRepository,
-                                                    trackerRepository,
-                                                    glassModuleRepository,
-                                                    atcRepository,
-                                                    amcProductRepository: amcProductDataRepository,
-                                                    amcSubstanceDataRepository,
                                                     glassAsyncDeletionsRepository,
-                                                    glassDataSubmissionRepository,
+                                                    unknownModule.map(upload => upload.id)
+                                                )
+                                            )
+                                            .flatMap(() => {
+                                                const uploadsToDelete: GlassUploadsWithModuleNameAndAttemps[] =
+                                                    known.map(upload => ({
+                                                        ...upload,
+                                                        attempts:
+                                                            uploadsToContinueAsyncDeletion.find(
+                                                                uploadAsyncDeletions =>
+                                                                    uploadAsyncDeletions.uploadId === upload.id
+                                                            )?.attempts || 0,
+                                                    }));
+
+                                                if (uploadsToDelete.length === 0) {
+                                                    consoleLogger.debug(`END - No remaining uploads to delete.`);
+                                                    return Future.success(undefined);
                                                 }
-                                            );
-                                        }); // cleanupMissingFuture.flatMap
+
+                                                return deleteUploadedDatasets(
+                                                    uploadsToDelete,
+                                                    maxAttemptsForAsyncDeletions,
+                                                    glassModules,
+                                                    {
+                                                        sampleDataRepository,
+                                                        metadataRepository,
+                                                        dataValuesRepository,
+                                                        excelRepository,
+                                                        instanceRepository,
+                                                        glassDocumentsRepository,
+                                                        glassUploadsRepository,
+                                                        dhis2EventsDefaultRepository,
+                                                        programRulesMetadataRepository:
+                                                            programRulesMetadataDefaultRepository,
+                                                        glassAtcRepository,
+                                                        risDataRepository,
+                                                        risIndividualFungalRepository,
+                                                        trackerRepository,
+                                                        glassModuleRepository,
+                                                        atcRepository,
+                                                        amcProductRepository: amcProductDataRepository,
+                                                        amcSubstanceDataRepository,
+                                                        glassAsyncDeletionsRepository,
+                                                        glassDataSubmissionRepository,
+                                                    }
+                                                );
+                                            }); // cleanupMissingFuture.flatMap
                                     });
                                 });
                             });
