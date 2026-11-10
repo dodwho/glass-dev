@@ -12,12 +12,23 @@ import { GlassUploadsRepository } from "../../repositories/GlassUploadsRepositor
 import { GlassModuleRepository } from "../../repositories/GlassModuleRepository";
 import { InstanceRepository } from "../../repositories/InstanceRepository";
 import { UseCase } from "../../UseCase";
-import { GlassModule } from "../../entities/GlassModule";
+import { GlassModule, GlassModuleName, MODULE_NAMES } from "../../entities/GlassModule";
+import { Maybe } from "../../../utils/ts-utils";
 import { GlassUploads } from "../../entities/GlassUploads";
 import { DeleteAMCProductLevelData } from "./amc/DeleteAMCProductLevelData";
 import { DeleteRISIndividualFungalFile } from "./amr-individual-fungal/DeleteRISIndividualFungalFile";
 import { DeleteRISDataset } from "./amr/DeleteRISDataset";
 import { DeleteEGASPDataset } from "./egasp/DeleteEGASPDataset";
+
+/**
+ * Whether deleting the data of a module's primary file needs the file itself. AMR and EGASP read its rows to know
+ * which values to remove. AMR - Individual, AMR - Fungal and AMC delete by the ids saved when the data was
+ * imported (and the AMC product-level delete reads the stored events), so downloading the file only costs
+ * memory, and a failed download used to fail a deletion that did not need it.
+ */
+export function primaryDeleteReadsFile(moduleName: GlassModuleName): boolean {
+    return moduleName === MODULE_NAMES.AMR || moduleName === MODULE_NAMES.EGASP;
+}
 
 export class DeletePrimaryFileDataUseCase implements UseCase {
     constructor(
@@ -39,19 +50,27 @@ export class DeletePrimaryFileDataUseCase implements UseCase {
     public execute(
         currentModule: GlassModule,
         upload: GlassUploads,
-        arrayBuffer: ArrayBuffer,
+        arrayBuffer: Maybe<ArrayBuffer>,
         isAsyncDeletion: boolean
     ): FutureData<ImportSummary> {
         const { name: currentModuleName } = currentModule;
         const asyncDeleteChunkSize = isAsyncDeletion ? currentModule.asyncDeleteChunkSizes?.primaryUpload : undefined;
 
+        const fileMissing = Future.error<string, ImportSummary>(
+            `The file of upload ${upload.id} is needed to delete its ${currentModuleName} data`
+        );
+
         switch (currentModuleName) {
             case "AMR": {
-                return new DeleteRISDataset(this.options).delete(upload, arrayBuffer, asyncDeleteChunkSize);
+                return arrayBuffer
+                    ? new DeleteRISDataset(this.options).delete(upload, arrayBuffer, asyncDeleteChunkSize)
+                    : fileMissing;
             }
 
             case "EGASP": {
-                return new DeleteEGASPDataset(this.options).delete(arrayBuffer, upload, asyncDeleteChunkSize);
+                return arrayBuffer
+                    ? new DeleteEGASPDataset(this.options).delete(arrayBuffer, upload, asyncDeleteChunkSize)
+                    : fileMissing;
             }
 
             case "AMR - Individual":

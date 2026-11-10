@@ -45,7 +45,10 @@ import { ProgramRulesMetadataDefaultRepository } from "../data/repositories/prog
 import { TrackerDefaultRepository } from "../data/repositories/TrackerDefaultRepository";
 import { DeleteDocumentInfoByUploadIdUseCase } from "../domain/usecases/DeleteDocumentInfoByUploadIdUseCase";
 import { RemoveAsyncDeletionByIdUseCase } from "../domain/usecases/RemoveAsyncDeletionByIdUseCase";
-import { DeletePrimaryFileDataUseCase } from "../domain/usecases/data-entry/DeletePrimaryFileDataUseCase";
+import {
+    DeletePrimaryFileDataUseCase,
+    primaryDeleteReadsFile,
+} from "../domain/usecases/data-entry/DeletePrimaryFileDataUseCase";
 import { DeleteSecondaryFileDataUseCase } from "../domain/usecases/data-entry/DeleteSecondaryFileDataUseCase";
 import { DownloadDocumentAsArrayBufferUseCase } from "../domain/usecases/DownloadDocumentAsArrayBufferUseCase";
 import { GlassAsyncDeletionsDefaultRepository } from "../data/repositories/GlassAsyncDeletionsDefaultRepository";
@@ -519,7 +522,7 @@ function deleteUploadAndDocumentFromDatasoreAndDHIS2(
 function deleteDatasetValuesOrEventsFromPrimaryUploaded(
     currentModule: GlassModule,
     upload: GlassUploads,
-    arrayBuffer: ArrayBuffer,
+    arrayBuffer: ArrayBuffer | undefined,
     repositories: {
         risDataRepository: RISDataRepository;
         metadataRepository: MetadataRepository;
@@ -590,15 +593,14 @@ function deleteDatasetValuesOrEvents(
 }> {
     const isDryRunReq = !!moduleProperties.get(currentModule.name)?.isDryRunReq;
     return Future.joinObj({
-        deletePrimaryFileSummary:
-            primaryArrayBuffer && primaryFileToDelete
-                ? deleteDatasetValuesOrEventsFromPrimaryUploaded(
-                      currentModule,
-                      primaryFileToDelete,
-                      primaryArrayBuffer,
-                      repositories
-                  )
-                : Future.success(undefined),
+        deletePrimaryFileSummary: primaryFileToDelete
+            ? deleteDatasetValuesOrEventsFromPrimaryUploaded(
+                  currentModule,
+                  primaryFileToDelete,
+                  primaryArrayBuffer,
+                  repositories
+              )
+            : Future.success(undefined),
         deleteSecondaryFileSummary:
             secondaryArrayBuffer &&
             secondaryFileToDelete &&
@@ -757,19 +759,23 @@ function deleteUploadedDatasets(
                                             );
                                         }
 
+                                        // Only the files the deletion reads are downloaded (see primaryDeleteReadsFile).
+                                        const primaryFileToDownload = primaryDeleteReadsFile(currentModule.name)
+                                            ? primaryUploadToDelete
+                                            : undefined;
                                         consoleLogger.debug(
-                                            `Downloading files to delete: ${primaryUploadToDelete?.fileId}, ${secondaryUploadToDelete?.fileId}`
+                                            `Downloading files to delete: ${primaryFileToDownload?.fileId}, ${secondaryUploadToDelete?.fileId}`
                                         );
 
                                         return Future.joinObj({
-                                            primaryArrayBuffer: primaryUploadToDelete
-                                                ? getArrayBufferOfFile(primaryUploadToDelete.fileId, repositories)
+                                            primaryArrayBuffer: primaryFileToDownload
+                                                ? getArrayBufferOfFile(primaryFileToDownload.fileId, repositories)
                                                 : Future.success(undefined),
                                             secondaryArrayBuffer: secondaryUploadToDelete
                                                 ? getArrayBufferOfFile(secondaryUploadToDelete.fileId, repositories)
                                                 : Future.success(undefined),
                                         }).flatMap(({ primaryArrayBuffer, secondaryArrayBuffer }) => {
-                                            if (primaryUploadToDelete && primaryArrayBuffer) {
+                                            if (primaryUploadToDelete) {
                                                 return withSignsOfLife(
                                                     repositories.glassAsyncDeletionsRepository,
                                                     uploadToDelete.id,
