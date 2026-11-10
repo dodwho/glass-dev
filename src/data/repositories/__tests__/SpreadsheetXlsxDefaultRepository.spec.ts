@@ -62,6 +62,29 @@ describe("SpreadsheetXlsxDataSource text encoding", () => {
     });
 });
 
+describe("SpreadsheetXlsxDataSource read failures", () => {
+    // A zip signature followed by junk: the bytes pass for an .xlsx and then fail to open.
+    const corruptXlsx = bytesToArrayBuffer(Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.alloc(40, 7)]));
+
+    it("fails with the file name when a workbook cannot be opened, instead of returning an empty spreadsheet", async () => {
+        await expect(new SpreadsheetXlsxDataSource().readFromArrayBuffer(corruptXlsx, "ZMB_2024.xlsx")).rejects.toThrow(
+            /^The file ZMB_2024\.xlsx could not be read \(.+\)$/
+        );
+    });
+
+    it("fails when the bytes of a file cannot be read, and names the File it was given", async () => {
+        const unreadable = new File(["x"], "broken.csv");
+        Object.defineProperty(unreadable, "arrayBuffer", { value: () => Promise.reject(new Error("disk gone")) });
+
+        await expect(new SpreadsheetXlsxDataSource().read(unreadable)).rejects.toThrow(
+            "The file broken.csv could not be read (disk gone)"
+        );
+        await expect(new SpreadsheetXlsxDataSource().readFromBlob(unreadable)).rejects.toThrow(
+            "The file broken.csv could not be read (disk gone)"
+        );
+    });
+});
+
 describe("getFileLine", () => {
     // Header on line 1, data on line 2, a blank line 3, data on line 4, a row of empty cells on line 5
     // (a spreadsheet cell can hold ""), data on line 6: the rows read are those on lines 2, 4 and 6.

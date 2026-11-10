@@ -7,6 +7,7 @@ import {
     Spreadsheet,
     SpreadsheetDataSource,
 } from "../../domain/repositories/SpreadsheetXlsxRepository";
+import i18n from "../../locales";
 
 // READ_OPTIONS_NOTE: we read with { raw: true } (not { cellDates: true }) so every cell is kept
 // as the literal text the user typed. cellDates coerces date-like cells into JS Date objects, which
@@ -18,14 +19,13 @@ import {
 // garbled ("30µg" was stored as "30Âµg"). A file that is valid UTF-8 text is therefore decoded first and
 // parsed as a string. Spreadsheets (zip or OLE binaries) and CSVs in a legacy single-byte encoding are not
 // valid UTF-8 and are still read from the bytes, exactly as before.
+//
+// READ_FAILURE_NOTE: a file that cannot be read is an error, never an empty spreadsheet. An empty result looks like a
+// file without data, so it used to pass validation and an upload could be marked VALIDATED with nothing imported.
+// The error names the file; callers get it as a failed Future.
 export class SpreadsheetXlsxDataSource implements SpreadsheetDataSource {
     async read(inputFile: File): Async<Spreadsheet> {
-        try {
-            const arrayBuffer = await inputFile.arrayBuffer();
-            return this.readFromArrayBuffer(arrayBuffer, inputFile.name);
-        } catch {
-            return { name: "", sheets: [] };
-        }
+        return this.readFromBlob(inputFile, inputFile.name);
     }
 
     async readFromArrayBuffer(arrayBuffer: ArrayBuffer, fileName?: string): Async<Spreadsheet> {
@@ -52,19 +52,26 @@ export class SpreadsheetXlsxDataSource implements SpreadsheetDataSource {
             };
 
             return spreadsheet;
-        } catch {
-            return { name: "", sheets: [] };
+        } catch (error) {
+            throw unreadableFileError(fileName, error);
         }
     }
 
-    async readFromBlob(blob: Blob, fileName?: string): Async<Spreadsheet> {
-        try {
-            const arrayBuffer = await blob.arrayBuffer();
-            return this.readFromArrayBuffer(arrayBuffer, fileName);
-        } catch {
-            return { name: "", sheets: [] };
-        }
+    async readFromBlob(blob: Blob, fileName = "name" in blob ? String(blob.name) : undefined): Async<Spreadsheet> {
+        const arrayBuffer = await blob.arrayBuffer().catch(error => {
+            throw unreadableFileError(fileName, error);
+        });
+        return this.readFromArrayBuffer(arrayBuffer, fileName);
     }
+}
+
+// See READ_FAILURE_NOTE above.
+function unreadableFileError(fileName: string | undefined, cause: unknown): Error {
+    const reason = cause instanceof Error ? cause.message : String(cause);
+    return new Error(
+        i18n.t("The file {{fileName}} could not be read ({{reason}})", { fileName: fileName ?? "(unnamed)", reason }),
+        { cause }
+    );
 }
 
 // LINE_NOTE: sheet_to_json drops blank rows but keeps each row's true 0-based position in a hidden,

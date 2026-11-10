@@ -134,7 +134,7 @@ export const UploadPrimaryFile: React.FC<UploadPrimaryFileProps> = ({
                         },
                         error => {
                             console.error(error);
-                            snackbar.error(i18n.t("Error in file upload"));
+                            snackbar.error(`${i18n.t("Error in file upload")}: ${error}`);
                             setIsLoading(false);
                         }
                     );

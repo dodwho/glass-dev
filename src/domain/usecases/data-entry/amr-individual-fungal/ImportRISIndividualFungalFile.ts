@@ -13,6 +13,7 @@ import { downloadIdsAndDeleteTrackedEntities } from "../utils/downloadIdsAndDele
 import { Country } from "../../../entities/Country";
 import { getLineNumbersByTrackerId, mapIndividualFungalDataItemsToEntities } from "./common";
 import { validateRISIndividualFungalRows } from "./validateRISIndividualFungalRows";
+import { noDataRowsError } from "../utils/requireDataRows";
 import {
     AMR_DATA_PROGRAM_STAGE_ID,
     AMR_FUNGAL_PROGRAM_STAGE_ID,
@@ -64,8 +65,12 @@ export class ImportRISIndividualFungalFile {
                 fileRows: this.risIndividualFungalRepository.get(dataColumns, inputFile),
                 module: this.moduleRepository.getByName(moduleName),
                 programMetadata: this.trackerRepository.getProgramMetadata(programId, programStageId),
-            }).flatMap(({ fileRows, module, programMetadata }) =>
-                validateRISIndividualFungalRows(fileRows, {
+            }).flatMap(({ fileRows, module, programMetadata }) => {
+                if (fileRows.rows.length === 0) {
+                    return Future.success(getDefaultErrorImportSummary({ blockingErrors: [noDataRowsError()] }));
+                }
+
+                return validateRISIndividualFungalRows(fileRows, {
                     countryCode,
                     period,
                     programStageId,
@@ -103,8 +108,8 @@ export class ImportRISIndividualFungalFile {
                                 )
                             )
                     );
-                })
-            );
+                });
+            });
         } else {
             // NOTICE: check also DeleteRISIndividualFungalFileUseCase.ts that contains same code adapted for node environment (only DELETE)
             return downloadIdsAndDeleteTrackedEntities(

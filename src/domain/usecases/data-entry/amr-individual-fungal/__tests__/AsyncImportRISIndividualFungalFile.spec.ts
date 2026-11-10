@@ -14,6 +14,7 @@ import { MetadataRepository } from "../../../../repositories/MetadataRepository"
 import { TrackerRepository } from "../../../../repositories/TrackerRepository";
 import { RISIndividualFungalDataRepository } from "../../../../repositories/data-entry/RISIndividualFungalDataRepository";
 import { recoverInterruptedAsyncUploads } from "../../utils/AsyncUploadProgressTracker";
+import { noDataRowsError } from "../../utils/requireDataRows";
 import { AsyncImportRISIndividualFungalFile } from "../AsyncImportRISIndividualFungalFile";
 
 const ORG_UNIT = "countryOu01";
@@ -237,6 +238,19 @@ describe("AsyncImportRISIndividualFungalFile", () => {
         expect(dhis2.importCalls).toBe(0);
         expect(progress.records.size).toBe(0);
         expect(data?.[0]?.blockingErrors).toEqual([expect.objectContaining({ count: 2, lines: [2, 4] })]);
+    });
+
+    // A file that reads as zero rows used to finish as VALIDATED with nothing imported (WP2-16).
+    it("blocks a file with no data rows instead of finishing with nothing imported", async () => {
+        const { dhis2, progress, saved, run } = setup([]);
+
+        const { data, error } = await run();
+
+        expect(error).toBeUndefined();
+        expect(dhis2.importCalls).toBe(0);
+        expect(progress.records.size).toBe(0);
+        expect(saved.eventListFileId).toBeUndefined();
+        expect(data?.[0]?.blockingErrors).toEqual([noDataRowsError()]);
     });
 
     it("reports the real file lines of blocked rows when the file has blank lines", async () => {

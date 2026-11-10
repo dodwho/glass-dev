@@ -23,6 +23,7 @@ import {
 } from "./validateRISIndividualFungalRows";
 import { importTrackedEntitiesInChunksForAsyncUpload } from "../utils/importOrDeleteTrackedEntitiesInChunks";
 import { AsyncUploadProgressTracker } from "../utils/AsyncUploadProgressTracker";
+import { noDataRowsError } from "../utils/requireDataRows";
 import consoleLogger from "../../../../utils/consoleLogger";
 import {
     AMR_DATA_PROGRAM_STAGE_ID,
@@ -152,15 +153,17 @@ export class AsyncImportRISIndividualFungalFile {
             specimenPathogen: glassModule.consistencyChecks?.specimenPathogen,
         };
         let blockingErrors: ConsistencyError[] = [];
+        let rowCount = 0;
 
         return this.repositories.risIndividualFungalRepository
             .getFromBlobInChunks(dataColumns, inputBlob, FILE_CHUNK_SIZE, fileRows => {
+                rowCount += fileRows.rows.length;
                 return validateRISIndividualFungalRows(fileRows, validationContext).flatMap(errors => {
                     blockingErrors = mergeConsistencyErrors(blockingErrors, errors);
                     return context.tracker.heartbeat().map(() => true);
                 });
             })
-            .map(() => blockingErrors);
+            .map(() => (rowCount === 0 ? [noDataRowsError()] : blockingErrors));
     }
 
     private importFile(

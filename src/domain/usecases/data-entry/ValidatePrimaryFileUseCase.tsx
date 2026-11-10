@@ -5,6 +5,7 @@ import { AMCDataRepository } from "../../repositories/data-entry/AMCDataReposito
 import { EGASPDataRepository } from "../../repositories/data-entry/EGASPDataRepository";
 import { RISDataRepository } from "../../repositories/data-entry/RISDataRepository";
 import { RISIndividualFungalDataRepository } from "../../repositories/data-entry/RISIndividualFungalDataRepository";
+import { requireDataRows } from "./utils/requireDataRows";
 
 export class ValidatePrimaryFileUseCase implements UseCase {
     constructor(
@@ -16,6 +17,13 @@ export class ValidatePrimaryFileUseCase implements UseCase {
     ) {}
 
     public execute(
+        inputFile: File,
+        moduleName: string
+    ): FutureData<{ isValid: boolean; rows: number; specimens: string[] }> {
+        return this.validate(inputFile, moduleName).flatMap(requireDataRows);
+    }
+
+    private validate(
         inputFile: File,
         moduleName: string
     ): FutureData<{ isValid: boolean; rows: number; specimens: string[] }> {

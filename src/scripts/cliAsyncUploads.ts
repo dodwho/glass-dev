@@ -360,8 +360,18 @@ function setAsyncUploadStatus(
     return new SetAsyncUploadStatusUseCase(glassAsyncUploadsRepository).execute(uploadId, status);
 }
 
-function downloadBlob(glassDocumentsRepository: GlassDocumentsRepository, fileId: Id): FutureData<Blob> {
-    return new DownloadDocumentUseCase(glassDocumentsRepository).execute(fileId);
+/**
+ * The stored document as a File named like the upload: the readers name the file in their errors and treat a name
+ * ending in .csv as CSV even when DHIS2 served another content type.
+ */
+function downloadFile(
+    glassDocumentsRepository: GlassDocumentsRepository,
+    fileId: Id,
+    fileName: string
+): FutureData<File> {
+    return new DownloadDocumentUseCase(glassDocumentsRepository)
+        .execute(fileId)
+        .map(blob => new File([blob], fileName, { type: blob.type }));
 }
 
 function removeAsyncUploadByIdFromDatastore(
@@ -507,7 +517,11 @@ function manageAsyncUploadPrimaryFile(
 
     return setAsyncUploadStatus(repositories.glassAsyncUploadsRepository, asyncUpload.uploadId, "UPLOADING").flatMap(
         () => {
-            return downloadBlob(repositories.glassDocumentsRepository, primaryUpload.fileId).flatMap(inputBlob => {
+            return downloadFile(
+                repositories.glassDocumentsRepository,
+                primaryUpload.fileId,
+                primaryUpload.fileName
+            ).flatMap(inputBlob => {
                 consoleLogger.debug(`Downloaded blob for primary upload ${primaryUpload.id}`);
                 return asyncPrimaryFileSubmission(repositories, {
                     primaryUploadId: primaryUpload.id,
@@ -584,7 +598,11 @@ function manageAsyncUploadSecondaryFile(
 
     return setAsyncUploadStatus(repositories.glassAsyncUploadsRepository, asyncUpload.uploadId, "UPLOADING").flatMap(
         () => {
-            return downloadBlob(repositories.glassDocumentsRepository, secondaryUpload.fileId).flatMap(inputBlob => {
+            return downloadFile(
+                repositories.glassDocumentsRepository,
+                secondaryUpload.fileId,
+                secondaryUpload.fileName
+            ).flatMap(inputBlob => {
                 consoleLogger.debug(`Downloaded blob for secondary upload ${secondaryUpload.id}`);
 
                 return runAsyncSampleImport({

@@ -3,6 +3,7 @@ import { AMCSubstanceDataRepository } from "../../repositories/data-entry/AMCSub
 import { GlassModuleRepository } from "../../repositories/GlassModuleRepository";
 import { Future, FutureData } from "../../entities/Future";
 import { SampleDataRepository } from "../../repositories/data-entry/SampleDataRepository";
+import { requireDataRows } from "./utils/requireDataRows";
 
 export class ValidateSampleFileUseCase implements UseCase {
     constructor(
@@ -12,6 +13,10 @@ export class ValidateSampleFileUseCase implements UseCase {
     ) {}
 
     public execute(inputFile: File, moduleName: string): FutureData<{ isValid: boolean; rows: number }> {
+        return this.validate(inputFile, moduleName).flatMap(requireDataRows);
+    }
+
+    private validate(inputFile: File, moduleName: string): FutureData<{ isValid: boolean; rows: number }> {
         switch (moduleName) {
             case "AMR":
             case "AMR - Individual":

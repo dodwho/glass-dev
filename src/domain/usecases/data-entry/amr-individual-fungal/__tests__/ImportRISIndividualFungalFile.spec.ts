@@ -7,6 +7,7 @@ import { GlassUploadsRepository } from "../../../../repositories/GlassUploadsRep
 import { MetadataRepository } from "../../../../repositories/MetadataRepository";
 import { TrackerRepository } from "../../../../repositories/TrackerRepository";
 import { RISIndividualFungalDataRepository } from "../../../../repositories/data-entry/RISIndividualFungalDataRepository";
+import { noDataRowsError } from "../../utils/requireDataRows";
 import { ImportRISIndividualFungalFile } from "../ImportRISIndividualFungalFile";
 
 const programMetadata = {
@@ -107,6 +108,15 @@ describe("ImportRISIndividualFungalFile (browser import)", () => {
         const { data } = await run();
 
         expect(data?.blockingErrors).toEqual([expect.objectContaining({ count: 2, lines: [2, 6] })]);
+        expect(imported).toEqual([]);
+    });
+
+    it("blocks a file with no data rows and sends nothing (WP2-16)", async () => {
+        const { run, imported } = setup([], []);
+
+        const { data } = await run();
+
+        expect(data?.blockingErrors).toEqual([noDataRowsError()]);
         expect(imported).toEqual([]);
     });
 

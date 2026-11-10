@@ -5,8 +5,8 @@ msgstr ""
 "Content-Type: text/plain; charset=utf-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=2; plural=(n != 1)\n"
-"POT-Creation-Date: 2026-11-10T00:16:38.625Z\n"
-"PO-Revision-Date: 2026-11-10T00:16:38.628Z\n"
+"POT-Creation-Date: 2026-11-10T09:58:41.090Z\n"
+"PO-Revision-Date: 2026-11-10T09:58:41.091Z\n"
 
 msgid "TEI Instances tab — rows with a blank \"TEIid\""
 msgstr ""
@@ -114,6 +114,9 @@ msgstr ""
 msgid "Error saving registration status"
 msgstr ""
 
+msgid "The file {{fileName}} could not be read ({{reason}})"
+msgstr ""
+
 msgid "An unknown validation error occurred"
 msgstr ""
 
@@ -151,6 +154,11 @@ msgid "{{column}} must be a whole number 0 or higher, such as 0, 25 or 1,234"
 msgstr ""
 
 msgid "Import Ignored"
+msgstr ""
+
+msgid ""
+"The file has no data rows. Add the data below the column headers and upload "
+"it again."
 msgstr ""
 
 msgid "Profile"
