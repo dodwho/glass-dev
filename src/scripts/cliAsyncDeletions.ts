@@ -1,7 +1,7 @@
 import { command, run } from "cmd-ts";
 import "dotenv/config";
 
-import { getEnvVars, getInstance, warmUpSession } from "./common";
+import { failRun, getEnvVars, getInstance, SERVER_REQUEST_TIMEOUT_MS, warmUpSession } from "./common";
 import { getD2APiFromInstance } from "../utils/d2-api";
 import { DataStoreClient } from "../data/data-store/DataStoreClient";
 import { Id } from "../domain/entities/Ref";
@@ -95,7 +95,7 @@ async function main() {
             try {
                 const envVars = getEnvVars();
 
-                const instance = getInstance(envVars);
+                const instance = getInstance(envVars, { requestTimeoutMs: SERVER_REQUEST_TIMEOUT_MS });
                 const api = getD2APiFromInstance(instance);
                 await warmUpSession(api);
                 const dataStoreClient = new DataStoreClient(instance);
@@ -248,6 +248,8 @@ async function main() {
                                             glassUploadsToDelete,
                                             glassModules
                                         );
+                                        deletionRun.tried += unknownModule.length;
+                                        deletionRun.failed += unknownModule.length;
                                         unknownModule.forEach(upload =>
                                             consoleLogger.error(
                                                 `Module name not found for upload ${upload.id} (module ${upload.module}): removed from the deletion queue, nothing deleted`
@@ -312,11 +314,18 @@ async function main() {
                         });
                     })
                     .run(
-                        () =>
-                            consoleLogger.debug(
-                                `SUCCESS - Deleted all uploaded datasets marked for deletion with status PENDING.`
-                            ),
-                        error => consoleLogger.error(`ERROR - ${error}.`)
+                        () => {
+                            if (deletionRun.failed === 0) {
+                                consoleLogger.debug(
+                                    `SUCCESS - Deleted all uploaded datasets marked for deletion with status PENDING (${deletionRun.tried} tried).`
+                                );
+                            } else {
+                                failRun(
+                                    `FINISHED WITH FAILURES - ${deletionRun.failed} of ${deletionRun.tried} deletions tried did not complete (each is retried on the next run, or marked as an error after the maximum attempts).`
+                                );
+                            }
+                        },
+                        error => failRun(`ERROR - ${error}.`)
                     );
             } catch (e) {
                 consoleLogger.error(`Async deletions have stopped with error: ${e}. Please, restart again.`);
@@ -327,6 +336,9 @@ async function main() {
 
     run(cmd, process.argv.slice(2));
 }
+
+/** What this run did, for its closing message and exit code. */
+const deletionRun = { tried: 0, failed: 0 };
 
 type GlassUploadsWithModuleNameAndAttemps = GlassUploads & { moduleName: GlassModuleName; attempts: number };
 
@@ -414,6 +426,7 @@ function incrementAsyncDeletionOrDeleteIfMaxAttemptAndSetErrorStatus(
     upload: GlassUploadsWithModuleNameAndAttemps,
     maxAttemptsForAsyncDeletions: number
 ): FutureData<void> {
+    deletionRun.failed++;
     const nextAttempt = upload.attempts + 1;
     if (nextAttempt >= maxAttemptsForAsyncDeletions) {
         return removeAsyncDeletionByIdFromDatastore(upload.id, glassAsyncDeletionsRepository).flatMap(() => {
@@ -734,6 +747,7 @@ function deleteUploadedDatasets(
                             consoleLogger.debug(
                                 `Deleting upload ${uploadToDelete.id} from module ${uploadToDelete.moduleName}, org unit ${uploadToDelete.orgUnit} and period ${uploadToDelete.period}, requested by ${uploadToDelete.deletionRequest?.requestedBy} at ${uploadToDelete.deletionRequest?.requestedAt} (reason: ${uploadToDelete.deletionRequest?.reason})`
                             );
+                            deletionRun.tried++;
                             return setAsyncDeletionsStatus(
                                 repositories.glassAsyncDeletionsRepository,
                                 [uploadToDelete.id],

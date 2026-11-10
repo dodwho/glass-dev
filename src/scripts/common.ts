@@ -2,6 +2,7 @@ import { option, optional, string, Type } from "cmd-ts";
 import _ from "lodash";
 import http from "node:http";
 import https from "node:https";
+import consoleLogger from "../utils/consoleLogger";
 import { isElementOfUnion } from "../utils/ts-utils";
 import { D2Api } from "../types/d2-api";
 import { Instance } from "../data/entities/Instance";
@@ -102,6 +103,19 @@ export function getD2ApiFromArgs(args: D2ApiArgs): D2Api {
     const { baseUrl, auth } = args.auth ? { baseUrl: args.url, auth: args.auth } : getApiOptionsFromUrl(args.url);
     return new D2Api({ baseUrl, auth });
 }
+
+/** Logs an error that ends the run and makes the process exit with code 1, so cron and monitoring see the failure. */
+export function failRun(message: string): void {
+    consoleLogger.error(message);
+    process.exitCode = 1;
+}
+
+/**
+ * The time limit of one request in the cron servers (uploads, deletions, AMC recalculation). Long jobs are many short
+ * requests and checks on DHIS2 background jobs, so no request of a healthy DHIS2 comes near it; it only frees a server
+ * stuck on a request that never returns. A limit on the whole run would instead cut off real deletions.
+ */
+export const SERVER_REQUEST_TIMEOUT_MS = 10 * 60 * 1000;
 
 /** requestTimeoutMs: a script that must not hang on a request that never returns sets one. */
 export function getInstance(args: D2ApiArgs, options: { requestTimeoutMs?: number } = {}): Instance {

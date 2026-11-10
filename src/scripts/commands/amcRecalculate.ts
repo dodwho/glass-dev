@@ -407,11 +407,11 @@ export async function runAmcRecalculation(
             );
     }
 
-    logger.success(
-        `[${new Date().toISOString()}] END - AMC recalculations finished: processed=${summary.processed}, failed=${
-            summary.failures.length
-        } of ${pairs.length}`
-    );
+    // A run with failed pairs is not a success: the closing line says so (and cliAMC exits with code 1).
+    const closing = `processed=${summary.processed}, failed=${summary.failures.length} of ${pairs.length}`;
+    if (summary.failures.length === 0)
+        logger.success(`[${new Date().toISOString()}] END - AMC recalculations finished: ${closing}`);
+    else logger.error(`[${new Date().toISOString()}] END - AMC recalculations FINISHED WITH FAILURES: ${closing}`);
 
     summary.reportLines = audit.summarise();
     return summary;

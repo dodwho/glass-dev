@@ -1,7 +1,7 @@
 import { boolean, command, flag, number, option, run } from "cmd-ts";
 
 import { setupLogger, logger } from "../utils/logger";
-import { getApiUrlOptions, getInstance, warmUpSession } from "./common";
+import { getApiUrlOptions, getInstance, SERVER_REQUEST_TIMEOUT_MS, warmUpSession } from "./common";
 import { getD2APiFromInstance } from "../utils/d2-api";
 import { DataStoreClient } from "../data/data-store/DataStoreClient";
 import { AMCProductDataDefaultRepository } from "../data/repositories/data-entry/AMCProductDataDefaultRepository";
@@ -38,7 +38,7 @@ async function main() {
             }),
         },
         handler: async args => {
-            const instance = getInstance(args);
+            const instance = getInstance(args, { requestTimeoutMs: SERVER_REQUEST_TIMEOUT_MS });
             const api = getD2APiFromInstance(instance);
             await setupLogger(instance, { isDebug: args.debug });
             await warmUpSession(api);

@@ -132,4 +132,23 @@ describe("getInstance", () => {
             (unlimited.apiConnection as unknown as { options: { timeout?: number } }).options.timeout
         ).toBeUndefined();
     });
+
+    it("fails a request that never returns, but not one that is only slow (the limit applies to each request)", async () => {
+        const server = http.createServer((request, response) => {
+            if (request.url?.includes("slow")) setTimeout(() => response.end("{}"), 300);
+            // any other path: never answered
+        });
+        await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+        const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+        try {
+            const api = getD2APiFromInstance(getInstance({ url, token: "t" }, { requestTimeoutMs: 1000 }));
+
+            await expect(api.request({ method: "get", url: "/hung" }).getData()).rejects.toBeDefined();
+            await expect(api.request({ method: "get", url: "/slow" }).getData()).resolves.toEqual({});
+        } finally {
+            server.closeAllConnections();
+            await new Promise<void>(resolve => server.close(() => resolve()));
+        }
+    }, 15_000);
 });

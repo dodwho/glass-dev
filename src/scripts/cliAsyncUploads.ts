@@ -1,7 +1,7 @@
 ﻿import { command, run } from "cmd-ts";
 import "dotenv/config";
 
-import { getEnvVars, getInstance, warmUpSession } from "./common";
+import { failRun, getEnvVars, getInstance, SERVER_REQUEST_TIMEOUT_MS, warmUpSession } from "./common";
 import { getD2APiFromInstance } from "../utils/d2-api";
 import { DataStoreClient } from "../data/data-store/DataStoreClient";
 import { GeneralInfoRepository } from "../domain/repositories/GeneralInfoRepository";
@@ -77,7 +77,7 @@ async function main() {
             try {
                 const envVars = getEnvVars();
 
-                const instance = getInstance(envVars);
+                const instance = getInstance(envVars, { requestTimeoutMs: SERVER_REQUEST_TIMEOUT_MS });
                 const api = getD2APiFromInstance(instance);
                 await warmUpSession(api);
                 const dataStoreClient = new DataStoreClient(instance);
@@ -163,20 +163,20 @@ async function main() {
                                                                             );
                                                                         },
                                                                         error => {
-                                                                            consoleLogger.error(
+                                                                            failRun(
                                                                                 `ERROR - An error occured while importing: ${error}`
                                                                             );
                                                                         }
                                                                     );
                                                                 },
                                                                 error =>
-                                                                    consoleLogger.error(
+                                                                    failRun(
                                                                         `ERROR - Error while getting all countries: ${error}.`
                                                                     )
                                                             );
                                                         },
                                                         error =>
-                                                            consoleLogger.error(
+                                                            failRun(
                                                                 `ERROR - Error while getting GLASS modules from Datastore: ${error}.`
                                                             )
                                                     );
@@ -187,7 +187,7 @@ async function main() {
                                                 }
                                             },
                                             error =>
-                                                consoleLogger.error(
+                                                failRun(
                                                     `ERROR - Error while setting errorAsyncUploading in Datastore: ${error}.`
                                                 )
                                         );
@@ -195,13 +195,10 @@ async function main() {
                                         consoleLogger.debug(`There is nothing marked for async upload in Datastore.`);
                                     }
                                 },
-                                error =>
-                                    consoleLogger.error(
-                                        `ERROR - Error while getting async uploads from Datastore: ${error}.`
-                                    )
+                                error => failRun(`ERROR - Error while getting async uploads from Datastore: ${error}.`)
                             );
                     },
-                    error => consoleLogger.error(`ERROR - Error while getting general info from Datastore: ${error}.`)
+                    error => failRun(`ERROR - Error while getting general info from Datastore: ${error}.`)
                 );
             } catch (e) {
                 consoleLogger.error(`Async uploads have stopped with error: ${e}. Please, restart again.`);
