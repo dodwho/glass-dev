@@ -42,6 +42,8 @@ const WHO_ONLY_STATUSES: DataSubmissionStatusTypes[] = ["APPROVED", "REJECTED", 
 
 export type DataSubmissionStage = "COUNTRY" | "WHO";
 
+const DHIS2_UID = /^[A-Za-z][A-Za-z0-9]{10}$/;
+
 export function dataSubmissionKey(submission: Pick<GlassDataSubmission, "module" | "orgUnit" | "period">): string {
     return `${submission.module}|${submission.orgUnit}|${submission.period}`;
 }
@@ -90,12 +92,19 @@ export function findDataSubmissionProblems(submissions: GlassDataSubmission[], m
         .forEach((group, key) => {
             if (group.length > 1) problems.push(`${key}: ${group.length} entries (${group.map(s => s.id).join(", ")})`);
         });
+    _(submissions)
+        .groupBy(submission => submission.id)
+        .forEach((group, id) => {
+            if (group.length > 1)
+                problems.push(`${id}: used by ${group.length} entries (${group.map(dataSubmissionKey).join(", ")})`);
+        });
 
     submissions.forEach(submission => {
         const name = `${submission.id} ${dataSubmissionKey(submission)}`;
         const history = submission.statusHistory ?? [];
         if (!submission.id || !submission.module || !submission.orgUnit || !submission.period)
             problems.push(`${name}: id, module, orgUnit or period missing`);
+        else if (!DHIS2_UID.test(submission.id)) problems.push(`${name}: id is not a valid DHIS2 uid`);
         if (!moduleIds.has(submission.module)) problems.push(`${name}: unknown module`);
         if (!DATA_SUBMISSION_STATUSES.includes(submission.status))
             problems.push(`${name}: unknown status ${submission.status}`);
@@ -141,10 +150,14 @@ function toStageEvent(submission: GlassDataSubmission, change: StatusHistoryType
     };
 }
 
-/** A stored submission with its whole history, as one tracked entity with one enrolment (new uids). */
+/**
+ * A stored submission with its whole history, as one tracked entity with one enrolment. The tracked entity keeps the
+ * submission's own id, so the uploads that point at it (uploads program, "Data submission id") still find it; the
+ * enrolment and event ids are new.
+ */
 export function toTrackedEntity(submission: GlassDataSubmission): D2TrackedEntityInstanceToPost {
     const ids = dataSubmissionsProgramIds;
-    const trackedEntity = generateUid();
+    const trackedEntity = submission.id;
     const enrolledAt = toOccurredAt(submission.statusHistory[0]?.changedAt ?? "");
     return {
         trackedEntity,

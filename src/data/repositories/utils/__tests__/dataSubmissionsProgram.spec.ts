@@ -57,6 +57,13 @@ describe("toTrackedEntity", () => {
     const enrollment = entity.enrollments[0];
     const events = enrollment?.events ?? [];
 
+    it("keeps the submission's id as the tracked entity id and gives the enrolment and events new ids", () => {
+        expect(entity.trackedEntity).toBe("qEWaF2max48");
+        expect(enrollment?.trackedEntity).toBe("qEWaF2max48");
+        expect(enrollment?.enrollment).not.toBe("qEWaF2max48");
+        expect(new Set(events.map(event => event.event)).size).toBe(events.length);
+    });
+
     it("keys the tracked entity by module|orgUnit|period and enrols it once, from the first change", () => {
         expect(entity.attributes).toEqual([{ attribute: ids.keyAttribute, value: `${AMR}|VPesUmegQpP|2022` }]);
         expect(entity.enrollments).toHaveLength(1);
@@ -126,14 +133,24 @@ describe("findDataSubmissionProblems", () => {
         expect(problems).toEqual([`${dataSubmissionKey(submission())}: 2 entries (qEWaF2max48, voq5kRfySUQ)`]);
     });
 
+    it("stops on an id that is not a DHIS2 uid, and on one id used by two entries", () => {
+        const other = submission({ id: "voq5kRfySUQ", period: "2023" });
+        expect(findDataSubmissionProblems([submission({ id: "1abc" })], modules)).toEqual([
+            `1abc ${AMR}|VPesUmegQpP|2022: id is not a valid DHIS2 uid`,
+        ]);
+        expect(findDataSubmissionProblems([other, { ...other, period: "2024" }], modules)).toEqual([
+            `voq5kRfySUQ: used by 2 entries (${AMR}|VPesUmegQpP|2023, ${AMR}|VPesUmegQpP|2024)`,
+        ]);
+    });
+
     it("stops on an empty history, an unknown module or status, and a last change that is not the status", () => {
         const problems = findDataSubmissionProblems(
             [
-                submission({ id: "a1", period: "2020", statusHistory: [] }),
-                submission({ id: "a2", period: "2021", module: "unknownMod1" }),
-                submission({ id: "a3", period: "2023", status: "APPROVED" }),
+                submission({ id: "Aa000000001", period: "2020", statusHistory: [] }),
+                submission({ id: "Aa000000002", period: "2021", module: "unknownMod1" }),
+                submission({ id: "Aa000000003", period: "2023", status: "APPROVED" }),
                 submission({
-                    id: "a4",
+                    id: "Aa000000004",
                     period: "2024",
                     status: "NOT_COMPLETED",
                     statusHistory: [{ to: "DONE" as never, changedAt: "yesterday" }],
@@ -142,12 +159,12 @@ describe("findDataSubmissionProblems", () => {
             modules
         );
         expect(problems).toEqual([
-            `a1 ${AMR}|VPesUmegQpP|2020: empty status history`,
-            "a2 unknownMod1|VPesUmegQpP|2021: unknown module",
-            `a3 ${AMR}|VPesUmegQpP|2023: last change is PENDING_APPROVAL, stored status is APPROVED`,
-            `a4 ${AMR}|VPesUmegQpP|2024: last change is DONE, stored status is NOT_COMPLETED`,
-            `a4 ${AMR}|VPesUmegQpP|2024 #0: unknown status DONE`,
-            `a4 ${AMR}|VPesUmegQpP|2024 #0: invalid changedAt yesterday`,
+            `Aa000000001 ${AMR}|VPesUmegQpP|2020: empty status history`,
+            "Aa000000002 unknownMod1|VPesUmegQpP|2021: unknown module",
+            `Aa000000003 ${AMR}|VPesUmegQpP|2023: last change is PENDING_APPROVAL, stored status is APPROVED`,
+            `Aa000000004 ${AMR}|VPesUmegQpP|2024: last change is DONE, stored status is NOT_COMPLETED`,
+            `Aa000000004 ${AMR}|VPesUmegQpP|2024 #0: unknown status DONE`,
+            `Aa000000004 ${AMR}|VPesUmegQpP|2024 #0: invalid changedAt yesterday`,
         ]);
     });
 

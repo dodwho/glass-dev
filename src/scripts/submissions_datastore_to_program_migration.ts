@@ -1,6 +1,7 @@
 /**
  * SUB-4: move the data submissions (DataStore glass/data-submissions) into the submissions tracker program: one tracked
  * entity and enrolment per submission, one event per status change (mapping and stages: dataSubmissionsProgram.ts).
+ * The tracked entity keeps the submission's own id, so the uploads that point at it still find it.
  * The DataStore key is only read, never changed.
  *
  * Every run first checks the source and stops, writing nothing, if a submission cannot be moved as it is (two entries
@@ -329,9 +330,11 @@ async function main() {
             const after = await readProgram(api);
             const differences = submissions.flatMap(submission => {
                 const stored = after.get(dataSubmissionKey(submission));
-                const difference = stored
-                    ? findHistoryDifference(submission.statusHistory, stored.history)
-                    : "not in the program";
+                const difference = !stored
+                    ? "not in the program"
+                    : stored.trackedEntity !== submission.id
+                    ? `stored under id ${stored.trackedEntity}, expected ${submission.id}`
+                    : findHistoryDifference(submission.statusHistory, stored.history);
                 return difference ? [[dataSubmissionKey(submission), submission.id, difference]] : [];
             });
             const programChecksum = checksum(
