@@ -10,7 +10,8 @@ import {
     warmUpSession,
 } from "./common";
 import dotenv from "dotenv";
-import { GlassDataSubmissionsDefaultRepository } from "../data/repositories/GlassDataSubmissionDefaultRepository";
+import { getGlassDataSubmissionRepository } from "../data/repositories/GlassDataSubmissionSelectedRepository";
+import { GlassDataSubmissionsRepository } from "../domain/repositories/GlassDataSubmissionRepository";
 import { DataStoreClient } from "../data/data-store/DataStoreClient";
 import { GetSpecificDataSubmissionUseCase } from "../domain/usecases/GetSpecificDataSubmissionUseCase";
 import { MetadataDefaultRepository } from "../data/repositories/MetadataDefaultRepository";
@@ -38,7 +39,7 @@ const moduleName = "AMR";
 const moduleId = "AVnpk4xiXGG";
 let orgUnits: CodedRef[] = [];
 let getSpecificDataSubmission: GetSpecificDataSubmissionUseCase;
-let glassDataSubmissionRepository: GlassDataSubmissionsDefaultRepository;
+let glassDataSubmissionRepository: GlassDataSubmissionsRepository;
 let deleteDocumentInfoByUploadIdUseCase: DeleteDocumentInfoByUploadIdUseCase;
 
 // Initialize the global variables
@@ -53,7 +54,7 @@ async function initializeGlobals(envVars: any) {
     const uploadsFormDataBuilder = getUploadsFormDataBuilder(runtime);
     glassUploadsRepository = new GlassUploadsProgramRepository(api, uploadsFormDataBuilder);
     glassDocumentsRepository = new GlassDocumentsDefaultRepository(dataStoreClient, instance);
-    glassDataSubmissionRepository = new GlassDataSubmissionsDefaultRepository(dataStoreClient);
+    glassDataSubmissionRepository = getGlassDataSubmissionRepository(api, dataStoreClient);
     getSpecificDataSubmission = new GetSpecificDataSubmissionUseCase(glassDataSubmissionRepository);
     setSubmissionStatus = new SetDataSubmissionStatusUseCase(glassDataSubmissionRepository);
     deleteDocumentInfoByUploadIdUseCase = new DeleteDocumentInfoByUploadIdUseCase(
