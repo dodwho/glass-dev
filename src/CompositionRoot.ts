@@ -1,6 +1,6 @@
 import { DataStoreClient } from "./data/data-store/DataStoreClient";
 import { Instance } from "./data/entities/Instance";
-import { GlassDataSubmissionsDefaultRepository } from "./data/repositories/GlassDataSubmissionDefaultRepository";
+import { getGlassDataSubmissionRepository } from "./data/repositories/GlassDataSubmissionSelectedRepository";
 import { GlassModuleDefaultRepository } from "./data/repositories/GlassModuleDefaultRepository";
 import { GlassNewsDefaultRepository } from "./data/repositories/GlassNewsDefaultRepository";
 import { GlassUploadsProgramRepository } from "./data/repositories/GlassUploadsProgramRepository";
@@ -149,7 +149,7 @@ export function getCompositionRoot(instance: Instance) {
     const instanceRepository = new InstanceDefaultRepository(instance, dataStoreClient);
     const glassModuleRepository = new GlassModuleDefaultRepository(dataStoreClient);
     const glassNewsRepository = new GlassNewsDefaultRepository(dataStoreClient);
-    const glassDataSubmissionRepository = new GlassDataSubmissionsDefaultRepository(dataStoreClient);
+    const glassDataSubmissionRepository = getGlassDataSubmissionRepository(api, dataStoreClient);
     const glassUploadsRepository = new GlassUploadsProgramRepository(api, uploadsFormDataBuilder);
     const glassDocumentsRepository = new GlassDocumentsDefaultRepository(dataStoreClient, instance);
     const risDataRepository = new RISDataCSVDefaultRepository();

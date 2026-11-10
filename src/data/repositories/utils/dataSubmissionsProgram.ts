@@ -48,6 +48,13 @@ export function dataSubmissionKey(submission: Pick<GlassDataSubmission, "module"
     return `${submission.module}|${submission.orgUnit}|${submission.period}`;
 }
 
+export function parseDataSubmissionKey(
+    key: string
+): Pick<GlassDataSubmission, "module" | "orgUnit" | "period"> | undefined {
+    const [module, orgUnit, period, ...rest] = key.split("|");
+    return module && orgUnit && period && rest.length === 0 ? { module, orgUnit, period } : undefined;
+}
+
 /**
  * WHO decides approve, reject, accept an update request, and Reopen: PENDING_APPROVAL -> NOT_COMPLETED, the only
  * status d2-reports offers Reopen on (decision 9 Nov 2026, applied to past history too). Everything else is a country
@@ -126,8 +133,8 @@ export function findDataSubmissionProblems(submissions: GlassDataSubmission[], m
     return problems;
 }
 
-/** One stage event for one status change, with new uids. */
-function toStageEvent(submission: GlassDataSubmission, change: StatusHistoryType): D2TrackerEventToPost {
+/** One stage event for one status change, with a new uid. */
+export function toStageEvent(submission: GlassDataSubmission, change: StatusHistoryType): D2TrackerEventToPost {
     const ids = dataSubmissionsProgramIds;
     const stage = stageOfStatusChange(change);
     const dataValues = _.compact([
