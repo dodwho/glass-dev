@@ -20,7 +20,8 @@ export function useGlassUploads(compositionRoot: CompositionRoot) {
     });
 
     React.useEffect(() => {
-        compositionRoot.glassUploads.getByModuleOU(moduleId, orgUnitId).run(
+        // Switching country cancels the request of the previous one, so a slow answer cannot replace the list.
+        return compositionRoot.glassUploads.getByModuleOU(moduleId, orgUnitId).run(
             uploads => setUploads({ kind: "loaded", data: uploads }),
             error => setUploads({ kind: "error", message: error })
         );

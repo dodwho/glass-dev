@@ -1,4 +1,3 @@
-import { ImportSummaryErrors } from "../../domain/entities/data-entry/ImportSummary";
 import { DeletionRequest, GlassUploadsStatus } from "../../domain/entities/GlassUploads";
 
 export interface UploadsDataItem {
@@ -22,7 +21,7 @@ export interface UploadsDataItem {
     correspondingRisUploadId: string;
     eventListFileId?: string;
     calculatedEventListFileId?: string;
-    importSummary?: ImportSummaryErrors;
+    hasImportSummary?: boolean;
     eventListDataDeleted?: boolean;
     calculatedEventListDataDeleted?: boolean;
     errorAsyncDeleting?: boolean;

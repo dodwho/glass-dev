@@ -58,6 +58,8 @@ export interface GlassUploads {
     correspondingRisUploadId: string;
     eventListFileId?: string;
     calculatedEventListFileId?: string;
+    /** Reads (getById, lists) do not download the summary files: they set hasImportSummary; getImportSummaries fetches them. */
+    hasImportSummary?: boolean;
     importSummary?: ImportSummaryErrors;
     eventListDataDeleted?: boolean;
     calculatedEventListDataDeleted?: boolean;

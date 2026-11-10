@@ -29,7 +29,7 @@ import { useGlassCaptureAccess } from "../../hooks/useGlassCaptureAccess";
 import { StyledLoaderContainer } from "../upload/ConsistencyChecks";
 import { useCurrentPeriodContext } from "../../contexts/current-period-context";
 import { moduleProperties } from "../../../domain/utils/ModuleProperties";
-import { ImportSummaryErrors } from "../../../domain/entities/data-entry/ImportSummary";
+import { useImportSummaryErrorsDialog } from "../../hooks/useImportSummaryErrorsDialog";
 import { ImportSummaryErrorsDialog } from "../import-summary-errors-dialog/ImportSummaryErrorsDialog";
 import { glassColors } from "../../pages/app/themes/dhis2.theme";
 import { useGlassUploadsAsyncDeletions } from "../../hooks/useGlassUploadsAsyncDeletions";
@@ -69,7 +69,8 @@ export const UploadsTableBody: React.FC<UploadsTableBodyProps> = ({
     const [loading, setLoading] = useState<boolean>(false);
     const [deleteOpen, setDeleteOpen] = React.useState(false);
     const [completeOpen, setCompleteOpen] = React.useState(false);
-    const [importSummaryErrorsToShow, setImportSummaryErrorsToShow] = React.useState<ImportSummaryErrors | null>(null);
+    const { importSummaryErrorsToShow, showImportSummaryErrors, closeImportSummaryErrors } =
+        useImportSummaryErrorsDialog();
     const [rowToDelete, setRowToDelete] = useState<UploadsDataItem>();
     const [deleteReason, setDeleteReason] = useState("");
     const [rowToComplete, setRowToComplete] = useState<UploadsDataItem>();
@@ -635,12 +636,6 @@ export const UploadsTableBody: React.FC<UploadsTableBodyProps> = ({
         setCompleteStatus();
     };
 
-    const handleShowImportSummaryErrors = useCallback((row: UploadsDataItem) => {
-        if (row.importSummary) {
-            setImportSummaryErrorsToShow(row.importSummary);
-        }
-    }, []);
-
     const isDeletedDisabled = useCallback(
         (row: UploadsDataItem) => {
             return (
@@ -713,7 +708,7 @@ export const UploadsTableBody: React.FC<UploadsTableBodyProps> = ({
                                 </ConfirmationDialog>
                                 <ImportSummaryErrorsDialog
                                     importSummaryErrorsToShow={importSummaryErrorsToShow}
-                                    onClose={() => setImportSummaryErrorsToShow(null)}
+                                    onClose={closeImportSummaryErrors}
                                 />
                                 <ConfirmationDialog
                                     isOpen={completeOpen}
@@ -737,7 +732,7 @@ export const UploadsTableBody: React.FC<UploadsTableBodyProps> = ({
                         </TableCell>
                     </TableRow>
                     {rows.map((row: UploadsDataItem) => (
-                        <TableRow key={row.id} onClick={() => handleShowImportSummaryErrors(row)}>
+                        <TableRow key={row.id} onClick={() => showImportSummaryErrors(row)}>
                             <TableCell>{row.uploadDate ? dayjs(row.uploadDate).format("DD-MM-YYYY") : ""}</TableCell>
                             <TableCell>{row.uploadedBy ?? i18n.t("Not recorded")}</TableCell>
                             <TableCell>{row.period}</TableCell>
@@ -821,7 +816,9 @@ export const UploadsTableBody: React.FC<UploadsTableBodyProps> = ({
                                     )}
                                 </TableCell>
                             )}
-                            <StyledCTACell className="cta">{row.importSummary && <ChevronRightIcon />}</StyledCTACell>
+                            <StyledCTACell className="cta">
+                                {row.hasImportSummary && <ChevronRightIcon />}
+                            </StyledCTACell>
                         </TableRow>
                     ))}
                 </StyledTableBody>

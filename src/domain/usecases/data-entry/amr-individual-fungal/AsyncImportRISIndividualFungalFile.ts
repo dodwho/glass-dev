@@ -86,9 +86,11 @@ export class AsyncImportRISIndividualFungalFile {
         return this.repositories.asyncUploadProgressRepository.get(uploadId).flatMap(previous => {
             if (previous?.state === "COMPLETED") {
                 consoleLogger.debug(`Upload ${uploadId} was already imported by an earlier run`);
+                // Strict on purpose: the caller sets the upload status from these summaries, so an unreadable file must
+                // fail the run, not read as "no errors".
                 return this.repositories.glassUploadsRepository
-                    .getById(uploadId)
-                    .map(upload => upload.asyncImportSummaries ?? []);
+                    .getImportSummaries(uploadId)
+                    .map(({ asyncImportSummaries }) => asyncImportSummaries ?? []);
             }
 
             return AsyncUploadProgressTracker.start(this.repositories, {

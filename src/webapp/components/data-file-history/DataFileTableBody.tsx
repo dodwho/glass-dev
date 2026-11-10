@@ -1,6 +1,6 @@
 import i18n from "@eyeseetea/d2-ui-components/locales";
 import { useSnackbar } from "@eyeseetea/d2-ui-components";
-import React, { useCallback } from "react";
+import React from "react";
 import { Button, TableBody, TableCell, TableRow } from "@material-ui/core";
 import styled from "styled-components";
 import { DataFileHistoryItemProps } from "./DataFileTable";
@@ -11,7 +11,7 @@ import dayjs from "dayjs";
 import { useAppContext } from "../../contexts/app-context";
 import { moduleProperties } from "../../../domain/utils/ModuleProperties";
 import { useCurrentModuleContext } from "../../contexts/current-module-context";
-import { ImportSummaryErrors } from "../../../domain/entities/data-entry/ImportSummary";
+import { useImportSummaryErrorsDialog } from "../../hooks/useImportSummaryErrorsDialog";
 import { ImportSummaryErrorsDialog } from "../import-summary-errors-dialog/ImportSummaryErrorsDialog";
 
 export interface DataFileTableBodyProps {
@@ -19,7 +19,8 @@ export interface DataFileTableBodyProps {
 }
 
 export const DataFileTableBody: React.FC<DataFileTableBodyProps> = ({ rows }) => {
-    const [importSummaryErrorsToShow, setImportSummaryErrorsToShow] = React.useState<ImportSummaryErrors | null>(null);
+    const { importSummaryErrorsToShow, showImportSummaryErrors, closeImportSummaryErrors } =
+        useImportSummaryErrorsDialog();
 
     const { compositionRoot } = useAppContext();
     const snackbar = useSnackbar();
@@ -40,18 +41,12 @@ export const DataFileTableBody: React.FC<DataFileTableBodyProps> = ({ rows }) =>
         );
     };
 
-    const handleShowImportSummaryErrors = useCallback((row: DataFileHistoryItemProps) => {
-        if (row.importSummary) {
-            setImportSummaryErrorsToShow(row.importSummary);
-        }
-    }, []);
-
     return (
         <>
             {rows && rows.length ? (
                 <StyledTableBody>
                     {rows.map((row: DataFileHistoryItemProps) => (
-                        <TableRow key={row.id} onClick={() => handleShowImportSummaryErrors(row)}>
+                        <TableRow key={row.id} onClick={() => showImportSummaryErrors(row)}>
                             <TableCell>{row.fileType}</TableCell>
                             <TableCell>{row.countryCode.toUpperCase()}</TableCell>
                             {moduleProperties.get(currentModuleAccess.moduleName)?.isbatchReq && (
@@ -78,7 +73,9 @@ export const DataFileTableBody: React.FC<DataFileTableBodyProps> = ({ rows }) =>
                                 </Button>
                             </TableCell>
                             <TableCell>{row?.rows}</TableCell>
-                            <StyledCTACell className="cta">{row.importSummary && <ChevronRightIcon />}</StyledCTACell>
+                            <StyledCTACell className="cta">
+                                {row.hasImportSummary && <ChevronRightIcon />}
+                            </StyledCTACell>
                         </TableRow>
                     ))}
                 </StyledTableBody>
@@ -91,7 +88,7 @@ export const DataFileTableBody: React.FC<DataFileTableBodyProps> = ({ rows }) =>
             )}
             <ImportSummaryErrorsDialog
                 importSummaryErrorsToShow={importSummaryErrorsToShow}
-                onClose={() => setImportSummaryErrorsToShow(null)}
+                onClose={closeImportSummaryErrors}
             />
         </>
     );

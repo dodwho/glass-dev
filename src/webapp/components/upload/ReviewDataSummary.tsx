@@ -94,13 +94,16 @@ export const ReviewDataSummary: React.FC<ReviewDataSummaryProps> = ({
     ]);
 
     React.useEffect(() => {
+        // Once the analytics run is later than the import the report is ready: nothing left to wait for.
+        if (isReportReady) return;
+
         const timer = setInterval(() => {
             setRefetch({});
         }, 3000);
         return () => {
             clearInterval(timer);
         };
-    }, [setRefetch]);
+    }, [setRefetch, isReportReady]);
 
     const importSummary = fileType === "primary" ? primaryFileImportSummary : secondaryFileImportSummary;
     const hasBlockingErrors = [primaryFileImportSummary, secondaryFileImportSummary].some(

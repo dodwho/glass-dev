@@ -7,9 +7,21 @@ import { ImportSummary, ImportSummaryErrors } from "../entities/data-entry/Impor
  * setCalculatedEventListFileId, setEventListDataDeleted, setCalculatedEventListDataDeleted, setMultipleErrorAsyncDeleting,
  * setMultipleErrorAsyncUploading, saveImportSummaries functions to return and receive entities, not primitives, to avoid bussiness rules in repository
  */
+export type UploadImportSummaries = {
+    importSummary?: ImportSummaryErrors;
+    asyncImportSummaries?: ImportSummary[];
+};
+
+/**
+ * No read of an upload (getById, getByIds, the lists) downloads its summary files, so a missing or unreadable file
+ * cannot fail a list, a status change or a deletion run. getImportSummaries is the only read of them and fails when a
+ * file cannot be read: the caller decides what that means (the screen shows no summary; the import server must not
+ * guess, because it sets the upload status from the summaries).
+ */
 export interface GlassUploadsRepository {
     getById(id: Id): FutureData<GlassUploads>;
     getByIds(ids: Id[], options?: { chunkSize: number }): FutureData<GlassUploads[]>;
+    getImportSummaries(id: Id): FutureData<UploadImportSummaries>;
     save(upload: GlassUploads): FutureData<void>;
     setStatus(id: Id, status: GlassUploadsStatus): FutureData<void>;
     setBatchId(id: string, batchId: string): FutureData<void>;

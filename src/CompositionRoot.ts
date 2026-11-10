@@ -98,6 +98,7 @@ import { DeletePrimaryFileDataUseCase } from "./domain/usecases/data-entry/Delet
 import { DeleteSecondaryFileDataUseCase } from "./domain/usecases/data-entry/DeleteSecondaryFileDataUseCase";
 import { DownloadDocumentAsArrayBufferUseCase } from "./domain/usecases/DownloadDocumentAsArrayBufferUseCase";
 import { GetGlassUploadByIdUseCase } from "./domain/usecases/GetGlassUploadByIdUseCase";
+import { GetGlassUploadImportSummariesUseCase } from "./domain/usecases/GetGlassUploadImportSummariesUseCase";
 import { GlassAsyncDeletionsDefaultRepository } from "./data/repositories/GlassAsyncDeletionsDefaultRepository";
 import { EncryptionDefaultRepository } from "./data/repositories/EncryptionDefaultRepository";
 import { GetAsyncUploadsUseCase } from "./domain/usecases/GetAsyncUploadsUseCase";
@@ -217,6 +218,7 @@ export function getCompositionRoot(instance: Instance) {
         }),
         glassUploads: getExecute({
             getById: new GetGlassUploadByIdUseCase(glassUploadsRepository),
+            getImportSummaries: new GetGlassUploadImportSummariesUseCase(glassUploadsRepository),
             setStatus: new SetUploadStatusUseCase(glassUploadsRepository),
             requestDeletion: new RequestUploadDeletionUseCase(glassUploadsRepository),
             getDeletedByModuleOU: new GetDeletedGlassUploadsByModuleOUUseCase(glassUploadsRepository),
