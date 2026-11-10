@@ -1,4 +1,5 @@
 import { ASYNC_UPLOAD_STALE_AFTER_MS } from "./AsyncUploadProgress";
+import { GlassModuleName, isGlassModuleName } from "./GlassModule";
 import { DeletionRequest } from "./GlassUploads";
 import { Id } from "./Ref";
 
@@ -38,4 +39,25 @@ export function splitByDeletionRequest<Upload extends { id: Id; deletionRequest?
     const unrequested = uploads.filter(upload => !upload.deletionRequest);
     const unrequestedIds = new Set(unrequested.map(upload => upload.id));
     return { requested: queue.filter(entry => !unrequestedIds.has(entry.uploadId)), unrequested };
+}
+
+/**
+ * Pairs each upload with the name of its module. An upload whose module is not a known GLASS module cannot be
+ * deleted: it is returned apart so the caller can take it out of the queue and go on with the others. (Throwing
+ * for it inside a Future mapper stopped every deletion run, because fluture rethrows it outside the Future.)
+ */
+export function splitByKnownModule<Upload extends { module: Id }>(
+    uploads: Upload[],
+    modules: { id: Id; name: string }[]
+): { known: Array<Upload & { moduleName: GlassModuleName }>; unknownModule: Upload[] } {
+    const known: Array<Upload & { moduleName: GlassModuleName }> = [];
+    const unknownModule: Upload[] = [];
+
+    uploads.forEach(upload => {
+        const moduleName = modules.find(module => module.id === upload.module)?.name;
+        if (isGlassModuleName(moduleName)) known.push({ ...upload, moduleName });
+        else unknownModule.push(upload);
+    });
+
+    return { known, unknownModule };
 }

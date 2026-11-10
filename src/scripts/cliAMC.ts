@@ -1,14 +1,14 @@
 import { boolean, command, flag, number, option, run } from "cmd-ts";
 
 import { setupLogger, logger } from "../utils/logger";
-import { getApiUrlOptions, getInstance, warmUpSession } from "./common";
+import { getApiUrlOptions, getInstance, SERVER_REQUEST_TIMEOUT_MS, warmUpSession } from "./common";
 import { getD2APiFromInstance } from "../utils/d2-api";
 import { DataStoreClient } from "../data/data-store/DataStoreClient";
 import { AMCProductDataDefaultRepository } from "../data/repositories/data-entry/AMCProductDataDefaultRepository";
 import { GlassATCDefaultRepository } from "../data/repositories/GlassATCDefaultRepository";
 import { AMCSubstanceDataDefaultRepository } from "../data/repositories/data-entry/AMCSubstanceDataDefaultRepository";
 import { GlassModuleDefaultRepository } from "../data/repositories/GlassModuleDefaultRepository";
-import { disableRecalculations, runAmcRecalculation } from "./commands/amcRecalculate";
+import { runAmcRecalculation } from "./commands/amcRecalculate";
 import consoleLogger from "../utils/consoleLogger";
 
 /**
@@ -38,7 +38,7 @@ async function main() {
             }),
         },
         handler: async args => {
-            const instance = getInstance(args);
+            const instance = getInstance(args, { requestTimeoutMs: SERVER_REQUEST_TIMEOUT_MS });
             const api = getD2APiFromInstance(instance);
             await setupLogger(instance, { isDebug: args.debug });
             await warmUpSession(api);
@@ -66,11 +66,13 @@ async function main() {
                     logger.error(`[${new Date().toISOString()}] FAILED orgUnit=${orgUnitId} period=${period}: ${error}`)
                 );
 
-                logger.info(`[${new Date().toISOString()}] Waiting for next AMC recalculations...`);
+                // The flag stays on (see runAmcRecalculation), so the cron job runs again; the exit code tells it failed.
+                if (summary.failures.length > 0) process.exitCode = 1;
+                else logger.info(`[${new Date().toISOString()}] Waiting for next AMC recalculations...`);
             } catch (err) {
-                await disableRecalculations(atcRepository).catch(() => undefined);
+                // The flag is left as it is, so the next scheduled run tries again.
                 await logger.error(
-                    `[${new Date().toISOString()}] ERROR - AMC recalculations were not properly executed: ${err}. They will run again on the next iteration if re-enabled.`
+                    `[${new Date().toISOString()}] ERROR - AMC recalculations were not properly executed: ${err}. They will run again on the next iteration.`
                 );
                 consoleLogger.error(
                     `[${new Date().toISOString()}] AMC recalculations stopped with error: ${err}. Please restart.`

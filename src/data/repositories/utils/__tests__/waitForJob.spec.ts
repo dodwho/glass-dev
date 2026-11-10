@@ -61,6 +61,31 @@ describe("waitForJob", () => {
         expect(requests).toHaveLength(3);
     });
 
+    it("gives up on a job DHIS2 knows nothing of (an empty task list for maxEmptyChecks checks)", async () => {
+        const { api, requests } = fakeApi({ [tasks]: [[], [], [], [{ completed: true }]] });
+        await expect(
+            waitForJob(api, "DATAVALUE_IMPORT", "job-1", { ...options, maxEmptyChecks: 3 }).toPromise()
+        ).rejects.toThrow(/no record of DATAVALUE_IMPORT job job-1.*lost/);
+        expect(requests).toHaveLength(3);
+    });
+
+    it("does not count an empty list as lost when the job shows up before maxEmptyChecks", async () => {
+        const { api } = fakeApi({
+            [tasks]: [[], [{ completed: false }], [], [{ completed: true }]],
+            [summaries]: [summary],
+        });
+        await expect(
+            waitForJob(api, "DATAVALUE_IMPORT", "job-1", { ...options, maxEmptyChecks: 2 }).toPromise()
+        ).resolves.toEqual(summary);
+    });
+
+    it("stops waiting for a job that never completes once maxWaitMs has passed", async () => {
+        const { api } = fakeApi({ [tasks]: Array(10_000).fill([{ completed: false }]) });
+        await expect(
+            waitForJob(api, "DATAVALUE_IMPORT", "job-1", { ...options, intervalMs: 5, maxWaitMs: 40 }).toPromise()
+        ).rejects.toThrow(/did not finish within/);
+    });
+
     it("sends nothing until the future runs", () => {
         const { api, requests } = fakeApi({});
         waitForJob(api, "DATAVALUE_IMPORT", "job-1", options);

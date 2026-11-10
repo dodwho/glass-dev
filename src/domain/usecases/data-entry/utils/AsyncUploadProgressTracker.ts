@@ -118,6 +118,45 @@ export function removeCompletedProgress(
 }
 
 /**
+ * An upload whose import has finished (its progress record is COMPLETED) must never be marked as failed, however
+ * many attempts it has used: its data is in DHIS2, and a failed mark invites the country to upload the file again,
+ * which would store every patient twice. Such an upload goes on being retried; the retry imports nothing, it only
+ * reads the saved summaries and saves the final status.
+ */
+export function splitByMaxAttempts(
+    asyncUploads: GlassAsyncUpload[],
+    progresses: AsyncUploadProgress[],
+    maxAttempts: number
+): { toFail: Id[]; toContinue: GlassAsyncUpload[] } {
+    const completed = new Set(
+        progresses.filter(progress => progress.state === "COMPLETED").map(progress => progress.uploadId)
+    );
+    const isOutOfAttempts = (upload: GlassAsyncUpload) =>
+        upload.attempts >= maxAttempts && !completed.has(upload.uploadId);
+
+    return {
+        toFail: asyncUploads.filter(isOutOfAttempts).map(upload => upload.uploadId),
+        toContinue: asyncUploads.filter(upload => !isOutOfAttempts(upload)),
+    };
+}
+
+/** Same rule for one upload. If the record cannot be read, it is not certain the import did not finish: true. */
+export function mayHaveCompletedImport(
+    asyncUploadProgressRepository: AsyncUploadProgressRepository,
+    uploadId: Id
+): FutureData<boolean> {
+    return asyncUploadProgressRepository
+        .get(uploadId)
+        .map(progress => progress?.state === "COMPLETED")
+        .flatMapError(error => {
+            consoleLogger.error(
+                `Could not read the progress of upload ${uploadId}, so it is not marked as failed: ${error}`
+            );
+            return Future.success<boolean, string>(true);
+        });
+}
+
+/**
  * Undoes every import left behind by an interrupted or failed run. Returns the uploads that are now clean.
  * Each upload is handled on its own, so one failing undo does not stop the others.
  */

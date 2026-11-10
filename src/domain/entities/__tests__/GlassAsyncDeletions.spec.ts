@@ -1,5 +1,10 @@
 import { ASYNC_UPLOAD_STALE_AFTER_MS } from "../AsyncUploadProgress";
-import { GlassAsyncDeletion, isStaleDeletion, splitByDeletionRequest } from "../GlassAsyncDeletions";
+import {
+    GlassAsyncDeletion,
+    isStaleDeletion,
+    splitByDeletionRequest,
+    splitByKnownModule,
+} from "../GlassAsyncDeletions";
 
 const NOW = new Date("2026-10-19T12:00:00.000Z");
 const OLD = new Date(NOW.getTime() - ASYNC_UPLOAD_STALE_AFTER_MS - 60 * 1000).toISOString();
@@ -67,5 +72,25 @@ describe("splitByDeletionRequest", () => {
 
         expect(requested.map(entry => entry.uploadId)).toEqual(["gone"]);
         expect(unrequested).toEqual([]);
+    });
+});
+
+describe("splitByKnownModule", () => {
+    const modules = [
+        { id: "mod-amr", name: "AMR" },
+        { id: "mod-odd", name: "Not a GLASS module" },
+    ];
+
+    it("names the module of each upload and sets apart those whose module is unknown, without throwing", () => {
+        const uploads = [
+            { id: "up1", module: "mod-amr" },
+            { id: "up2", module: "mod-removed" },
+            { id: "up3", module: "mod-odd" },
+        ];
+
+        const result = splitByKnownModule(uploads, modules);
+
+        expect(result.known).toEqual([{ id: "up1", module: "mod-amr", moduleName: "AMR" }]);
+        expect(result.unknownModule.map(upload => upload.id)).toEqual(["up2", "up3"]);
     });
 });
