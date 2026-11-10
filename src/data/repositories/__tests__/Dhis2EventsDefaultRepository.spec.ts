@@ -1,12 +1,12 @@
 import { vi } from "vitest";
 import { Instance } from "../../entities/Instance";
-import { Dhis2EventsDefaultRepository } from "../Dhis2EventsDefaultRepository";
+import { Dhis2EventsDefaultRepository, EGASP_EVENTS_PAGE_SIZE } from "../Dhis2EventsDefaultRepository";
 
 type EventsPage = Awaited<ReturnType<Dhis2EventsDefaultRepository["getEGASPEvents"]>>;
 
 function page(pageNumber: number, count: number): EventsPage {
     const instances = Array.from({ length: count }, (_, i) => ({ event: `p${pageNumber}e${i}` }));
-    return { page: pageNumber, pageSize: 250, instances } as unknown as EventsPage;
+    return { page: pageNumber, pageSize: EGASP_EVENTS_PAGE_SIZE, instances } as unknown as EventsPage;
 }
 
 describe("Dhis2EventsDefaultRepository.import", () => {
@@ -47,17 +47,37 @@ describe("Dhis2EventsDefaultRepository.import", () => {
     });
 });
 
-describe("Dhis2EventsDefaultRepository.getEGASPEventsByOrgUnit", () => {
-    it("reads every page of the country's EGASP events, not only the first 250", async () => {
+describe("Dhis2EventsDefaultRepository.getEGASPEvents", () => {
+    it("pages in a total order (creation time, then uid) so no event is repeated or skipped", async () => {
         const repository = new Dhis2EventsDefaultRepository(new Instance({ url: "https://dhis2.test" }));
-        const pages = [page(1, 250), page(2, 250), page(3, 17)];
+        const get = vi.fn(() => ({ getData: async () => page(2, 0) }));
+        (repository as unknown as { api: unknown }).api = { tracker: { events: { get } } };
+
+        await repository.getEGASPEvents("UGA", 2);
+
+        expect(get).toHaveBeenCalledWith(
+            expect.objectContaining({
+                orgUnit: "UGA",
+                page: 2,
+                pageSize: EGASP_EVENTS_PAGE_SIZE,
+                order: "createdAt:asc,event:asc",
+            })
+        );
+    });
+});
+
+describe("Dhis2EventsDefaultRepository.getEGASPEventsByOrgUnit", () => {
+    it("reads every page of the country's EGASP events, not only the first one", async () => {
+        const repository = new Dhis2EventsDefaultRepository(new Instance({ url: "https://dhis2.test" }));
+        const full = EGASP_EVENTS_PAGE_SIZE;
+        const pages = [page(1, full), page(2, full), page(3, 17)];
         const getEGASPEvents = vi
             .spyOn(repository, "getEGASPEvents")
             .mockImplementation(async (_orgUnit, pageNumber) => pages[pageNumber - 1] ?? page(pageNumber, 0));
 
         const events = await repository.getEGASPEventsByOrgUnit("UGA").toPromise();
 
-        expect(events).toHaveLength(517);
+        expect(events).toHaveLength(2 * full + 17);
         expect(getEGASPEvents.mock.calls.map(([orgUnit, pageNumber]) => `${orgUnit}:${pageNumber}`)).toEqual([
             "UGA:1",
             "UGA:2",
@@ -69,11 +89,13 @@ describe("Dhis2EventsDefaultRepository.getEGASPEventsByOrgUnit", () => {
         const repository = new Dhis2EventsDefaultRepository(new Instance({ url: "https://dhis2.test" }));
         const getEGASPEvents = vi
             .spyOn(repository, "getEGASPEvents")
-            .mockImplementation(async (_orgUnit, pageNumber) => page(pageNumber, pageNumber === 1 ? 250 : 0));
+            .mockImplementation(async (_orgUnit, pageNumber) =>
+                page(pageNumber, pageNumber === 1 ? EGASP_EVENTS_PAGE_SIZE : 0)
+            );
 
         const events = await repository.getEGASPEventsByOrgUnit("UGA").toPromise();
 
-        expect(events).toHaveLength(250);
+        expect(events).toHaveLength(EGASP_EVENTS_PAGE_SIZE);
         expect(getEGASPEvents).toHaveBeenCalledTimes(2);
     });
 });

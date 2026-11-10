@@ -9,6 +9,7 @@ import {
 import { Instance } from "../../entities/Instance";
 import { getD2APiFromInstance } from "../../../utils/d2-api";
 import { promiseMap, promiseMapConcurrent, retryAsync } from "../../../utils/promises";
+import { EVENTS_PAGING_ORDER, TRACKED_ENTITIES_PAGING_ORDER } from "../utils/pagingOrder";
 import { Id, NamedRef, Ref } from "../../../domain/entities/Ref";
 import { D2RelationshipConstraint } from "@eyeseetea/d2-api/schemas";
 import { Moment } from "moment";
@@ -423,6 +424,7 @@ export class DownloadTemplateDefaultRepository implements DownloadTemplateReposi
                         totalPages: true,
                         page,
                         pageSize: DOWNLOAD_PAGE_SIZE,
+                        order: EVENTS_PAGING_ORDER,
                         occurredAfter: startDate?.format("YYYY-MM-DD"),
                         occurredBefore: endDate?.format("YYYY-MM-DD"),
                     })
@@ -599,7 +601,7 @@ export async function getRelationshipMetadata(
     return { relationshipTypes: _.compact(relationshipTypesWithTeis) };
 }
 
-async function getTeisFromApi(options: {
+export async function getTeisFromApi(options: {
     api: D2Api;
     program: Program;
     orgUnit: Ref;
@@ -621,6 +623,7 @@ async function getTeisFromApi(options: {
                     pageSize: DOWNLOAD_PAGE_SIZE,
                     page,
                     totalPages: true,
+                    order: TRACKED_ENTITIES_PAGING_ORDER,
                     fields: trackedEntitiesFields,
                     ouMode: "SELECTED",
                     enrollmentEnrolledAfter: enrollmentStartDate?.format("YYYY-MM-DD") ?? "",

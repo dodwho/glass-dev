@@ -1,4 +1,5 @@
 import { TextDecoder } from "node:util";
+import { vi } from "vitest";
 import * as XLSX from "xlsx";
 import { D2Api } from "@eyeseetea/d2-api/2.41";
 import { AMCProductDataDefaultRepository } from "../AMCProductDataDefaultRepository";
@@ -35,5 +36,26 @@ describe("AMCProductDataDefaultRepository.checkTeiIdIntegrityFromArrayBuffer", (
             ["TEI Instances tab", [5]],
             ["Raw Product Consumption tab", [4]],
         ]);
+    });
+});
+
+describe("AMCProductDataDefaultRepository.getTrackedEntityProductIdsByOUAndPeriod", () => {
+    it("reads every page of the register in a total order (creation time, then uid)", async () => {
+        const get = vi.fn((params: { page: number; pageSize: number; order?: unknown }) => ({
+            getData: async () => ({ page: params.page, pageSize: params.pageSize, total: 300, instances: [] }),
+        }));
+        const api = { tracker: { trackedEntities: { get } } } as unknown as D2Api;
+
+        await new AMCProductDataDefaultRepository(api)
+            .getTrackedEntityProductIdsByOUAndPeriod("UGA", "2024")
+            .toPromise();
+
+        expect(get.mock.calls.map(([params]) => params.page)).toEqual([1, 2]);
+        for (const [params] of get.mock.calls) {
+            expect(params.order).toEqual([
+                { type: "field", field: "createdAt", direction: "asc" },
+                { type: "field", field: "trackedEntity", direction: "asc" },
+            ]);
+        }
     });
 });

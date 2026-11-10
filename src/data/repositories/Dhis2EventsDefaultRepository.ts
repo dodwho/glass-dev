@@ -14,10 +14,12 @@ import { mapTrackerPostRequestToD2TrackerPostRequest } from "./utils/importApiTr
 import { ImportStrategy } from "../../domain/entities/data-entry/ImportSummary";
 import { EventsRepository } from "../../domain/repositories/EventsRepository";
 import { waitForJob } from "./utils/waitForJob";
+import { EVENTS_PAGING_ORDER } from "./utils/pagingOrder";
 
 export type { EventStatus } from "../../domain/entities/EventStatus";
 
-const EGASP_EVENTS_PAGE_SIZE = 250;
+// 1000 is the page size the downloads already use; on PREPROD it read the largest country in 3.5 s instead of 10.4 s.
+export const EGASP_EVENTS_PAGE_SIZE = 1000;
 
 export class Dhis2EventsDefaultRepository implements EventsRepository {
     private api: D2Api;
@@ -35,6 +37,7 @@ export class Dhis2EventsDefaultRepository implements EventsRepository {
                 ouMode: "DESCENDANTS",
                 pageSize: EGASP_EVENTS_PAGE_SIZE,
                 page,
+                order: EVENTS_PAGING_ORDER,
             })
             .getData();
     }

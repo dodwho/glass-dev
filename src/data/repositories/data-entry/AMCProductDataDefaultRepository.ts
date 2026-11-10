@@ -17,6 +17,7 @@ import {
     ProgramStage,
 } from "../../../domain/entities/data-entry/amc/ProductRegisterProgram";
 import { apiToFuture } from "../../../utils/futures";
+import { TRACKED_ENTITIES_PAGING_ORDER } from "../utils/pagingOrder";
 import { AMCProductDataRepository } from "../../../domain/repositories/data-entry/AMCProductDataRepository";
 import { D2TrackerEvent, DataValue } from "@eyeseetea/d2-api/api/trackerEvents";
 import {
@@ -575,6 +576,7 @@ export class AMCProductDataDefaultRepository implements AMCProductDataRepository
                 program: AMC_PRODUCT_REGISTER_PROGRAM_ID,
                 programStage: AMC_RAW_PRODUCT_CONSUMPTION_STAGE_ID,
                 ouMode: "SELECTED",
+                order: TRACKED_ENTITIES_PAGING_ORDER,
                 ...params,
             })
             .getData();

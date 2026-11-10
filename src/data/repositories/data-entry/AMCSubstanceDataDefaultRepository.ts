@@ -11,6 +11,7 @@ import {
     TrackerEventsResponse,
 } from "@eyeseetea/d2-api/api/trackerEvents";
 import { apiToFuture } from "../../../utils/futures";
+import { EVENTS_PAGING_ORDER } from "../utils/pagingOrder";
 import {
     RAW_SUBSTANCE_CONSUMPTION_DATA_KEYS,
     RawSubstanceConsumptionData,
@@ -689,6 +690,7 @@ export class AMCSubstanceDataDefaultRepository implements AMCSubstanceDataReposi
         return this.api.tracker.events
             .get({
                 fields: eventFields,
+                order: EVENTS_PAGING_ORDER,
                 ...params,
             })
             .getData();
