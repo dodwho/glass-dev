@@ -51,7 +51,7 @@ describe("RISDataCSVDefaultRepository", () => {
     it("reads a blank result cell as null", async () => {
         expect(
             await readResults(
-                "KOR,2025,BLOOD,ESCCOL,M,UNK,15<24,AMP,3,,3,10,, ",
+                "KOR,2025,BLOOD,ESCCOL,M,UNK,15<24,AMP,3,,3,10,, ,DS1",
                 "KOR,2025,BLOOD,ESCCOL,M,UNK,15<24,CIP,,,,,,,DS1"
             )
         ).toEqual([
