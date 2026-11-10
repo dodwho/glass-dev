@@ -4,6 +4,7 @@ import * as XLSX from "xlsx";
 import { Row } from "../../../domain/repositories/SpreadsheetXlsxRepository";
 import i18n from "../../../locales";
 import consoleLogger from "../../../utils/consoleLogger";
+import { assertValidUtf8 } from "./fileEncoding";
 
 const CSV_DEFAULT_CHUNK_SIZE = 5000;
 const MAX_MALFORMED_ROWS_SHOWN = 10;
@@ -123,6 +124,7 @@ export async function getRowCountAndSelectDistinctFromCsv<T extends string[]>(
     fileOrBlob: File | Blob,
     columns: T
 ): Promise<SelectDistinctFromCsvResult<T>> {
+    await assertValidUtf8(fileOrBlob);
     return new Promise<SelectDistinctFromCsvResult<T>>((resolve, reject) => {
         const result = new Map(columns.map(col => [col, new Set<string>()])) as Map<T[number], Set<string>>;
         let rowCount = 0;
@@ -233,6 +235,7 @@ export async function parseCsvBlobInChunks<T>(
      */
     onChunk: (chunk: T[], lines: number[], malformedLines: number[]) => Promise<boolean>
 ): Promise<void> {
+    await assertValidUtf8(fileOrBlob);
     consoleLogger.debug(`Starting to parse CSV in chunks of size ${chunkSize}.`);
     return new Promise<void>((resolve, reject) => {
         let currentChunk: T[] = [];

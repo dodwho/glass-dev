@@ -5,8 +5,8 @@ msgstr ""
 "Content-Type: text/plain; charset=utf-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=2; plural=(n != 1)\n"
-"POT-Creation-Date: 2026-11-10T10:11:03.530Z\n"
-"PO-Revision-Date: 2026-11-10T10:11:03.533Z\n"
+"POT-Creation-Date: 2026-11-10T10:22:38.685Z\n"
+"PO-Revision-Date: 2026-11-10T10:22:38.688Z\n"
 
 msgid "TEI Instances tab — rows with a blank \"TEIid\""
 msgstr ""
@@ -114,14 +114,19 @@ msgstr ""
 msgid "Error saving registration status"
 msgstr ""
 
-msgid "The file {{fileName}} could not be read ({{reason}})"
-msgstr ""
-
 msgid ""
 "{{total}} rows have a different number of values than the header row (the "
 "first ones are rows {{rows}}, counted below the header without blank "
 "lines). A comma inside a value that is not in quotes shifts the columns. "
 "Put the value in quotes or remove the comma, then upload the file again."
+msgstr ""
+
+msgid "The file {{fileName}} could not be read ({{reason}})"
+msgstr ""
+
+msgid ""
+"it is not valid UTF-8 text, so letters such as é or µ would be stored "
+"wrongly. Save the file as CSV UTF-8 and upload it again"
 msgstr ""
 
 msgid "An unknown validation error occurred"

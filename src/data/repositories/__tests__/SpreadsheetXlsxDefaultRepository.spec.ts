@@ -36,12 +36,40 @@ describe("SpreadsheetXlsxDataSource text encoding", () => {
         expect(row).toEqual({ DISKLOAD: "10µg", X: "1" });
     });
 
-    it("still reads a CSV saved in a single-byte encoding (Windows-1252) as before", async () => {
-        // "µ" is the single byte 0xB5 in Windows-1252, which is not valid UTF-8.
-        const latin1 = Buffer.concat([Buffer.from("DISKLOAD,X\n30"), Buffer.from([0xb5]), Buffer.from("g,1\n")]);
-        const { row } = await readFirstRow(bytesToArrayBuffer(latin1));
+    // WP2-15: the browser used to read such a file as Latin-1 and the server stored replacement characters.
+    describe("refuses text that is not valid UTF-8", () => {
+        // "µ" is the single byte 0xB5 in Windows-1252, which is not valid UTF-8: one bad byte in the file.
+        const withBadByte = (before: string, after: string) =>
+            bytesToArrayBuffer(Buffer.concat([Buffer.from(before), Buffer.from([0xb5]), Buffer.from(after)]));
 
-        expect(row).toEqual({ DISKLOAD: "30µg", X: "1" });
+        it("names the file and says how to fix it", async () => {
+            const read = new SpreadsheetXlsxDataSource().readFromArrayBuffer(
+                withBadByte("DISKLOAD,X\n30", "g,1\n"),
+                "ZMB_2024.csv"
+            );
+
+            await expect(read).rejects.toThrow(
+                /^The file ZMB_2024\.csv could not be read \(it is not valid UTF-8 text/
+            );
+            await expect(read).rejects.toThrow(/Save the file as CSV UTF-8 and upload it again\)$/);
+        });
+
+        it("refuses the same file read through a File", async () => {
+            const file = new File([Buffer.from("DISKLOAD,X\n30"), Buffer.from([0xb5]), Buffer.from("g,1\n")], "a.csv");
+            Object.defineProperty(file, "arrayBuffer", {
+                value: async () => withBadByte("DISKLOAD,X\n30", "g,1\n"),
+            });
+
+            await expect(new SpreadsheetXlsxDataSource().read(file)).rejects.toThrow(
+                /could not be read \(it is not valid/
+            );
+        });
+
+        it("refuses a multi-byte character cut off at the end of the file", async () => {
+            const cut = bytesToArrayBuffer(Buffer.concat([Buffer.from("A,B\n1,"), Buffer.from([0xc2])]));
+
+            await expect(new SpreadsheetXlsxDataSource().readFromArrayBuffer(cut)).rejects.toThrow(/not valid UTF-8/);
+        });
     });
 
     it("still reads .xlsx workbooks from their bytes", async () => {

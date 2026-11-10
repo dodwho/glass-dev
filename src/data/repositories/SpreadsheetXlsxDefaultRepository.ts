@@ -7,7 +7,7 @@ import {
     Spreadsheet,
     SpreadsheetDataSource,
 } from "../../domain/repositories/SpreadsheetXlsxRepository";
-import i18n from "../../locales";
+import { decodeUtf8Strict, unreadableFileError } from "./utils/fileEncoding";
 
 // READ_OPTIONS_NOTE: we read with { raw: true } (not { cellDates: true }) so every cell is kept
 // as the literal text the user typed. cellDates coerces date-like cells into JS Date objects, which
@@ -16,9 +16,9 @@ import i18n from "../../locales";
 // getTextValue) tolerate string values, so this is safe for every module that uses this data source.
 //
 // ENCODING_NOTE: given raw bytes, SheetJS reads a CSV as a single-byte code page, so UTF-8 text came out
-// garbled ("30µg" was stored as "30Âµg"). A file that is valid UTF-8 text is therefore decoded first and
-// parsed as a string. Spreadsheets (zip or OLE binaries) and CSVs in a legacy single-byte encoding are not
-// valid UTF-8 and are still read from the bytes, exactly as before.
+// garbled ("30µg" was stored as "30Âµg"). A text file is therefore decoded first and parsed as a string, and
+// a text file that is not valid UTF-8 is refused (ENCODING_REFUSAL_NOTE in fileEncoding.ts) instead of being read
+// as a single-byte code page. Spreadsheets (zip or OLE binaries) are read from their bytes.
 //
 // READ_FAILURE_NOTE: a file that cannot be read is an error, never an empty spreadsheet. An empty result looks like a
 // file without data, so it used to pass validation and an upload could be marked VALIDATED with nothing imported.
@@ -29,8 +29,9 @@ export class SpreadsheetXlsxDataSource implements SpreadsheetDataSource {
     }
 
     async readFromArrayBuffer(arrayBuffer: ArrayBuffer, fileName?: string): Async<Spreadsheet> {
+        const text = decodeTextFile(arrayBuffer, fileName);
         try {
-            const workbook = readWorkbook(arrayBuffer);
+            const workbook = readWorkbook(arrayBuffer, text);
 
             const sheets = _(workbook.Sheets)
                 .toPairs()
@@ -65,15 +66,6 @@ export class SpreadsheetXlsxDataSource implements SpreadsheetDataSource {
     }
 }
 
-// See READ_FAILURE_NOTE above.
-function unreadableFileError(fileName: string | undefined, cause: unknown): Error {
-    const reason = cause instanceof Error ? cause.message : String(cause);
-    return new Error(
-        i18n.t("The file {{fileName}} could not be read ({{reason}})", { fileName: fileName ?? "(unnamed)", reason }),
-        { cause }
-    );
-}
-
 // LINE_NOTE: sheet_to_json drops blank rows but keeps each row's true 0-based position in a hidden,
 // non-enumerable __rowNum__ (header = row 0), so the file line of a row read here is __rowNum__ + 1.
 // Counting rows (index + 1) is wrong as soon as a blank row sits above.
@@ -82,25 +74,18 @@ export function getFileLine(row: Row<string>): number {
 }
 
 // See READ_OPTIONS_NOTE and ENCODING_NOTE above.
-function readWorkbook(data: ArrayBuffer): XLSX.WorkBook {
-    const text = decodeUtf8Text(data);
+function readWorkbook(data: ArrayBuffer, text: string | undefined): XLSX.WorkBook {
     return text === undefined
         ? XLSX.read(data, { raw: true, type: "array" })
         : XLSX.read(text, { raw: true, type: "string" });
 }
 
-function decodeUtf8Text(data: ArrayBuffer | ArrayBufferView): string | undefined {
+/** The text of a text file (CSV); undefined for a spreadsheet. Fails for text that is not valid UTF-8. */
+function decodeTextFile(data: ArrayBuffer | ArrayBufferView, fileName: string | undefined): string | undefined {
     const bytes = ArrayBuffer.isView(data)
         ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
         : new Uint8Array(data);
-    if (isZipOrOleFile(bytes)) return undefined;
-
-    const decoder = new TextDecoder("utf-8", { fatal: true });
-    try {
-        return decoder.decode(bytes);
-    } catch {
-        return undefined;
-    }
+    return isZipOrOleFile(bytes) ? undefined : decodeUtf8Strict(bytes, fileName);
 }
 
 // .xlsx/.ods are zip archives ("PK\x03\x04"), .xls is an OLE compound file (D0 CF 11 E0).

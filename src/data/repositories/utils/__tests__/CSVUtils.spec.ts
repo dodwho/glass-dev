@@ -201,6 +201,40 @@ describe("parseCsvBlobInChunks", () => {
     });
 });
 
+// WP2-15: the server used to store U+FFFD for a byte that is not valid UTF-8, and the browser scan read it as Latin-1.
+describe("CSV files that are not valid UTF-8", () => {
+    // A 1.5 MB file whose only bad byte (0xB5, "µ" in Windows-1252) is in the second 1 MB slice.
+    const row = `1,${"x".repeat(97)}\n`;
+    const goodRows = row.repeat(15_000);
+    const csv = new NodeBlob(["A,B\n", goodRows, "30", Buffer.from([0xb5]), `g,y\n`]) as unknown as Blob;
+
+    it("is refused before any row is handed on, naming the file", async () => {
+        const file = Object.assign(csv, { name: "COL_2024.csv" });
+        const onChunk = vi.fn(async () => true);
+
+        await expect(parseCsvBlobInChunks([{ key: "A", type: "string" }], file, 5000, onChunk)).rejects.toThrow(
+            /^The file COL_2024\.csv could not be read \(it is not valid UTF-8 text/
+        );
+        expect(onChunk).not.toHaveBeenCalled();
+    });
+
+    it("is refused by the upload-time scan too", async () => {
+        await expect(getRowCountAndSelectDistinctFromCsv(csv, ["A"])).rejects.toThrow(/not valid UTF-8/);
+    });
+
+    it("is not confused by a character split across the 1 MB slices, or by a byte order mark", async () => {
+        // The 9 bytes before the padding (BOM, "A,B\n", "1,") plus the padding fill the first 1 MiB slice up to one byte
+        // short, so the first byte of "é" (two bytes) ends that slice and its second byte starts the next.
+        const padding = "x".repeat(1024 * 1024 - 10);
+        const valid = new NodeBlob(["﻿A,B\n", "1,", padding, "é\n"]) as unknown as Blob;
+
+        const result = await getRowCountAndSelectDistinctFromCsv(valid, ["A"]);
+
+        expect(result.rows).toBe(1);
+        expect([...(result.distinct.get("A") ?? [])]).toEqual(["1"]);
+    });
+});
+
 describe("getRowCountAndSelectDistinctFromCsv (upload-time check)", () => {
     const toBlob = (csv: string) => new NodeBlob([csv]) as unknown as Blob;
 
