@@ -4,11 +4,10 @@ import { defineConfig, loadEnv, Plugin } from "vite";
 import checker from "vite-plugin-checker";
 import { nodePolyfills } from "vite-plugin-node-polyfills";
 import { createDhis2Proxy } from "./config/dhis2-proxy";
+import { loadEnvIntoProcess } from "./config/load-env";
 
 export default defineConfig(({ mode }) => {
-    // .env, .env.local, ...: shell variables win, as with dotenv. Only VITE_* variables can reach the browser
-    // bundle (none are used), so the DHIS2 credentials read by the proxy below never do.
-    for (const [name, value] of Object.entries(loadEnv(mode, process.cwd(), ""))) process.env[name] ??= value;
+    loadEnvIntoProcess(mode, () => loadEnv(mode, process.cwd(), ""));
 
     return {
         // DHIS2 serves the app from /api/apps/glass/, so every asset path must be relative.

@@ -220,7 +220,7 @@ $ yarn amr-agg-orphans delete --instance preprod --orgUnit IRQ --period 2024 --b
 $ yarn amr-agg-orphans delete --instance preprod --file amr-agg-orphan-deletions/amr_agg_verify_....csv --commit --confirmInstance portal-uat.who.int/dhis2-indiv
 ```
 
-The older `yarn amr-agg-data-validation-ris` reads the upload list from the datastore, which stopped being updated when uploads moved to the uploads program. Its results are out of date. `yarn amr-agg-data-reset-ris` / `-sample` (kept as a fallback) write every value of a country/year/batch to a JSON for an Import/Export delete. They do not check uploads or files.
+`yarn amr-agg-data-reset-ris` / `-sample` (kept as a fallback) write every value of a country/year/batch to a JSON for an Import/Export delete. They do not check uploads or files.
 
 ## AMR AGG bulk upload
 
