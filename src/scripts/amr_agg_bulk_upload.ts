@@ -10,7 +10,7 @@ import { getCompositionRoot } from "../CompositionRoot";
 import { DataStoreClient } from "../data/data-store/DataStoreClient";
 import { RISDataCSVDefaultRepository } from "../data/repositories/data-entry/RISDataCSVDefaultRepository";
 import { SampleDataCSVDeafultRepository } from "../data/repositories/data-entry/SampleDataCSVDeafultRepository";
-import { GlassDataSubmissionsDefaultRepository } from "../data/repositories/GlassDataSubmissionDefaultRepository";
+import { getGlassDataSubmissionRepository } from "../data/repositories/GlassDataSubmissionSelectedRepository";
 import { GlassModuleDefaultRepository } from "../data/repositories/GlassModuleDefaultRepository";
 import { MODULE_NAMES } from "../domain/entities/GlassModule";
 import {
@@ -131,7 +131,7 @@ async function loadContext(instanceName: InstanceName | undefined) {
     // The app's own use cases, built exactly as the app builds them.
     const app = getCompositionRoot(instance);
     const dataStoreClient = new DataStoreClient(instance);
-    const submissions = new GlassDataSubmissionsDefaultRepository(dataStoreClient);
+    const submissions = getGlassDataSubmissionRepository(api, dataStoreClient);
     const countries = await getCountries(api);
     const metadata = await getAmrAggMetadata(api, instance, countries);
     const amrModule = await new GlassModuleDefaultRepository(dataStoreClient).getByName(MODULE).toPromise();
