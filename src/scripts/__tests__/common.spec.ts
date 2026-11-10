@@ -89,8 +89,27 @@ describe("getEnvVars", () => {
         process.env.DHIS2_TOKEN = "generic-token";
         expect(getEnvVars()).toEqual({ url: process.env.REACT_APP_DHIS2_BASE_URL, token: "preprod-token" });
 
+        process.env.REACT_APP_DHIS2_BASE_URL = "https://extranet.who.int/dhis2-indiv";
         process.env.DHIS2_TOKEN_PROD = "prod-token";
         expect(getEnvVars().token).toBe("prod-token");
+    });
+
+    it("refuses to send the prod token to any other instance", () => {
+        process.env.DHIS2_TOKEN_PROD = "prod-token";
+        process.env.DHIS2_TOKEN_PREPROD = "preprod-token";
+
+        process.env.REACT_APP_DHIS2_BASE_URL = "https://portal-uat.who.int/dhis2-indiv";
+        expect(() => getEnvVars()).toThrow(/Refusing to send DHIS2_TOKEN_PROD to portal-uat\.who\.int\/dhis2-indiv/);
+
+        process.env.REACT_APP_DHIS2_BASE_URL = "https://extranet.who.int/dhis2-demo-indiv";
+        expect(() => getEnvVars()).toThrow(/Refusing/);
+    });
+
+    it("only warns when the preprod token goes to another instance", () => {
+        process.env.REACT_APP_DHIS2_BASE_URL = "https://extranet.who.int/dhis2-indiv";
+        process.env.DHIS2_TOKEN_PREPROD = "preprod-token";
+        expect(getEnvVars().token).toBe("preprod-token");
+        expect(console.warn).toHaveBeenCalledWith(expect.stringMatching(/not the preprod/));
     });
 
     it("still reads the old REACT_APP_ names", () => {
