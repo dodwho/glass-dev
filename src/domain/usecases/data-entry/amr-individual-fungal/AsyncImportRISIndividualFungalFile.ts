@@ -24,6 +24,7 @@ import {
 import { importTrackedEntitiesInChunksForAsyncUpload } from "../utils/importOrDeleteTrackedEntitiesInChunks";
 import { AsyncUploadProgressTracker } from "../utils/AsyncUploadProgressTracker";
 import { noDataRowsError } from "../utils/requireDataRows";
+import { createDuplicateResultChecker } from "./checkDuplicateResults";
 import consoleLogger from "../../../../utils/consoleLogger";
 import {
     AMR_DATA_PROGRAM_STAGE_ID,
@@ -151,6 +152,8 @@ export class AsyncImportRISIndividualFungalFile {
             programStageId,
             programMetadata,
             specimenPathogen: glassModule.consistencyChecks?.specimenPathogen,
+            // One per run: it remembers the rows of all chunks of this file.
+            checkDuplicateResults: createDuplicateResultChecker(),
         };
         let blockingErrors: ConsistencyError[] = [];
         let rowCount = 0;

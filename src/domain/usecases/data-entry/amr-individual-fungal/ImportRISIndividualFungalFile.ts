@@ -14,6 +14,7 @@ import { Country } from "../../../entities/Country";
 import { getLineNumbersByTrackerId, mapIndividualFungalDataItemsToEntities } from "./common";
 import { validateRISIndividualFungalRows } from "./validateRISIndividualFungalRows";
 import { noDataRowsError } from "../utils/requireDataRows";
+import { createDuplicateResultChecker } from "./checkDuplicateResults";
 import {
     AMR_DATA_PROGRAM_STAGE_ID,
     AMR_FUNGAL_PROGRAM_STAGE_ID,
@@ -76,6 +77,7 @@ export class ImportRISIndividualFungalFile {
                     programStageId,
                     programMetadata,
                     specimenPathogen: module.consistencyChecks?.specimenPathogen,
+                    checkDuplicateResults: createDuplicateResultChecker(),
                 }).flatMap(blockingErrors => {
                     if (blockingErrors.length > 0) {
                         return Future.success(getDefaultErrorImportSummary({ blockingErrors }));

@@ -151,14 +151,21 @@ class FakeProgressRepository implements AsyncUploadProgressRepository {
     }
 }
 
-function setup(rows: CustomDataColumns[], lines = rows.map((_row, index) => index + 2), malformedLines: number[] = []) {
+function setup(
+    rows: CustomDataColumns[],
+    lines = rows.map((_row, index) => index + 2),
+    malformedLines: number[] = [],
+    /** Rows per chunk the fake reader hands over, instead of the size the use case asks for. */
+    readChunkSize?: number
+) {
     const dhis2 = new FakeDhis2();
     const progress = new FakeProgressRepository();
     const saved: { summaries?: ImportSummary[]; eventListFileId?: Id } = {};
 
     const repositories = {
         risIndividualFungalRepository: {
-            getFromBlobInChunks: (_columns: unknown, _blob: unknown, chunkSize: number, onChunk: any) => {
+            getFromBlobInChunks: (_columns: unknown, _blob: unknown, requestedChunkSize: number, onChunk: any) => {
+                const chunkSize = readChunkSize ?? requestedChunkSize;
                 const run = (start: number): FutureData<void> =>
                     start >= rows.length
                         ? Future.success(undefined)
@@ -259,6 +266,30 @@ describe("AsyncImportRISIndividualFungalFile", () => {
                 lines: [3, 6],
             }),
         ]);
+    });
+
+    // WP2-31: the same isolate and antibiotic twice in a file would be imported as two records.
+    it("sends nothing when a result repeats an earlier row, even when the repeat is in a later chunk", async () => {
+        // Same patient, specimen, pathogen, antibiotic and date on every row; only the isolate tells them apart.
+        const result = (index: number, isolate: string): CustomDataColumns => [
+            ...row(index).filter(item => item.key !== "PATIENT_ID"),
+            { key: "PATIENT_ID", type: "string", value: "patient-1" },
+            { key: "AGE", type: "number", value: 40 },
+            { key: "GENDER", type: "string", value: "F" },
+            { key: "SPECIMEN", type: "string", value: "BLOOD" },
+            { key: "PATHOGEN", type: "string", value: "ESCCOL" },
+            { key: "ANTIBIOTIC", type: "string", value: "AMP" },
+            { key: "ISOLATEID", type: "string", value: isolate },
+        ];
+        // Lines 2-7; the reader hands over 2 rows at a time, so line 7 (isolate "a") repeats line 2 two chunks later.
+        const rows = [result(1, "a"), result(2, "b"), result(3, "c"), result(4, "d"), result(5, "e"), result(6, "a")];
+        const { dhis2, saved, run } = setup(rows, undefined, [], 2);
+
+        const { data } = await run();
+
+        expect(dhis2.importCalls).toBe(0);
+        expect(saved.eventListFileId).toBeUndefined();
+        expect(data?.[0]?.blockingErrors).toEqual([expect.objectContaining({ count: 1, lines: [7] })]);
     });
 
     // A file that reads as zero rows used to finish as VALIDATED with nothing imported (WP2-16).

@@ -6,6 +6,7 @@ import { Id } from "../../../entities/Ref";
 import { Maybe } from "../../../../utils/ts-utils";
 import { checkFieldCount } from "../utils/checkFieldCount";
 import { checkSpecimenPathogenFromDataColumns } from "../utils/checkSpecimenPathogen";
+import { DuplicateResultChecker } from "./checkDuplicateResults";
 import { checkFungalPathogenAntifungal } from "./checkFungalPathogenAntifungal";
 import { checkValuesAgainstProgramMetadata, ProgramFieldMetadata } from "./checkValuesAgainstProgramMetadata";
 import { runCustomValidations } from "./common";
@@ -19,6 +20,8 @@ export type RISIndividualFungalValidationContext = {
     programStageId: Id;
     programMetadata: { programAttributes: ProgramFieldMetadata[]; programStageDataElements: ProgramFieldMetadata[] };
     specimenPathogen: Maybe<Record<string, PATHOGEN_ANTIBIOTIC_MAP[]>>;
+    /** Made for one file with createDuplicateResultChecker: it needs the rows already seen, so it cannot be shared. */
+    checkDuplicateResults: DuplicateResultChecker;
 };
 
 /**
@@ -30,11 +33,12 @@ export function validateRISIndividualFungalRows(
     { rows, lines, malformedLines }: FileRows,
     context: RISIndividualFungalValidationContext
 ): FutureData<ConsistencyError[]> {
-    const { countryCode, period, programStageId, programMetadata, specimenPathogen } = context;
+    const { countryCode, period, programStageId, programMetadata, specimenPathogen, checkDuplicateResults } = context;
 
     return runCustomValidations(rows, countryCode, period, lines).map(customValidation =>
         mergeConsistencyErrors(
             checkFieldCount(malformedLines),
+            checkDuplicateResults(rows, lines),
             customValidation.blockingErrors,
             checkValuesAgainstProgramMetadata(
                 rows,

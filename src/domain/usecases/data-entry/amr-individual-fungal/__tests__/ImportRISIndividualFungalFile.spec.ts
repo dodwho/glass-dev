@@ -111,6 +111,25 @@ describe("ImportRISIndividualFungalFile (browser import)", () => {
         expect(imported).toEqual([]);
     });
 
+    it("blocks a result that repeats an earlier row and sends nothing (WP2-31)", async () => {
+        const result = (index: number, isolate: string): CustomDataColumns => [
+            ...row(index).filter(item => item.key !== "PATIENT_ID"),
+            { key: "PATIENT_ID", type: "string", value: "patient-1" },
+            { key: "AGE", type: "number", value: 40 },
+            { key: "GENDER", type: "string", value: "F" },
+            { key: "SPECIMEN", type: "string", value: "BLOOD" },
+            { key: "PATHOGEN", type: "string", value: "ESCCOL" },
+            { key: "ANTIBIOTIC", type: "string", value: "AMP" },
+            { key: "ISOLATEID", type: "string", value: isolate },
+        ];
+        const { run, imported } = setup([result(1, "a"), result(2, "b"), result(3, "a")], [2, 3, 5]);
+
+        const { data } = await run();
+
+        expect(data?.blockingErrors).toEqual([expect.objectContaining({ count: 1, lines: [5] })]);
+        expect(imported).toEqual([]);
+    });
+
     it("blocks a file with no data rows and sends nothing (WP2-16)", async () => {
         const { run, imported } = setup([], []);
 
