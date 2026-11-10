@@ -8,7 +8,6 @@ import { TrackedEntityInstance } from "../entities/TrackedEntityInstance";
 import { GeneratedTemplate } from "../entities/Template";
 import { ExcelRepository } from "../repositories/ExcelRepository";
 import { DownloadTemplateRepository } from "../repositories/DownloadTemplateRepository";
-import { SheetBuilder } from "../../data/repositories/download-template/sheetBuilder";
 import { ExcelBuilder } from "../helpers/ExcelBuilder";
 import { getTemplateId } from "./getTemplateId";
 import * as templates from "../entities/data-entry/program-templates";
@@ -124,7 +123,9 @@ export class DownloadTemplate {
             populateEndDate: (isMultiPeriod ? widenedEndDate : populateEndDate)?.toDate(),
         });
 
-        // FIXME: Legacy code, sheet generator
+        // FIXME: Legacy code, sheet generator. excel4node and the zip library load here, on the first template
+        // download, not with the first screen (SERIAL_DATE_NOTE in excelSerialDate.ts).
+        const { SheetBuilder } = await import("../../data/repositories/download-template/sheetBuilder");
         const sheetBuilder = new SheetBuilder({
             ...result,
             language: "en",

@@ -25,7 +25,7 @@ import { DataForm } from "../entities/DataForm";
 import { TrackedEntityInstance } from "../entities/TrackedEntityInstance";
 import { generateUid } from "../../utils/uid";
 import { getGeometryFromString } from "../entities/Geometry";
-import XlsxPopulate from "@eyeseetea/xlsx-populate";
+import { excelSerialToDate } from "./excelSerialDate";
 import { Id } from "../entities/Ref";
 import { Relationship } from "../entities/Relationship";
 import { InstanceRepository } from "../repositories/InstanceRepository";
@@ -499,7 +499,7 @@ export class ExcelReader {
 const dateFormat = "YYYY-MM-DD";
 export function parseDate(value: ExcelValue): ExcelValue {
     if (typeof value === "number") {
-        const date = XlsxPopulate.numberToDate(value);
+        const date = excelSerialToDate(value);
         return moment(date).format(dateFormat);
     } else {
         return value;

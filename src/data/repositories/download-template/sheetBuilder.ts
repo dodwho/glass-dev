@@ -6,7 +6,7 @@ import "lodash.product";
 import { defaultColorScale } from "./utils/colors";
 import { GeneratedTemplate } from "../../../domain/entities/Template";
 import { Id, NamedRef } from "../../../domain/entities/Ref";
-import { getTemplateId } from "../ExcelPopulateDefaultRepository";
+import { getTemplateId } from "../../../domain/utils/getTemplateId";
 
 const maxRow = 1048576;
 // Excel shows all empty rows, limit the maximum number of TEIs

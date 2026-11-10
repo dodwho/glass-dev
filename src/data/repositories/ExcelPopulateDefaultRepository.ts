@@ -1,23 +1,33 @@
 import _ from "lodash";
 import { Sheet } from "../../domain/entities/Sheet";
 import { ExcelRepository, ExcelValue, ReadCellOptions } from "../../domain/repositories/ExcelRepository";
-import XLSX, {
-    Cell,
-    Cell as ExcelCell,
-    FormulaError,
-    Workbook as ExcelWorkbook,
-    Workbook,
-} from "@eyeseetea/xlsx-populate";
-import XlsxPopulate from "@eyeseetea/xlsx-populate";
+import type XLSX from "@eyeseetea/xlsx-populate";
+import type { Cell, Cell as ExcelCell, Workbook as ExcelWorkbook, Workbook } from "@eyeseetea/xlsx-populate";
 import { CellRef, Range, SheetRef, ValueRef } from "../../domain/entities/Template";
 import moment from "moment";
 import { Future, FutureData } from "../../domain/entities/Future";
 import { Id } from "../../domain/entities/Ref";
 import { getTemplateId } from "../../domain/utils/getTemplateId";
+import { excelSerialToDate } from "../../domain/utils/excelSerialDate";
 import { removeCharacters } from "./utils/string";
 import i18n from "../../locales";
 
 type RowWithCells = XLSX.Row & { _cells: XLSX.Cell[] };
+
+// xlsx-populate (and the zip library under it) loads the first time a template is opened or read, not with the first
+// screen (SERIAL_DATE_NOTE in excelSerialDate.ts). A failed download is an error of the call that needed it.
+let xlsxPopulate: typeof XLSX | undefined;
+
+async function loadXlsxPopulate(): Promise<typeof XLSX> {
+    xlsxPopulate ??= (await import("@eyeseetea/xlsx-populate")).default;
+    return xlsxPopulate;
+}
+
+// For the per-cell read path, which stays synchronous: a workbook only exists after loadXlsxPopulate() has run.
+function loadedXlsxPopulate(): typeof XLSX {
+    if (!xlsxPopulate) throw new Error("xlsx-populate is used before any workbook was loaded");
+    return xlsxPopulate;
+}
 
 // Re-exported for existing importers; the function lives in the domain.
 export { getTemplateId };
@@ -110,7 +120,7 @@ export class ExcelPopulateDefaultRepository extends ExcelRepository {
             const ab = await file.arrayBuffer();
             const bytes = new Uint8Array(ab);
 
-            const workbook = await XlsxPopulate.fromDataAsync(bytes);
+            const workbook = await (await loadXlsxPopulate()).fromDataAsync(bytes);
 
             return workbook as unknown as ExcelWorkbook;
         } catch (err: any) {
@@ -128,7 +138,7 @@ export class ExcelPopulateDefaultRepository extends ExcelRepository {
     }
 
     private async parseFromArrayBuffer(buffer: ArrayBuffer): Promise<ExcelWorkbook> {
-        return XLSX.fromDataAsync(buffer);
+        return (await loadXlsxPopulate()).fromDataAsync(buffer);
     }
 
     public async findRelativeCell(id: string, location?: SheetRef, cellRef?: CellRef): Promise<CellRef | undefined> {
@@ -206,14 +216,14 @@ export class ExcelPopulateDefaultRepository extends ExcelRepository {
         const textValue = getValue(destination);
         const value = formula ? formulaValue : textValue ?? formulaValue;
 
-        if (value instanceof FormulaError) return "";
+        if (value instanceof loadedXlsxPopulate().FormulaError) return "";
 
         if (isTimeFormat(destination.style("numberFormat"))) {
-            const date = moment(XLSX.numberToDate(value));
+            const date = moment(excelSerialToDate(value));
             if (date.isValid()) return date.format("HH:mm");
         } else if (isDateFormat(destination.style("numberFormat"))) {
-            const date = moment(XLSX.numberToDate(value));
-            if (date.isValid()) return XLSX.numberToDate(value);
+            const date = moment(excelSerialToDate(value));
+            if (date.isValid()) return excelSerialToDate(value);
         }
 
         return value;

@@ -1,5 +1,5 @@
 import _ from "lodash";
-import * as XLSX from "xlsx";
+import type * as XLSXTypes from "xlsx";
 import {
     Async,
     Row,
@@ -35,8 +35,11 @@ export class SpreadsheetXlsxDataSource implements SpreadsheetDataSource {
         if (mismatches && mismatches.total > 0) {
             throw unreadableFileError(fileName, new Error(fieldCountMismatchMessage(mismatches)));
         }
+        // SheetJS (350 KB) loads here, the first time a file is read, not with the first screen (SERIAL_DATE_NOTE).
+        // Outside the try: a download that fails is not the file's fault, and must not be reported as an unreadable file.
+        const XLSX = await import("xlsx");
         try {
-            const workbook = readWorkbook(arrayBuffer, text);
+            const workbook = readWorkbook(XLSX, arrayBuffer, text);
 
             const sheets = _(workbook.Sheets)
                 .toPairs()
@@ -79,7 +82,7 @@ export function getFileLine(row: Row<string>): number {
 }
 
 // See READ_OPTIONS_NOTE and ENCODING_NOTE above.
-function readWorkbook(data: ArrayBuffer, text: string | undefined): XLSX.WorkBook {
+function readWorkbook(XLSX: typeof XLSXTypes, data: ArrayBuffer, text: string | undefined): XLSXTypes.WorkBook {
     return text === undefined
         ? XLSX.read(data, { raw: true, type: "array" })
         : XLSX.read(text, { raw: true, type: "string" });

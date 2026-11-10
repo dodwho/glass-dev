@@ -1,6 +1,6 @@
 import Papa from "papaparse";
 import { Readable } from "stream";
-import * as XLSX from "xlsx";
+import { excelSerialToIsoDate } from "../../../domain/utils/excelSerialDate";
 import { Row } from "../../../domain/repositories/SpreadsheetXlsxRepository";
 import i18n from "../../../locales";
 import consoleLogger from "../../../utils/consoleLogger";
@@ -44,11 +44,12 @@ export function toNumberOrUndefined(value: unknown): number | undefined {
 // Reads a value from a date column. The spreadsheet reader keeps every cell as the literal text the
 // user typed, so CSV dates arrive as strings (e.g. "2024-10-09") and are passed through untouched —
 // letting date-format validation check exactly what was typed. A true .xlsx date cell instead arrives
-// as an Excel serial *number*, which we convert to an ISO YYYY-MM-DD string. XLSX.SSF.format uses
-// serial arithmetic (no JS Date), so the calendar day is stable regardless of runtime timezone.
+// as an Excel serial *number*, which we convert to an ISO YYYY-MM-DD string. excelSerialToIsoDate uses
+// serial arithmetic (no local time), so the calendar day is stable regardless of runtime timezone
+// (SERIAL_DATE_NOTE: same result as SheetJS' SSF.format, which loads only when a spreadsheet is opened).
 export function getDateValue(row: Row<string>, column: string): string {
     const value = row[column] as unknown;
-    if (typeof value === "number") return XLSX.SSF.format("yyyy-mm-dd", value);
+    if (typeof value === "number") return excelSerialToIsoDate(value);
     if (typeof value === "string") return value;
     return "";
 }
