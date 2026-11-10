@@ -6,13 +6,13 @@ import {
     StatusChange,
     StatusChangedBy,
     statusConflictMessage,
+    withoutModulesWithoutOpenSubmissions,
 } from "../../domain/entities/GlassDataSubmission";
 import { GlassModule } from "../../domain/entities/GlassModule";
 import { GlassDataSubmissionsRepository } from "../../domain/repositories/GlassDataSubmissionRepository";
 import { DataStoreClient } from "../data-store/DataStoreClient";
 import { DataStoreKeys } from "../data-store/DataStoreKeys";
-
-const DISALLOWED_OPEN_DATA_SUBMISSIONS_MODULES = ["EGASP"];
+import { WriteQueue } from "./utils/WriteQueue";
 
 export class GlassDataSubmissionsDefaultRepository implements GlassDataSubmissionsRepository {
     constructor(private dataStoreClient: DataStoreClient) {}
@@ -48,20 +48,11 @@ export class GlassDataSubmissionsDefaultRepository implements GlassDataSubmissio
                 ])
             ),
             modules: this.dataStoreClient.listCollection<GlassModule>(DataStoreKeys.MODULES),
-        }).flatMap(({ dataSubmissions, modules }) => {
-            const disallowedModulesIds = modules
-                .filter(module => DISALLOWED_OPEN_DATA_SUBMISSIONS_MODULES.includes(module.name))
-                .map(module => module.id);
-            const filteredDataSubmissions = dataSubmissions.filter(
-                ({ module }) => !disallowedModulesIds.includes(module)
-            );
-
-            return Future.success(filteredDataSubmissions);
-        });
+        }).map(({ dataSubmissions, modules }) => withoutModulesWithoutOpenSubmissions(dataSubmissions, modules));
     }
 
     getOrCreate(candidate: GlassDataSubmission): FutureData<GlassDataSubmission> {
-        return this.oneWriteAtATime(() =>
+        return this.writes.run(() =>
             this.dataStoreClient
                 .listCollection<GlassDataSubmission>(DataStoreKeys.DATA_SUBMISSIONS)
                 .flatMap(dataSubmissions => {
@@ -77,7 +68,7 @@ export class GlassDataSubmissionsDefaultRepository implements GlassDataSubmissio
     }
 
     saveMultiple(dataSubmissions: GlassDataSubmission[]): FutureData<void> {
-        return this.oneWriteAtATime(() =>
+        return this.writes.run(() =>
             this.dataStoreClient.listCollection(DataStoreKeys.DATA_SUBMISSIONS).flatMap(existingDataSubmissions => {
                 //Adding an extra check, to ensure duplicate data submissions are never created.
                 //Every data submission should have a unique combination of module, orgUnit and period.
@@ -101,7 +92,7 @@ export class GlassDataSubmissionsDefaultRepository implements GlassDataSubmissio
     }
 
     changeStatus(id: string, change: StatusChange, changedBy: StatusChangedBy): FutureData<void> {
-        return this.oneWriteAtATime(() =>
+        return this.writes.run(() =>
             this.dataStoreClient
                 .listCollection<GlassDataSubmission>(DataStoreKeys.DATA_SUBMISSIONS)
                 .flatMap(dataSubmissions => {
@@ -123,19 +114,9 @@ export class GlassDataSubmissionsDefaultRepository implements GlassDataSubmissio
     }
 
     /**
-     * Each write reads the whole list, changes it and saves it back. Two writes from the same page running together
-     * would each save their own copy and lose the other's change (or both create the same submission), so they run
-     * one after another. Writers in other tabs or on other machines are not covered: the DataStore has no
-     * compare-and-set.
+     * Each write reads the whole list, changes it and saves it back, so two writes from the same page must not run
+     * together (each would save its own copy and lose the other's change). The DataStore has no compare-and-set, so
+     * writers in other tabs or on other machines are not covered.
      */
-    private oneWriteAtATime<T>(write: () => FutureData<T>): FutureData<T> {
-        return Future.fromComputation((resolve, reject) => {
-            const result = this.writes.then(() => write().toPromise());
-            this.writes = result.catch(() => undefined);
-            result.then(resolve, error => reject(typeof error === "string" ? error : String(error)));
-            return Future.noCancel;
-        });
-    }
-
-    private writes: Promise<unknown> = Promise.resolve();
+    private writes = new WriteQueue();
 }

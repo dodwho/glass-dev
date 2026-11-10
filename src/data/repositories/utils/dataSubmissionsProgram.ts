@@ -1,0 +1,237 @@
+import _ from "lodash";
+import { D2TrackedEntityInstanceToPost } from "@eyeseetea/d2-api/api/trackerTrackedEntities";
+import { D2TrackerEventToPost } from "../../../types/d2-api";
+import {
+    DataSubmissionStatusTypes,
+    GlassDataSubmission,
+    StatusChangedBy,
+    StatusHistoryType,
+} from "../../../domain/entities/GlassDataSubmission";
+import { generateUid } from "../../../utils/uid";
+
+/**
+ * The submissions tracker program (roadmap SUB-1, built on DEV 6 Nov 2026; the metadata sync keeps the ids on PREPROD
+ * and PROD). One tracked entity and one enrolment per submission, keyed `module|orgUnit|period`; one event per status
+ * change: the country stage for changes made in GLASS, the WHO decision stage for decisions made in d2-reports.
+ * The migration (SUB-4) writes with these functions and the program adapter (SUB-3) reads with them.
+ */
+export const dataSubmissionsProgramIds = {
+    program: "tYrldPT7GdM",
+    trackedEntityType: "Z9UxMI2luNS",
+    keyAttribute: "BnPCDGNd65z",
+    countryStage: "cwfWfm0n6I3",
+    whoStage: "jxQ1ORphos5",
+    countryStatus: "VBr63uPhVGs",
+    whoDecision: "YFEuB08kqGD",
+    previousStatus: "SbqldKig1uJ",
+    decidedKey: "ZCEMoKm6IKD",
+    originalChangedBy: "MtsLg6HDKCg",
+} as const;
+
+export const DATA_SUBMISSION_STATUSES: DataSubmissionStatusTypes[] = [
+    "NOT_COMPLETED",
+    "COMPLETE",
+    "PENDING_APPROVAL",
+    "APPROVED",
+    "REJECTED",
+    "PENDING_UPDATE_APPROVAL",
+    "UPDATE_REQUEST_ACCEPTED",
+];
+
+const WHO_ONLY_STATUSES: DataSubmissionStatusTypes[] = ["APPROVED", "REJECTED", "UPDATE_REQUEST_ACCEPTED"];
+
+export type DataSubmissionStage = "COUNTRY" | "WHO";
+
+const DHIS2_UID = /^[A-Za-z][A-Za-z0-9]{10}$/;
+
+export function dataSubmissionKey(submission: Pick<GlassDataSubmission, "module" | "orgUnit" | "period">): string {
+    return `${submission.module}|${submission.orgUnit}|${submission.period}`;
+}
+
+export function parseDataSubmissionKey(
+    key: string
+): Pick<GlassDataSubmission, "module" | "orgUnit" | "period"> | undefined {
+    const [module, orgUnit, period, ...rest] = key.split("|");
+    return module && orgUnit && period && rest.length === 0 ? { module, orgUnit, period } : undefined;
+}
+
+/**
+ * WHO decides approve, reject, accept an update request, and Reopen: PENDING_APPROVAL -> NOT_COMPLETED, the only
+ * status d2-reports offers Reopen on (decision 9 Nov 2026, applied to past history too). Everything else is a country
+ * change.
+ */
+export function stageOfStatusChange(change: Pick<StatusHistoryType, "from" | "to">): DataSubmissionStage {
+    const isReopen = change.from === "PENDING_APPROVAL" && change.to === "NOT_COMPLETED";
+    return WHO_ONLY_STATUSES.includes(change.to) || isReopen ? "WHO" : "COUNTRY";
+}
+
+/**
+ * DHIS2 returns an event's occurredAt without a time zone and gives back exactly what it was sent when that has none
+ * (DEV, 6 Nov 2026, milliseconds kept). So the UTC time is stored without its "Z" and read back with it.
+ */
+function toOccurredAt(changedAt: string): string {
+    return new Date(changedAt).toISOString().replace(/Z$/, "");
+}
+
+function fromOccurredAt(occurredAt: string): string {
+    return new Date(occurredAt.slice(0, 23) + "Z").toISOString();
+}
+
+function formatChangedBy(changedBy: StatusChangedBy): string {
+    return `${changedBy.username} (${changedBy.id})`;
+}
+
+function parseChangedBy(value: string): StatusChangedBy | undefined {
+    const match = value.match(/^(.*) \(([A-Za-z0-9]+)\)$/);
+    return match ? { username: match[1] ?? "", id: match[2] ?? "" } : undefined;
+}
+
+/**
+ * Reasons a stored submission cannot be moved as it is. They stop the migration and are listed for a decision, never
+ * guessed: two entries for one key, an empty history, an unknown status or module, two changes at the same time (the
+ * program orders by time only), a history whose last change differs from the stored status (the program's current
+ * status is its latest event).
+ */
+export function findDataSubmissionProblems(submissions: GlassDataSubmission[], moduleIds: Set<string>): string[] {
+    const problems: string[] = [];
+    _(submissions)
+        .groupBy(dataSubmissionKey)
+        .forEach((group, key) => {
+            if (group.length > 1) problems.push(`${key}: ${group.length} entries (${group.map(s => s.id).join(", ")})`);
+        });
+    _(submissions)
+        .groupBy(submission => submission.id)
+        .forEach((group, id) => {
+            if (group.length > 1)
+                problems.push(`${id}: used by ${group.length} entries (${group.map(dataSubmissionKey).join(", ")})`);
+        });
+
+    submissions.forEach(submission => {
+        const name = `${submission.id} ${dataSubmissionKey(submission)}`;
+        const history = submission.statusHistory ?? [];
+        if (!submission.id || !submission.module || !submission.orgUnit || !submission.period)
+            problems.push(`${name}: id, module, orgUnit or period missing`);
+        else if (!DHIS2_UID.test(submission.id)) problems.push(`${name}: id is not a valid DHIS2 uid`);
+        if (!moduleIds.has(submission.module)) problems.push(`${name}: unknown module`);
+        if (!DATA_SUBMISSION_STATUSES.includes(submission.status))
+            problems.push(`${name}: unknown status ${submission.status}`);
+        if (history.length === 0) problems.push(`${name}: empty status history`);
+        else if (_.last(history)?.to !== submission.status)
+            problems.push(`${name}: last change is ${_.last(history)?.to}, stored status is ${submission.status}`);
+
+        history.forEach((item, index) => {
+            if (!DATA_SUBMISSION_STATUSES.includes(item.to))
+                problems.push(`${name} #${index}: unknown status ${item.to}`);
+            if (item.from && !DATA_SUBMISSION_STATUSES.includes(item.from))
+                problems.push(`${name} #${index}: unknown previous status ${item.from}`);
+            if (!item.changedAt || Number.isNaN(Date.parse(item.changedAt)))
+                problems.push(`${name} #${index}: invalid changedAt ${item.changedAt}`);
+        });
+        const times = history.map(item => item.changedAt);
+        if (_.uniq(times).length !== times.length) problems.push(`${name}: two changes at the same time`);
+    });
+    return problems;
+}
+
+/** One stage event for one status change, with a new uid. */
+export function toStageEvent(submission: GlassDataSubmission, change: StatusHistoryType): D2TrackerEventToPost {
+    const ids = dataSubmissionsProgramIds;
+    const stage = stageOfStatusChange(change);
+    const dataValues = _.compact([
+        stage === "WHO"
+            ? { dataElement: ids.whoDecision, value: change.to }
+            : { dataElement: ids.countryStatus, value: change.to },
+        stage === "WHO" ? { dataElement: ids.decidedKey, value: dataSubmissionKey(submission) } : undefined,
+        change.from ? { dataElement: ids.previousStatus, value: change.from } : undefined,
+        change.changedBy ? { dataElement: ids.originalChangedBy, value: formatChangedBy(change.changedBy) } : undefined,
+    ]);
+
+    return {
+        event: generateUid(),
+        program: ids.program,
+        programStage: stage === "WHO" ? ids.whoStage : ids.countryStage,
+        orgUnit: submission.orgUnit,
+        occurredAt: toOccurredAt(change.changedAt),
+        status: "COMPLETED",
+        dataValues,
+    };
+}
+
+/**
+ * A stored submission with its whole history, as one tracked entity with one enrolment. The tracked entity keeps the
+ * submission's own id, so the uploads that point at it (uploads program, "Data submission id") still find it; the
+ * enrolment and event ids are new.
+ */
+export function toTrackedEntity(submission: GlassDataSubmission): D2TrackedEntityInstanceToPost {
+    const ids = dataSubmissionsProgramIds;
+    const trackedEntity = submission.id;
+    const enrolledAt = toOccurredAt(submission.statusHistory[0]?.changedAt ?? "");
+    return {
+        trackedEntity,
+        trackedEntityType: ids.trackedEntityType,
+        orgUnit: submission.orgUnit,
+        attributes: [{ attribute: ids.keyAttribute, value: dataSubmissionKey(submission) }],
+        enrollments: [
+            {
+                enrollment: generateUid(),
+                trackedEntity,
+                program: ids.program,
+                orgUnit: submission.orgUnit,
+                enrolledAt,
+                occurredAt: enrolledAt,
+                status: "ACTIVE",
+                events: submission.statusHistory.map(change => toStageEvent(submission, change)),
+            },
+        ],
+    };
+}
+
+export type StoredStageEvent = {
+    programStage?: string;
+    occurredAt?: string;
+    dataValues?: { dataElement?: string; value?: string }[];
+};
+
+/** The status history stored in a submission's events, oldest first (DHIS2 keeps no other order). */
+export function historyFromEvents(events: StoredStageEvent[]): StatusHistoryType[] {
+    const ids = dataSubmissionsProgramIds;
+    return _(events)
+        .map(event => {
+            const value = (dataElement: string) =>
+                event.dataValues?.find(dataValue => dataValue.dataElement === dataElement)?.value;
+            const to = value(event.programStage === ids.whoStage ? ids.whoDecision : ids.countryStatus);
+            const from = value(ids.previousStatus);
+            const changedBy = value(ids.originalChangedBy);
+            const item: StatusHistoryType = {
+                to: to as DataSubmissionStatusTypes,
+                changedAt: fromOccurredAt(event.occurredAt ?? ""),
+            };
+            if (from) item.from = from as DataSubmissionStatusTypes;
+            const parsedChangedBy = changedBy ? parseChangedBy(changedBy) : undefined;
+            if (parsedChangedBy) item.changedBy = parsedChangedBy;
+            return item;
+        })
+        .sortBy(item => item.changedAt)
+        .value();
+}
+
+/**
+ * The first difference between a stored DataStore history and the history read back from the program, item by item,
+ * or undefined when they are the same. The source is compared in time order: the program keeps no other order, and two
+ * PROD histories were not in time order (9 Nov 2026).
+ */
+export function findHistoryDifference(source: StatusHistoryType[], stored: StatusHistoryType[]): string | undefined {
+    const normalise = (item: StatusHistoryType) => ({
+        to: item.to,
+        from: item.from,
+        changedAt: new Date(item.changedAt).toISOString(),
+        changedBy: item.changedBy ? `${item.changedBy.username}|${item.changedBy.id}` : undefined,
+    });
+    const expected = _.sortBy(source.map(normalise), item => item.changedAt);
+    const actual = stored.map(normalise);
+    if (expected.length !== actual.length) return `${expected.length} changes expected, ${actual.length} stored`;
+    const index = expected.findIndex((item, i) => !_.isEqual(item, actual[i]));
+    return index === -1
+        ? undefined
+        : `change #${index}: expected ${JSON.stringify(expected[index])}, stored ${JSON.stringify(actual[index])}`;
+}

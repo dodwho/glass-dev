@@ -6,4 +6,6 @@ export type GlassGeneralInfo = {
     maxAttemptsForAsyncUploads: number;
     uploadsMigrationCompleted?: boolean;
     uploadDateAddedToEventProgram?: boolean;
+    /** Where data submissions are stored; missing means the DataStore. Switching it is the cutover (SUB-7). */
+    dataSubmissionsStore?: "datastore" | "program";
 };

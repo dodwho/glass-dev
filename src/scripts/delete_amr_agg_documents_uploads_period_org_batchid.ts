@@ -10,7 +10,8 @@ import {
 } from "./common";
 import { StatusChangedBy } from "../domain/entities/GlassDataSubmission";
 import dotenv from "dotenv";
-import { GlassDataSubmissionsDefaultRepository } from "../data/repositories/GlassDataSubmissionDefaultRepository";
+import { getGlassDataSubmissionRepository } from "../data/repositories/GlassDataSubmissionSelectedRepository";
+import { GlassDataSubmissionsRepository } from "../domain/repositories/GlassDataSubmissionRepository";
 import { DataStoreClient } from "../data/data-store/DataStoreClient";
 import { MetadataDefaultRepository } from "../data/repositories/MetadataDefaultRepository";
 import { GlassDocumentsDefaultRepository } from "../data/repositories/GlassDocumentsDefaultRepository";
@@ -32,7 +33,7 @@ let metadataRepository: MetadataDefaultRepository;
 let glassDocumentsRepository: GlassDocumentsDefaultRepository;
 let glassUploadsRepository: GlassUploadsProgramRepository;
 
-let glassDataSubmissionRepository: GlassDataSubmissionsDefaultRepository;
+let glassDataSubmissionRepository: GlassDataSubmissionsRepository;
 let tokenOwner: StatusChangedBy;
 let deleteDocumentInfoByUploadIdUseCase: DeleteDocumentInfoByUploadIdUseCase;
 
@@ -48,7 +49,7 @@ async function initializeGlobals(envVars: any) {
     dataStoreClient = new DataStoreClient(instance);
     metadataRepository = new MetadataDefaultRepository(instance);
     glassDocumentsRepository = new GlassDocumentsDefaultRepository(dataStoreClient, instance);
-    glassDataSubmissionRepository = new GlassDataSubmissionsDefaultRepository(dataStoreClient);
+    glassDataSubmissionRepository = getGlassDataSubmissionRepository(api, dataStoreClient);
     deleteDocumentInfoByUploadIdUseCase = new DeleteDocumentInfoByUploadIdUseCase(
         glassDocumentsRepository,
         glassUploadsRepository,

@@ -1,3 +1,4 @@
+import { GlassModule } from "./GlassModule";
 import { Id } from "./Ref";
 
 export type DataSubmissionStatusTypes =
@@ -52,6 +53,19 @@ export function pickDataSubmission(matches: GlassDataSubmission[]): GlassDataSub
     return [...matches].sort(
         (a, b) => historyLength(b) - historyLength(a) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
     )[0];
+}
+
+const MODULES_WITHOUT_OPEN_DATA_SUBMISSIONS = ["EGASP"];
+
+/** The open-submissions list leaves out the modules that have no open-submission workflow (EGASP). */
+export function withoutModulesWithoutOpenSubmissions(
+    dataSubmissions: GlassDataSubmission[],
+    modules: Pick<GlassModule, "id" | "name">[]
+): GlassDataSubmission[] {
+    const excludedIds = modules
+        .filter(module => MODULES_WITHOUT_OPEN_DATA_SUBMISSIONS.includes(module.name))
+        .map(module => module.id);
+    return dataSubmissions.filter(({ module }) => !excludedIds.includes(module));
 }
 
 export function isSameDataSubmissionKey(a: GlassDataSubmission, b: GlassDataSubmission): boolean {

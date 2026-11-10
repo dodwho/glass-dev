@@ -5,8 +5,9 @@ import { getD2APiFromInstance } from "../utils/d2-api";
 import dotenv from "dotenv";
 import { DataStoreClient } from "../data/data-store/DataStoreClient";
 import { Instance } from "../data/entities/Instance";
-import { GlassDataSubmissionsDefaultRepository } from "../data/repositories/GlassDataSubmissionDefaultRepository";
+import { getGlassDataSubmissionRepository } from "../data/repositories/GlassDataSubmissionSelectedRepository";
 import { StatusChangedBy } from "../domain/entities/GlassDataSubmission";
+import { GlassDataSubmissionsRepository } from "../domain/repositories/GlassDataSubmissionRepository";
 import { SetDataSubmissionStatusUseCase } from "../domain/usecases/SetDataSubmissionStatusUseCase";
 dotenv.config();
 
@@ -14,14 +15,14 @@ let instance: Instance;
 let dataStoreClient: DataStoreClient;
 let setSubmissionStatus: SetDataSubmissionStatusUseCase;
 let changedBy: StatusChangedBy;
-let glassDataSubmissionRepository: GlassDataSubmissionsDefaultRepository;
+let glassDataSubmissionRepository: GlassDataSubmissionsRepository;
 //let getSpecificDataSubmission: GetSpecificDataSubmissionUseCase;
 
 // Initialize the global variables
 function initializeGlobals(envVars: any) {
     instance = getInstance(envVars);
     dataStoreClient = new DataStoreClient(instance);
-    glassDataSubmissionRepository = new GlassDataSubmissionsDefaultRepository(dataStoreClient);
+    glassDataSubmissionRepository = getGlassDataSubmissionRepository(getD2APiFromInstance(instance), dataStoreClient);
     //getSpecificDataSubmission = new GetSpecificDataSubmissionUseCase(glassDataSubmissionRepository);
     setSubmissionStatus = new SetDataSubmissionStatusUseCase(glassDataSubmissionRepository);
 }

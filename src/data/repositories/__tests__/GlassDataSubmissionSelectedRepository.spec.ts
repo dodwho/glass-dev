@@ -1,0 +1,83 @@
+import { vi } from "vitest";
+import { Future } from "../../../domain/entities/Future";
+import { GlassDataSubmission } from "../../../domain/entities/GlassDataSubmission";
+import { GlassGeneralInfo } from "../../../domain/entities/GlassGeneralInfo";
+import { DataStoreClient } from "../../data-store/DataStoreClient";
+import { GlassDataSubmissionSelectedRepository } from "../GlassDataSubmissionSelectedRepository";
+
+const noSubmissions = () => Future.success<GlassDataSubmission[], string>([]);
+const done = () => Future.success<void, string>(undefined);
+
+function stubRepository() {
+    return {
+        getSpecificDataSubmission: vi.fn(noSubmissions),
+        getDataSubmissionsByModuleAndOU: vi.fn(noSubmissions),
+        getOpenDataSubmissionsByOU: vi.fn(noSubmissions),
+        getOrCreate: vi.fn(),
+        saveMultiple: vi.fn(done),
+        changeStatus: vi.fn(done),
+    };
+}
+
+function setup(general: Partial<GlassGeneralInfo> | undefined) {
+    const settings = { general };
+    const dataStoreClient = { getObject: () => Future.success(settings.general) } as unknown as DataStoreClient;
+    const dataStore = stubRepository();
+    const program = stubRepository();
+    const repository = new GlassDataSubmissionSelectedRepository(dataStoreClient, dataStore, program);
+    return { repository, dataStore, program, settings };
+}
+
+describe("GlassDataSubmissionSelectedRepository", () => {
+    it("uses the DataStore when the setting is missing", async () => {
+        const { repository, dataStore, program } = setup({ countryLevel: 3 });
+
+        await repository.getSpecificDataSubmission("AMC", "ou1", "2024").toPromise();
+
+        expect(dataStore.getSpecificDataSubmission).toHaveBeenCalledWith("AMC", "ou1", "2024");
+        expect(program.getSpecificDataSubmission).not.toHaveBeenCalled();
+    });
+
+    it("uses the DataStore when the general settings do not exist at all", async () => {
+        const { repository, dataStore } = setup(undefined);
+
+        await repository
+            .changeStatus("id1", { from: ["COMPLETE"], to: "PENDING_APPROVAL" }, { id: "u", username: "n" })
+            .toPromise();
+
+        expect(dataStore.changeStatus).toHaveBeenCalledTimes(1);
+    });
+
+    it("uses the program when the setting says program, for reads and for writes", async () => {
+        const { repository, dataStore, program } = setup({ dataSubmissionsStore: "program" });
+
+        await repository.getDataSubmissionsByModuleAndOU("AMC", "ou1").toPromise();
+        await repository.saveMultiple([]).toPromise();
+
+        expect(program.getDataSubmissionsByModuleAndOU).toHaveBeenCalledTimes(1);
+        expect(program.saveMultiple).toHaveBeenCalledTimes(1);
+        expect(dataStore.getDataSubmissionsByModuleAndOU).not.toHaveBeenCalled();
+        expect(dataStore.saveMultiple).not.toHaveBeenCalled();
+    });
+
+    it("follows the setting on every call, so a page opened before the cutover does not keep writing to the old store", async () => {
+        const { repository, dataStore, program, settings } = setup({ dataSubmissionsStore: "datastore" });
+
+        await repository.getOpenDataSubmissionsByOU("ou1", "2024").toPromise();
+        settings.general = { dataSubmissionsStore: "program" };
+        await repository.getOpenDataSubmissionsByOU("ou1", "2024").toPromise();
+
+        expect(dataStore.getOpenDataSubmissionsByOU).toHaveBeenCalledTimes(1);
+        expect(program.getOpenDataSubmissionsByOU).toHaveBeenCalledTimes(1);
+    });
+
+    it("fails on an unknown value and uses neither store", async () => {
+        const { repository, dataStore, program } = setup({ dataSubmissionsStore: "Program" as "program" });
+
+        const result = await repository.getSpecificDataSubmission("AMC", "ou1", "2024").runAsync();
+
+        expect(result.error).toBe('Unknown dataSubmissionsStore "Program" in the general settings');
+        expect(dataStore.getSpecificDataSubmission).not.toHaveBeenCalled();
+        expect(program.getSpecificDataSubmission).not.toHaveBeenCalled();
+    });
+});

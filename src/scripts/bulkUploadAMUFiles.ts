@@ -6,7 +6,8 @@ import path from "node:path";
 
 import { DataStoreClient } from "../data/data-store/DataStoreClient";
 import { DataStoreKeys } from "../data/data-store/DataStoreKeys";
-import { GlassDataSubmissionsDefaultRepository } from "../data/repositories/GlassDataSubmissionDefaultRepository";
+import { getGlassDataSubmissionRepository } from "../data/repositories/GlassDataSubmissionSelectedRepository";
+import { GlassDataSubmissionsRepository } from "../domain/repositories/GlassDataSubmissionRepository";
 import { GlassDocumentsDefaultRepository } from "../data/repositories/GlassDocumentsDefaultRepository";
 import { GlassModuleDefaultRepository } from "../data/repositories/GlassModuleDefaultRepository";
 
@@ -79,7 +80,7 @@ let getSpecificDataSubmission: GetSpecificDataSubmissionUseCase;
 let saveDataSubmissions: SaveDataSubmissionsUseCase;
 let setSubmissionStatus: SetDataSubmissionStatusUseCase;
 let changedBy: StatusChangedBy;
-let glassDataSubmissionRepository: GlassDataSubmissionsDefaultRepository;
+let glassDataSubmissionRepository: GlassDataSubmissionsRepository;
 let moduleRepository: GlassModuleRepository;
 let excelRepository: ExcelRepository;
 let instanceRepository: InstanceRepository;
@@ -332,7 +333,7 @@ async function initializeGlobals() {
     glassDocumentsRepository = new GlassDocumentsDefaultRepository(dataStoreClient, instance);
     glassUploadsRepository = new GlassUploadsProgramRepository(api, uploadsFormDataBuilder);
     moduleRepository = new GlassModuleDefaultRepository(dataStoreClient);
-    glassDataSubmissionRepository = new GlassDataSubmissionsDefaultRepository(dataStoreClient);
+    glassDataSubmissionRepository = getGlassDataSubmissionRepository(api, dataStoreClient);
     setUploadStatusUseCase = new SetUploadStatusUseCase(glassUploadsRepository);
     getSpecificDataSubmission = new GetSpecificDataSubmissionUseCase(glassDataSubmissionRepository);
     setSubmissionStatus = new SetDataSubmissionStatusUseCase(glassDataSubmissionRepository);

@@ -33,7 +33,7 @@ import { AMCProductDataRepository } from "../domain/repositories/data-entry/AMCP
 import { AMCSubstanceDataRepository } from "../domain/repositories/data-entry/AMCSubstanceDataRepository";
 import { InstanceRepository } from "../domain/repositories/InstanceRepository";
 import { GlassDataSubmissionsRepository } from "../domain/repositories/GlassDataSubmissionRepository";
-import { GlassDataSubmissionsDefaultRepository } from "../data/repositories/GlassDataSubmissionDefaultRepository";
+import { getGlassDataSubmissionRepository } from "../data/repositories/GlassDataSubmissionSelectedRepository";
 import { GlassATCRepository } from "../domain/repositories/GlassATCRepository";
 import { SampleDataRepository } from "../domain/repositories/data-entry/SampleDataRepository";
 import { AMCProductDataDefaultRepository } from "../data/repositories/data-entry/AMCProductDataDefaultRepository";
@@ -120,7 +120,7 @@ async function main() {
                 const glassAtcRepository = new GlassATCDefaultRepository(dataStoreClient);
                 const atcRepository = new GlassATCDefaultRepository(dataStoreClient);
                 const glassAsyncDeletionsRepository = new GlassAsyncDeletionsDefaultRepository(dataStoreClient);
-                const glassDataSubmissionRepository = new GlassDataSubmissionsDefaultRepository(dataStoreClient);
+                const glassDataSubmissionRepository = getGlassDataSubmissionRepository(api, dataStoreClient);
                 const glassGeneralInfoRepository = new GeneralInfoDefaultRepository(dataStoreClient, instance);
 
                 consoleLogger.debug(`Running asynchronous deletion for URL ${envVars.url}`);

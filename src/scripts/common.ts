@@ -135,8 +135,9 @@ function createD2ApiWithToken(baseUrl: string, token: string): D2Api {
  * Connection details for a script that takes them from the environment rather than from --url/--auth.
  *
  * The token env vars are tried in order, so an instance-specific token wins over the generic one and unset names
- * simply fall through. Basic auth is the fallback. A warning is logged when the token does not look like it belongs
- * to the instance in the URL (the choice itself is unchanged, so servers with an internal URL keep working).
+ * simply fall through. Basic auth is the fallback. The prod token is never sent to another instance: the script stops
+ * (decided 10 Nov 2026). For the other tokens a warning is logged when the token does not look like it belongs to the
+ * instance in the URL, and the choice is unchanged.
  */
 export function getEnvVars(): D2ApiArgs {
     const url = process.env.REACT_APP_DHIS2_BASE_URL;
@@ -152,6 +153,11 @@ export function getEnvVars(): D2ApiArgs {
 
     if (kind && token) {
         const warning = getTokenMismatchWarning(url, kind);
+        if (warning && kind === "prod")
+            throw new Error(
+                `Refusing to send DHIS2_TOKEN_PROD to ${getInstanceKey(url) ?? url}, which is not the prod instance ` +
+                    `(${PROD_INSTANCE}). Unset DHIS2_TOKEN_PROD or point REACT_APP_DHIS2_BASE_URL at prod.`
+            );
         if (warning) console.warn(warning);
         return { url, token };
     }
