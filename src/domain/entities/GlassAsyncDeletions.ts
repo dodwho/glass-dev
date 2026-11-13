@@ -41,6 +41,22 @@ export function splitByDeletionRequest<Upload extends { id: Id; deletionRequest?
     return { requested: queue.filter(entry => !unrequestedIds.has(entry.uploadId)), unrequested };
 }
 
+type PartnerFields = { deletionRequest?: DeletionRequest; orgUnit: Id; period: string; module: string };
+
+/**
+ * The RIS/SAMPLE partner of a queued upload is found through a link anyone who edits uploads can set, so it is
+ * deleted only if it carries its own deletion request (the app requests both files of a pair) and belongs to
+ * the same country, period and module as the queued upload.
+ */
+export function isPartnerToDelete(queued: PartnerFields, partner: PartnerFields): boolean {
+    return (
+        Boolean(partner.deletionRequest) &&
+        partner.orgUnit === queued.orgUnit &&
+        partner.period === queued.period &&
+        partner.module === queued.module
+    );
+}
+
 /**
  * Pairs each upload with the name of its module. An upload whose module is not a known GLASS module cannot be
  * deleted: it is returned apart so the caller can take it out of the queue and go on with the others. (Throwing

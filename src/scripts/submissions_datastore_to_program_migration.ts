@@ -40,6 +40,7 @@ import {
     findDataSubmissionProblems,
     findHistoryDifference,
     historyFromEvents,
+    problemInEvents,
     stageOfStatusChange,
     StoredStageEvent,
     toTrackedEntity,
@@ -47,6 +48,8 @@ import {
 import { GlassDataSubmission, StatusHistoryType } from "../domain/entities/GlassDataSubmission";
 import { D2Api } from "../types/d2-api";
 import { getD2APiFromInstance } from "../utils/d2-api";
+import { GlassGeneralInfo } from "../domain/entities/GlassGeneralInfo";
+import { TRACKED_ENTITIES_PAGING_ORDER } from "../data/repositories/utils/pagingOrder";
 
 const TARGETS = {
     dev: { url: "https://extranet.who.int/dhis2-dev" },
@@ -83,10 +86,14 @@ async function confirmProdWrite(): Promise<void> {
 
 type StoredSubmission = { trackedEntity: string; history: StatusHistoryType[] };
 
-/** Every submission already in the program, by key, with its history read back from the events. */
-async function readProgram(api: D2Api): Promise<Map<string, StoredSubmission>> {
+/**
+ * Every submission already in the program, by key, with its history read back from the events, and the keys stored
+ * under more than one tracked entity (two simultaneous creates can do that; only one of them is kept in the map).
+ */
+async function readProgram(api: D2Api): Promise<{ stored: Map<string, StoredSubmission>; seenTwice: string[] }> {
     const ids = dataSubmissionsProgramIds;
     const stored = new Map<string, StoredSubmission>();
+    const seenTwice: string[] = [];
     for (let page = 1; ; page++) {
         const response = await api.tracker.trackedEntities
             .get({
@@ -100,12 +107,14 @@ async function readProgram(api: D2Api): Promise<Map<string, StoredSubmission>> {
                         events: {
                             programStage: true,
                             occurredAt: true,
+                            status: true,
                             dataValues: { dataElement: true, value: true },
                         },
                     },
                 },
                 page,
                 pageSize: READ_PAGE_SIZE,
+                order: TRACKED_ENTITIES_PAGING_ORDER,
             })
             .getData();
         const instances = response.instances ?? [];
@@ -114,12 +123,15 @@ async function readProgram(api: D2Api): Promise<Map<string, StoredSubmission>> {
             const events = (instance.enrollments ?? [])
                 .filter(enrollment => enrollment.program === ids.program)
                 .flatMap(enrollment => (enrollment.events ?? []) as StoredStageEvent[]);
-            if (key && instance.trackedEntity)
-                stored.set(String(key), { trackedEntity: instance.trackedEntity, history: historyFromEvents(events) });
+            if (!key || !instance.trackedEntity) return;
+            const problem = problemInEvents(events);
+            if (problem) throw new Error(`Submission ${instance.trackedEntity} (${key}) in the program: ${problem}`);
+            if (stored.has(String(key))) seenTwice.push(String(key));
+            else stored.set(String(key), { trackedEntity: instance.trackedEntity, history: historyFromEvents(events) });
         });
         if (instances.length < READ_PAGE_SIZE) break;
     }
-    return stored;
+    return { stored, seenTwice };
 }
 
 type PostResult = { errors: string[]; created: number };
@@ -247,6 +259,13 @@ async function main() {
 
             // A saved, checked copy can be sent to an instance instead of its own key (--source with --target).
             const dataStore = instance ? new DataStoreClient(instance) : undefined;
+            if (args.commit && dataStore) {
+                const general = await dataStore.getObject<GlassGeneralInfo>(DataStoreKeys.GENERAL).toPromise();
+                if (general?.dataSubmissionsStore === "program")
+                    throw new Error(
+                        "Not run: the app already uses the program (glass/general dataSubmissionsStore), so the DataStore copy may be stale"
+                    );
+            }
             const submissions: GlassDataSubmission[] = args.source
                 ? JSON.parse(fs.readFileSync(args.source, "utf8"))
                 : await dataStore?.listCollection<GlassDataSubmission>(DataStoreKeys.DATA_SUBMISSIONS).toPromise();
@@ -300,7 +319,13 @@ async function main() {
             );
             if (!api) return finish(0);
 
-            const before = await readProgram(api);
+            const { stored: before, seenTwice: twiceBefore } = await readProgram(api);
+            if (twiceBefore.length)
+                note(
+                    `keys stored twice in the program before: ${twiceBefore.length} (${twiceBefore
+                        .slice(0, 20)
+                        .join(", ")})`
+                );
             const sourceKeys = new Set(submissions.map(dataSubmissionKey));
             const programOnly = [...before.keys()].filter(key => !sourceKeys.has(key));
             const toSend = submissions.filter(submission => !before.has(dataSubmissionKey(submission)));
@@ -327,16 +352,20 @@ async function main() {
             if (!args.commit) return finish(sent.failed.length ? 1 : 0);
 
             // Check back: every source submission, change by change, against what the program now holds.
-            const after = await readProgram(api);
-            const differences = submissions.flatMap(submission => {
-                const stored = after.get(dataSubmissionKey(submission));
-                const difference = !stored
-                    ? "not in the program"
-                    : stored.trackedEntity !== submission.id
-                    ? `stored under id ${stored.trackedEntity}, expected ${submission.id}`
-                    : findHistoryDifference(submission.statusHistory, stored.history);
-                return difference ? [[dataSubmissionKey(submission), submission.id, difference]] : [];
-            });
+            const { stored: after, seenTwice: twiceAfter } = await readProgram(api);
+            const twice = twiceAfter.map(key => [key, "", "stored under more than one tracked entity"]);
+            const differences = [
+                ...twice,
+                ...submissions.flatMap(submission => {
+                    const stored = after.get(dataSubmissionKey(submission));
+                    const difference = !stored
+                        ? "not in the program"
+                        : stored.trackedEntity !== submission.id
+                        ? `stored under id ${stored.trackedEntity}, expected ${submission.id}`
+                        : findHistoryDifference(submission.statusHistory, stored.history);
+                    return difference ? [[dataSubmissionKey(submission), submission.id, difference]] : [];
+                }),
+            ];
             const programChecksum = checksum(
                 submissions.map(s => [dataSubmissionKey(s), _.last(after.get(dataSubmissionKey(s))?.history)?.to])
             );

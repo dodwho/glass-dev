@@ -3,7 +3,7 @@ export interface InstanceData {
     username?: string;
     password?: string;
     token?: string;
-    /** Longest wait for one request, in ms. Unset (the app, the cron servers): no limit. */
+    /** Longest wait for one request from when it is sent, in ms. The browser app sets 5 min; unset (the cron servers): no limit. */
     requestTimeoutMs?: number;
 }
 

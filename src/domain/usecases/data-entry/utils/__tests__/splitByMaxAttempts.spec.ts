@@ -3,7 +3,7 @@ import { AsyncUploadProgress } from "../../../../entities/AsyncUploadProgress";
 import { Future } from "../../../../entities/Future";
 import { GlassAsyncUpload } from "../../../../entities/GlassAsyncUploads";
 import { AsyncUploadProgressRepository } from "../../../../repositories/AsyncUploadProgressRepository";
-import { mayHaveCompletedImport, splitByMaxAttempts } from "../AsyncUploadProgressTracker";
+import { COMPLETED_RETRY_FACTOR, mayHaveCompletedImport, splitByMaxAttempts } from "../AsyncUploadProgressTracker";
 
 /*
  * An Individual/Fungal upload that used up its attempts is marked failed and the country is told to upload it
@@ -58,6 +58,19 @@ describe("splitByMaxAttempts", () => {
         );
 
         expect(result.toFail).toEqual(["a", "b"]);
+    });
+
+    it("drops, without a failed mark, a COMPLETED upload whose retries never succeed", () => {
+        const limit = MAX_ATTEMPTS * COMPLETED_RETRY_FACTOR;
+        const result = splitByMaxAttempts(
+            [queueItem("stuck", limit), queueItem("recent", limit - 1)],
+            [progress("stuck", "COMPLETED"), progress("recent", "COMPLETED")],
+            MAX_ATTEMPTS
+        );
+
+        expect(result.toFail).toEqual([]);
+        expect(result.toDrop).toEqual(["stuck"]);
+        expect(result.toContinue.map(upload => upload.uploadId)).toEqual(["recent"]);
     });
 });
 

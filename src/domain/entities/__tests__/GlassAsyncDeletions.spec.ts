@@ -1,6 +1,7 @@
 import { ASYNC_UPLOAD_STALE_AFTER_MS } from "../AsyncUploadProgress";
 import {
     GlassAsyncDeletion,
+    isPartnerToDelete,
     isStaleDeletion,
     splitByDeletionRequest,
     splitByKnownModule,
@@ -92,5 +93,21 @@ describe("splitByKnownModule", () => {
 
         expect(result.known).toEqual([{ id: "up1", module: "mod-amr", moduleName: "AMR" }]);
         expect(result.unknownModule.map(upload => upload.id)).toEqual(["up2", "up3"]);
+    });
+});
+
+describe("isPartnerToDelete", () => {
+    const request = { requestedBy: "u", requestedAt: "2026-11-12", reason: "r" };
+    const queued = { deletionRequest: request, orgUnit: "ou1", period: "2024", module: "AMR" };
+
+    it("deletes a requested partner of the same country, period and module", () => {
+        expect(isPartnerToDelete(queued, { ...queued })).toBe(true);
+    });
+
+    it("leaves a partner without its own request, or of another country, period or module", () => {
+        expect(isPartnerToDelete(queued, { ...queued, deletionRequest: undefined })).toBe(false);
+        expect(isPartnerToDelete(queued, { ...queued, orgUnit: "ou2" })).toBe(false);
+        expect(isPartnerToDelete(queued, { ...queued, period: "2023" })).toBe(false);
+        expect(isPartnerToDelete(queued, { ...queued, module: "AMC" })).toBe(false);
     });
 });

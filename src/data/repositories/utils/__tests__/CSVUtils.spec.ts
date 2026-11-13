@@ -239,10 +239,26 @@ describe("CSV files that are not valid UTF-8", () => {
 // WP2-14 on text files the spreadsheet reader reads whole (.txt, .tsv: 328 of the 405 AMR uploads of 2024 and 2025).
 describe("findFieldCountMismatches", () => {
     it("counts rows of a tab-delimited text with the wrong number of values, naming the first rows", () => {
-        // rows below the header: 1 ok, 2 short, 3 ok, (blank line), 4 long
+        // file lines: 1 header, 2 ok, 3 short, 4 ok, 5 blank, 6 long
         const text = "A\tB\tC\n1\ta\tc\n2\tb\n3\tc\tc\n\n4\td\tc\textra\n";
 
-        expect(findFieldCountMismatches(text)).toEqual({ total: 2, firstRows: [2, 4] });
+        expect(findFieldCountMismatches(text)).toEqual({ total: 2, firstRows: [3, 6] });
+    });
+
+    it("counts blank lines above the header as file lines", () => {
+        expect(findFieldCountMismatches(["", "", "A,B", "1,a", "2", ""].join("\n"))).toEqual({
+            total: 1,
+            firstRows: [5],
+        });
+    });
+
+    it("accepts a trailing delimiter on every row (only blank extra values)", () => {
+        const lines = (...rows: string[]) => [...rows, ""].join("\n");
+        expect(findFieldCountMismatches(lines("A,B,C", "KOR,2024,DS1,", "KOR,2025,DS1,"))).toEqual({
+            total: 0,
+            firstRows: [],
+        });
+        expect(findFieldCountMismatches(lines("A,B,C", "KOR,2024,DS1,x"))).toEqual({ total: 1, firstRows: [2] });
     });
 
     it("finds nothing in a well-formed text, in any of the line endings", () => {
@@ -257,6 +273,15 @@ describe("findFieldCountMismatches", () => {
         const text = "A\tB\tC\r\r\n1\ta\tc\r\r\n2\tb\tc\r\r\n   \r\n";
 
         expect(findFieldCountMismatches(text)).toEqual({ total: 0, firstRows: [] });
+    });
+
+    // Tanzania's 2022 RIS file (PROD) ends every line with CR LF except one with a bare LF. The spreadsheet reader
+    // splits on both; a guessed CR LF ending joined that line with the next and refused the file (and its delete).
+    it("splits lines as the spreadsheet reader does when CR LF and LF endings are mixed", () => {
+        const text = "A\tB\tC\r\n1\ta\tc\r\n2\tb\tc\n3\tc\tc\r\n4\td\tx,y\r\n";
+
+        expect(findFieldCountMismatches(text)).toEqual({ total: 0, firstRows: [] });
+        expect(findFieldCountMismatches("A,B\r\n1,a\n2,b,c\r\n")).toEqual({ total: 1, firstRows: [3] });
     });
 });
 
@@ -283,11 +308,11 @@ describe("getRowCountAndSelectDistinctFromCsv (upload-time check)", () => {
     const toBlob = (csv: string) => new NodeBlob([csv]) as unknown as Blob;
 
     it("refuses a CSV with rows of the wrong width, counting them and naming the first rows", async () => {
-        // Below the header, without the blank line: row 2 is short, row 4 is long.
+        // File lines: 3 is short, 4 is blank, 6 is long.
         const csv = "A,B,C\n1,a,c\n2,b\n\n3,c,c\n4,d,c,extra\n";
 
         await expect(getRowCountAndSelectDistinctFromCsv(toBlob(csv), ["A"])).rejects.toThrow(
-            /^2 rows have a different number of values than the header row \(the first ones are rows 2, 4,/
+            /^2 rows have a different number of values than the header row \(the first ones are on lines 3, 6 of the file\)/
         );
     });
 

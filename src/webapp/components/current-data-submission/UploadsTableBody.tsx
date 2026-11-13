@@ -488,6 +488,8 @@ export const UploadsTableBody: React.FC<UploadsTableBodyProps> = ({
         const isRowInAsyncUploads = isSetToBeUploadedAsync(rowToDelete);
         const uploadIds = getPrimaryAndSecondaryUploadIdsByUploadDataItem(rowToDelete);
 
+        // Busy from the first write: a second click must not start a second delete (review D3).
+        setLoading(true);
         // Who asks for the deletion and why is written on the upload events before anything is deleted.
         compositionRoot.glassUploads
             .requestDeletion({
@@ -503,6 +505,7 @@ export const UploadsTableBody: React.FC<UploadsTableBodyProps> = ({
                                 deleteDataset();
                             },
                             error => {
+                                setLoading(false);
                                 snackbar.error(i18n.t("Error occurred when removing async uploads"));
                                 console.debug("Error occurred when removing async uploads: " + error);
                             }
@@ -512,6 +515,7 @@ export const UploadsTableBody: React.FC<UploadsTableBodyProps> = ({
                     }
                 },
                 error => {
+                    setLoading(false);
                     snackbar.error(i18n.t("Error occurred when recording the deletion request, nothing was deleted"));
                     console.debug("Error occurred when recording the deletion request: " + error);
                 }

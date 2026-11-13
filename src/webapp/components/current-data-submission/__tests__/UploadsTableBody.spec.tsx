@@ -81,7 +81,9 @@ function renderList(options: {
     const { moduleName, rows, failingRecordDelete, pauseDownload } = options;
     let release: () => void = () => {};
     const deleteByUploadId = vi.fn((id: string) =>
-        id === failingRecordDelete ? Future.error<string, void>("record is locked") : Future.success<void, string>(undefined)
+        id === failingRecordDelete
+            ? Future.error<string, void>("record is locked")
+            : Future.success<void, string>(undefined)
     );
     const compositionRoot = {
         glassUploads: {
@@ -148,7 +150,8 @@ function isLoadingScreenShown() {
     return !!backdrop?.getAttribute("style")?.includes("opacity: 1");
 }
 
-describe("UploadsTableBody delete", () => {
+// Each test renders the whole table and clicks through the delete dialog: 5.26 s once under full-suite load (10 Nov).
+describe("UploadsTableBody delete", { timeout: 20_000 }, () => {
     beforeEach(() => vi.clearAllMocks());
 
     it("takes the loading screen down once the upload is deleted", async () => {

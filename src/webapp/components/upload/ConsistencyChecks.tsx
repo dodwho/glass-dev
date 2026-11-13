@@ -59,7 +59,7 @@ export const ConsistencyChecks: React.FC<ConsistencyChecksProps> = ({
     const [importLoading, setImportLoading] = useState<boolean>(false);
     const { currentPeriod } = useCurrentPeriodContext();
     const snackbar = useSnackbar();
-    useWarnBeforeLeaving(importLoading || isRunningCalculation);
+    useWarnBeforeLeaving(importLoading);
 
     const changeType = (fileType: string) => {
         setFileType(fileType);

@@ -118,32 +118,36 @@ type SelectDistinctFromCsvResult<T extends string[]> = { rows: number; distinct:
 
 type FieldCountMismatches = { total: number; firstRows: number[] };
 
-/** Why a file with such rows is refused (FIELD_COUNT_NOTE). Rows are counted below the header, blank lines left out. */
+/** Why a file with such rows is refused (FIELD_COUNT_NOTE). firstRows are file lines (LINE_NOTE), as on the server. */
 export function fieldCountMismatchMessage({ total, firstRows }: FieldCountMismatches): string {
     return i18n.t(
-        "{{total}} rows have a different number of values than the header row (the first ones are rows {{rows}}, counted below the header without blank lines). A comma inside a value that is not in quotes shifts the columns. Put the value in quotes or remove the comma, then upload the file again.",
+        "{{total}} rows have a different number of values than the header row (the first ones are on lines {{rows}} of the file). A comma inside a value that is not in quotes shifts the columns. Put the value in quotes or remove the comma, then upload the file again.",
         { total, rows: firstRows.join(", ") }
     );
+}
+
+function addMismatchLines(mismatches: FieldCountMismatches, lines: number[]): void {
+    mismatches.total += lines.length;
+    mismatches.firstRows.push(...lines.slice(0, MAX_MALFORMED_ROWS_SHOWN - mismatches.firstRows.length));
 }
 
 /**
  * The rows of a whole delimited text (CSV, TSV, TXT) with more or fewer values than the header row (FIELD_COUNT_NOTE).
  * For text already in memory; the delimiter is detected as the spreadsheet reader does. Rows are not kept.
+ * Lines are split as the spreadsheet reader splits them: PapaParse guesses ONE line ending from the start of the text,
+ * so a file of CR LF lines with a stray bare LF line would have two lines joined into one row (Tanzania 2022 RIS).
+ * CR LF becomes LF first; the number of lines does not change.
  */
 export function findFieldCountMismatches(text: string): FieldCountMismatches {
     const mismatches: FieldCountMismatches = { total: 0, firstRows: [] };
-    Papa.parse<Record<string, string>>(text, {
+    const { blankLines, rest } = splitLeadingBlankLines(text.replace(/\r\n/g, "\n"));
+    let recordCount = blankLines;
+    Papa.parse<Record<string, string>>(rest, {
         header: true,
-        skipEmptyLines: true,
+        skipEmptyLines: false,
         step: results => {
-            if (isBlankLikeRecord(results.data)) return;
-            results.errors
-                .filter(error => error.type === "FieldMismatch")
-                .forEach(error => {
-                    mismatches.total++;
-                    if (mismatches.firstRows.length < MAX_MALFORMED_ROWS_SHOWN)
-                        mismatches.firstRows.push((error.row ?? -1) + 1);
-                });
+            const record = { row: results.data, line: ++recordCount + 1 };
+            addMismatchLines(mismatches, fieldCountMismatchLines(results.errors, [record], blankLines));
         },
     });
     return mismatches;
@@ -162,31 +166,31 @@ export async function getRowCountAndSelectDistinctFromCsv<T extends string[]>(
     return new Promise<SelectDistinctFromCsvResult<T>>((resolve, reject) => {
         const result = new Map(columns.map(col => [col, new Set<string>()])) as Map<T[number], Set<string>>;
         let rowCount = 0;
-        let malformedRowCount = 0;
-        const firstMalformedRows: number[] = [];
+        let recordCount = 0;
+        let leadingBlankLines = 0;
+        const mismatches: FieldCountMismatches = { total: 0, firstRows: [] };
         const readable = createReadableInput(fileOrBlob);
 
+        // Same numbering as the import (LINE_NOTE), so the browser and the server name the same file lines.
         Papa.parse<Record<string, string>>(readable, {
             worker: true,
             header: true,
-            skipEmptyLines: true,
+            skipEmptyLines: false,
+            beforeFirstChunk: text => {
+                const { blankLines, rest } = splitLeadingBlankLines(text);
+                recordCount = blankLines;
+                leadingBlankLines = blankLines;
+                return rest;
+            },
             chunk: (results, parser) => {
                 try {
                     consoleLogger.debug(`Processing CSV chunk with ${results.data.length} rows.`);
-                    // Blank lines are skipped here, so `row` counts the rows below the header without them, and
-                    // `rowCount` (the rows of the chunks before this one) turns it into a position in this chunk.
-                    results.errors
-                        .filter(error => error.type === "FieldMismatch")
-                        .filter(error => {
-                            const record = results.data[(error.row ?? -1) - rowCount];
-                            return !record || !isBlankLikeRecord(record);
-                        })
-                        .forEach(error => {
-                            malformedRowCount++;
-                            if (firstMalformedRows.length < MAX_MALFORMED_ROWS_SHOWN)
-                                firstMalformedRows.push((error.row ?? -1) + 1);
-                        });
-                    for (const row of results.data) {
+                    const numberedRecords = results.data.map(row => ({ row, line: ++recordCount + 1 }));
+                    addMismatchLines(
+                        mismatches,
+                        fieldCountMismatchLines(results.errors, numberedRecords, leadingBlankLines)
+                    );
+                    for (const { row } of numberedRecords.filter(({ row }) => !isBlankRecord(row))) {
                         rowCount++;
                         for (const col of columns) {
                             const value = row[col];
@@ -203,12 +207,8 @@ export async function getRowCountAndSelectDistinctFromCsv<T extends string[]>(
             },
             complete: () => {
                 consoleLogger.debug(`Completed processing CSV file with ${rowCount} rows.`);
-                if (malformedRowCount > 0) {
-                    reject(
-                        new Error(
-                            fieldCountMismatchMessage({ total: malformedRowCount, firstRows: firstMalformedRows })
-                        )
-                    );
+                if (mismatches.total > 0) {
+                    reject(new Error(fieldCountMismatchMessage(mismatches)));
                     return;
                 }
                 resolve({
@@ -244,7 +244,13 @@ function isBlankLikeRecord(record: Record<string, unknown>): boolean {
 // FIELD_COUNT_NOTE: PapaParse flags a record with more or fewer values than the header (FieldMismatch) but still
 // returns it, so after an unquoted comma every later value of the row sits one column to the right. The error's `row`
 // counts the data records of the whole file from 0, so with LINE_NOTE that record is on line row + 2 + the blank lines
-// above the header. A blank line is a record of one empty value: it is dropped, not an error.
+// above the header. A blank line is a record of one empty value: it is dropped, not an error. So is a row whose only
+// extra values are blank (a trailing delimiter, `KOR,2024,DS1,`): its columns are not shifted, and SheetJS reads it.
+function hasOnlyBlankExtraValues(row: Record<string, unknown>): boolean {
+    const extra = row["__parsed_extra"];
+    return Array.isArray(extra) && extra.every(value => String(value ?? "").trim() === "");
+}
+
 function fieldCountMismatchLines(
     errors: Papa.ParseError[],
     records: Array<{ row: Record<string, string>; line: number }>,
@@ -254,7 +260,9 @@ function fieldCountMismatchLines(
         errors.filter(error => error.type === "FieldMismatch").map(error => (error.row ?? -1) + leadingBlankLines + 2)
     );
     return records
-        .filter(({ row, line }) => mismatchedLines.has(line) && !isBlankLikeRecord(row))
+        .filter(
+            ({ row, line }) => mismatchedLines.has(line) && !isBlankLikeRecord(row) && !hasOnlyBlankExtraValues(row)
+        )
         .map(({ line }) => line);
 }
 

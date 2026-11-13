@@ -23,12 +23,15 @@ export function lazyPage<Name extends string>(load: () => Promise<Record<Name, C
     );
 }
 
+/** The page's code could not be downloaded (stale tab after a release, or no connection), as opposed to a crash. */
+class PageLoadError extends Error {}
+
 function reloadOnce(error: unknown): Promise<never> {
     try {
-        if (sessionStorage.getItem(RELOAD_FLAG)) throw error;
+        if (sessionStorage.getItem(RELOAD_FLAG)) throw new PageLoadError(String(error));
         sessionStorage.setItem(RELOAD_FLAG, "1");
     } catch {
-        throw error;
+        throw new PageLoadError(String(error));
     }
     window.location.reload();
     return new Promise(() => {});
@@ -71,11 +74,19 @@ export class PageErrorBoundary extends React.Component<PageErrorBoundaryProps, P
     }
 
     render() {
-        if (!this.state.error) return this.props.children;
+        const { error } = this.state;
+        if (!error) return this.props.children;
+        const isLoadError = error instanceof PageLoadError;
         return (
             <div style={{ margin: 20 }}>
-                <h3>{i18n.t("This page could not be loaded")}</h3>
-                <p>{i18n.t("The app may have been updated or the connection lost. Reload the page to try again.")}</p>
+                <h3>
+                    {isLoadError ? i18n.t("This page could not be loaded") : i18n.t("This page stopped with an error")}
+                </h3>
+                <p>
+                    {isLoadError
+                        ? i18n.t("The app may have been updated or the connection lost. Reload the page to try again.")
+                        : `${i18n.t("Please report this error to the GLASS team")}: ${error.message}`}
+                </p>
                 <a
                     href={window.location.href}
                     onClick={event => {

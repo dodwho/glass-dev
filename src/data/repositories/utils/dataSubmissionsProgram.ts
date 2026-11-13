@@ -60,6 +60,16 @@ export function parseDataSubmissionKey(
  * status d2-reports offers Reopen on (decision 9 Nov 2026, applied to past history too). Everything else is a country
  * change.
  */
+/**
+ * The time of a new status change. The program orders changes by time only, so a browser clock behind the last
+ * change's (another user's machine, or DHIS2's) would put the new status before the current one: never earlier than
+ * 1 ms after the latest stored change.
+ */
+export function nextChangedAt(history: Pick<StatusHistoryType, "changedAt">[], now = new Date()): string {
+    const latest = _.max(history.map(item => Date.parse(item.changedAt)).filter(time => !Number.isNaN(time)));
+    return new Date(Math.max(now.getTime(), (latest ?? -Infinity) + 1)).toISOString();
+}
+
 export function stageOfStatusChange(change: Pick<StatusHistoryType, "from" | "to">): DataSubmissionStage {
     const isReopen = change.from === "PENDING_APPROVAL" && change.to === "NOT_COMPLETED";
     return WHO_ONLY_STATUSES.includes(change.to) || isReopen ? "WHO" : "COUNTRY";
@@ -189,13 +199,34 @@ export function toTrackedEntity(submission: GlassDataSubmission): D2TrackedEntit
 export type StoredStageEvent = {
     programStage?: string;
     occurredAt?: string;
+    status?: string;
     dataValues?: { dataElement?: string; value?: string }[];
 };
 
-/** The status history stored in a submission's events, oldest first (DHIS2 keeps no other order). */
+/**
+ * Why a submission's events cannot be read as a history (an event of another stage, or without a valid date, e.g.
+ * made by hand in Capture), or undefined. Callers check it before `historyFromEvents`, which would throw on such dates.
+ */
+export function problemInEvents(events: StoredStageEvent[]): string | undefined {
+    const ids = dataSubmissionsProgramIds;
+    const bad = events.find(
+        event =>
+            (event.programStage !== ids.countryStage && event.programStage !== ids.whoStage) ||
+            Number.isNaN(Date.parse((event.occurredAt ?? "").slice(0, 23) + "Z"))
+    );
+    return bad
+        ? `an event of stage ${bad.programStage ?? "(none)"} dated "${bad.occurredAt ?? ""}" cannot be read`
+        : undefined;
+}
+
+/**
+ * The status history stored in a submission's events, oldest first (DHIS2 keeps no other order). Only COMPLETED
+ * events are changes: the adapter writes every change COMPLETED, so a scheduled or open event is not one.
+ */
 export function historyFromEvents(events: StoredStageEvent[]): StatusHistoryType[] {
     const ids = dataSubmissionsProgramIds;
     return _(events)
+        .filter(event => event.status === "COMPLETED")
         .map(event => {
             const value = (dataElement: string) =>
                 event.dataValues?.find(dataValue => dataValue.dataElement === dataElement)?.value;

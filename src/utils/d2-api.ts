@@ -1,6 +1,8 @@
 import _ from "lodash";
 import { Instance } from "../data/entities/Instance";
 import { D2Api, D2ApiOptions } from "../types/d2-api";
+import { CancelableResponse } from "@eyeseetea/d2-api/repositories/CancelableResponse";
+import { HttpClientRepository, HttpRequest } from "@eyeseetea/d2-api/repositories/HttpClientRepository";
 
 export function getMajorVersion(version: string): number {
     const apiVersion = _.get(version.split("."), 1);
@@ -9,12 +11,32 @@ export function getMajorVersion(version: string): number {
 }
 
 export function getD2APiFromInstance(instance: Instance): D2Api {
-    return new D2Api({
-        baseUrl: instance.url,
-        auth: getD2ApiAuth(instance),
-        backend: "fetch",
-        timeout: instance.requestTimeoutMs,
-    });
+    const api = new D2Api({ baseUrl: instance.url, auth: getD2ApiAuth(instance), backend: "fetch" });
+    const timeoutMs = instance.requestTimeoutMs;
+    if (timeoutMs) {
+        limitFromSend(api.apiConnection, timeoutMs);
+        limitFromSend(api.baseConnection, timeoutMs);
+    }
+    return api;
+}
+
+/**
+ * d2-api's own `timeout` starts its timer when a request is built, but the fetch starts only when the
+ * response is read. Chunk loops build every request first, so later chunks were cancelled before
+ * being sent. Here the timer starts when the request is sent.
+ */
+function limitFromSend(connection: HttpClientRepository, timeoutMs: number): void {
+    const request = connection.request.bind(connection);
+    connection.request = <Data>(options: HttpRequest) => {
+        const res = request<Data>(options);
+        return CancelableResponse.build({
+            cancel: res.cancel,
+            response: () => {
+                const timer = setTimeout(() => res.cancel(), timeoutMs);
+                return res.response().finally(() => clearTimeout(timer));
+            },
+        });
+    };
 }
 
 /**

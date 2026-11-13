@@ -122,21 +122,31 @@ export function removeCompletedProgress(
  * many attempts it has used: its data is in DHIS2, and a failed mark invites the country to upload the file again,
  * which would store every patient twice. Such an upload goes on being retried; the retry imports nothing, it only
  * reads the saved summaries and saves the final status.
+ * A retry that can never succeed (upload deleted meanwhile, summary unreadable) must not run for ever: after
+ * COMPLETED_RETRY_FACTOR times the attempts, the upload leaves the queue without a failed mark (toDrop); its
+ * COMPLETED record is kept as evidence.
  */
+export const COMPLETED_RETRY_FACTOR = 3;
+
 export function splitByMaxAttempts(
     asyncUploads: GlassAsyncUpload[],
     progresses: AsyncUploadProgress[],
     maxAttempts: number
-): { toFail: Id[]; toContinue: GlassAsyncUpload[] } {
+): { toFail: Id[]; toDrop: Id[]; toContinue: GlassAsyncUpload[] } {
     const completed = new Set(
         progresses.filter(progress => progress.state === "COMPLETED").map(progress => progress.uploadId)
     );
-    const isOutOfAttempts = (upload: GlassAsyncUpload) =>
-        upload.attempts >= maxAttempts && !completed.has(upload.uploadId);
+    const outcome = (upload: GlassAsyncUpload) => {
+        if (!completed.has(upload.uploadId)) return upload.attempts >= maxAttempts ? "fail" : "continue";
+        return upload.attempts >= maxAttempts * COMPLETED_RETRY_FACTOR ? "drop" : "continue";
+    };
+    const idsWith = (wanted: string) =>
+        asyncUploads.filter(upload => outcome(upload) === wanted).map(upload => upload.uploadId);
 
     return {
-        toFail: asyncUploads.filter(isOutOfAttempts).map(upload => upload.uploadId),
-        toContinue: asyncUploads.filter(upload => !isOutOfAttempts(upload)),
+        toFail: idsWith("fail"),
+        toDrop: idsWith("drop"),
+        toContinue: asyncUploads.filter(upload => outcome(upload) === "continue"),
     };
 }
 

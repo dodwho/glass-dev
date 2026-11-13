@@ -12,6 +12,7 @@ import { useUploadContent } from "./useUploadContent";
 import { useSnackbar } from "@eyeseetea/d2-ui-components";
 import { EffectFn } from "../../hooks/use-callback-effect";
 import { Maybe } from "../../../utils/ts-utils";
+import { useWarnBeforeLeaving } from "../../hooks/useWarnBeforeLeaving";
 
 interface UploadContentProps {
     resetWizard: boolean;
@@ -41,6 +42,8 @@ export const UploadContent: React.FC<UploadContentProps> = ({ resetWizard, setRe
         secondaryFileTotalRows,
     } = useUploadContent();
     const snackbar = useSnackbar();
+    // Here, not in ConsistencyChecks: the calculation goes on after that step unmounts (review D2).
+    useWarnBeforeLeaving(isRunningCalculation);
 
     const [currentStep, setCurrentStep] = useState(1);
     const [completedSteps, setCompletedSteps] = useState<number[]>([]);

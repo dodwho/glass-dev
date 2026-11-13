@@ -10,7 +10,6 @@ import {
     isYearInConfiguredRange,
     parseAmuFileName,
     parseSkipRollup,
-    shouldAbortOnSubmissionLoad,
     truncateForCsv,
 } from "../amuBulkUploadPolicy";
 
@@ -528,20 +527,6 @@ describe("classifyCalculationOutcome", () => {
 // ---------------------------------------------------------------------------
 // Misc
 // ---------------------------------------------------------------------------
-
-describe("shouldAbortOnSubmissionLoad", () => {
-    it("aborts when the load failed", () => {
-        expect(shouldAbortOnSubmissionLoad({ failed: true, count: 0 })).toBe(true);
-    });
-
-    it("aborts on an empty but successful load", () => {
-        expect(shouldAbortOnSubmissionLoad({ failed: false, count: 0 })).toBe(true);
-    });
-
-    it("continues when submissions were loaded", () => {
-        expect(shouldAbortOnSubmissionLoad({ failed: false, count: 120 })).toBe(false);
-    });
-});
 
 describe("truncateForCsv", () => {
     it("truncates a long value and says so", () => {

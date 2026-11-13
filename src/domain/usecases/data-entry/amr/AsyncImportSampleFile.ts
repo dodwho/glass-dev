@@ -12,6 +12,7 @@ import { DataValuesRepository } from "../../../repositories/data-entry/DataValue
 import { AMR_SPECIMEN_GENDER_AGE_ORIGIN_CC_ID } from "../utils/getCategoryOptionCombo";
 import { SAMPLE_COUNT_COLUMNS } from "../../../entities/data-entry/amr-external/SampleData";
 import { checkBatchId } from "../utils/checkBatchId";
+import { checkCopiedBatch } from "../utils/checkCopiedBatch";
 import { checkCountry } from "../utils/checkCountry";
 import { checkDhis2Validations } from "../utils/checkDhis2Validations";
 import { checkDuplicateRowsSAMPLE } from "../utils/checkDuplicateRows";
@@ -65,7 +66,12 @@ export class AsyncImportSampleFile {
                 orgUnits: this.repositories.metadataRepository.getOrgUnitsByCode([
                     ...new Set(risDataItems.map(item => item.COUNTRY)),
                 ]),
-            }).flatMap(({ risDataItems, dataSet, dataSet_CC, dataElement_CC, orgUnits }) => {
+                storedValues: this.repositories.dataValuesRepository.getStored(
+                    AMR_AMR_DS_Input_files_Sample_DS_ID,
+                    orgUnitId,
+                    period
+                ),
+            }).flatMap(({ risDataItems, dataSet, dataSet_CC, dataElement_CC, orgUnits, storedValues }) => {
                 consoleLogger.debug(
                     `Running validations for ${risDataItems.length} sample data items for upload ${uploadId}`
                 );
@@ -84,8 +90,17 @@ export class AsyncImportSampleFile {
                 });
                 const blockingCategoryOptionConsistencyErrors: ConsistencyError[] =
                     groupLineErrors(categoryOptionErrors);
+                // As the browser import (ImportSampleFile): a batch already stored for this country-year is refused.
+                const copyCheck = checkCopiedBatch(
+                    _.chunk(dataValues, dataSet.dataElements.length),
+                    risDataItems.map(item => item.line),
+                    storedValues,
+                    dataSet_CC,
+                    batchId
+                );
 
                 const allBlockingErrors = [
+                    ...copyCheck.blockingErrors,
                     ...blockingCategoryOptionConsistencyErrors,
                     ...batchIdErrors,
                     ...yearErrors,
@@ -118,8 +133,20 @@ export class AsyncImportSampleFile {
                         ).flatMap(dhis2ValidationErrors => {
                             const blockingErrorWithDHISValidation = [...allBlockingErrors, ...dhis2ValidationErrors];
 
-                            const importSummariesWithConsistencyBlokingErrors = importSummaries.map(importSummary =>
-                                includeBlockingErrors(importSummary, blockingErrorWithDHISValidation)
+                            // The copy warnings go on the first summary only, so each is shown once.
+                            const importSummariesWithConsistencyBlokingErrors = importSummaries.map(
+                                (importSummary, index) => {
+                                    const summary = includeBlockingErrors(
+                                        importSummary,
+                                        blockingErrorWithDHISValidation
+                                    );
+                                    return index === 0
+                                        ? {
+                                              ...summary,
+                                              nonBlockingErrors: [...summary.nonBlockingErrors, ...copyCheck.warnings],
+                                          }
+                                        : summary;
+                                }
                             );
 
                             return this.saveAllImportSummaries(uploadId, importSummariesWithConsistencyBlokingErrors);

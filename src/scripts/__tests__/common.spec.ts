@@ -142,14 +142,28 @@ describe("getTokenMismatchWarning", () => {
 
 describe("getInstance", () => {
     // A script must not hang on a request that never returns (the bulk loader on DEV, 26 Oct 2026).
-    it("carries a request time limit into the API client only when a script asks for one", () => {
+    it("carries a request time limit only when a script asks for one", () => {
         const args = { url: "https://dhis2.example.org", token: "t" };
-        const limited = getD2APiFromInstance(getInstance(args, { requestTimeoutMs: 600_000 }));
-        const unlimited = getD2APiFromInstance(getInstance(args));
-        expect((limited.apiConnection as unknown as { options: { timeout?: number } }).options.timeout).toBe(600_000);
-        expect(
-            (unlimited.apiConnection as unknown as { options: { timeout?: number } }).options.timeout
-        ).toBeUndefined();
+        expect(getInstance(args, { requestTimeoutMs: 600_000 }).requestTimeoutMs).toBe(600_000);
+        expect(getInstance(args).requestTimeoutMs).toBeUndefined();
+    });
+
+    // Chunk loops build every request before sending them (review D1/B1, 10 Nov 2026).
+    it("starts the time limit when a request is sent, not when it is built", async () => {
+        const server = http.createServer((_request, response) => response.end("{}"));
+        await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+        const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+        try {
+            // Limit wide enough for a local reply when the whole suite runs in parallel (200 ms flaked).
+            const api = getD2APiFromInstance(getInstance({ url, token: "t" }, { requestTimeoutMs: 1000 }));
+            const built = api.request({ method: "get", url: "/late" });
+            await new Promise(resolve => setTimeout(resolve, 1200));
+            await expect(built.getData()).resolves.toEqual({});
+        } finally {
+            server.closeAllConnections();
+            await new Promise<void>(resolve => server.close(() => resolve()));
+        }
     });
 
     it("fails a request that never returns, but not one that is only slow (the limit applies to each request)", async () => {

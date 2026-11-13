@@ -21,7 +21,10 @@ const batch: CategoryCombo = {
     id: AMR_BATCHID_CC_ID,
     name: "Batch",
     categories: [{ id: "cat-b", code: "BATCHIDDS" }],
-    categoryOptionCombos: [{ id: "aoc-ds1", name: "", categoryOptions: [option("DS1")] }],
+    categoryOptionCombos: [
+        { id: "aoc-ds1", name: "", categoryOptions: [option("DS1")] },
+        { id: "aoc-ds2", name: "", categoryOptions: [option("DS2")] },
+    ],
 };
 const demography: CategoryCombo = {
     id: AMR_SPECIMEN_GENDER_AGE_ORIGIN_CC_ID,
@@ -57,7 +60,7 @@ const row = (overrides: Partial<SampleData> = {}): SampleData => ({
     ...overrides,
 });
 
-function importRows(rows: SampleData[]) {
+function importRows(rows: SampleData[], stored: DataValue[] = []) {
     const sent: DataValue[] = [];
     const saveSummary: DataValuesSaveSummary = {
         status: "SUCCESS",
@@ -75,6 +78,7 @@ function importRows(rows: SampleData[]) {
             getValidationRuleInstructions: () => Future.success([]),
         } as unknown as MetadataRepository,
         dataValuesRepository: {
+            getStored: () => Future.success(stored),
             save: (values: DataValue[]) => {
                 sent.push(...values);
                 return Future.success(saveSummary);
@@ -118,5 +122,21 @@ describe("AsyncImportSampleFile", () => {
         const [summary] = await summaries;
         expect(sent).toEqual([]);
         expect(summary?.blockingErrors.some(error => error.lines?.includes(2))).toBe(true);
+    });
+
+    it("blocks, as the browser import does, a file whose every row is already stored under another batch", async () => {
+        const rows = [row(), row({ GENDER: "M", line: 3 })];
+        const storedUnderDS2 = mapSampleDataToDataValues(rows, {
+            dataSet,
+            dataSet_CC: batch,
+            dataElement_CC: demography,
+            orgUnits: [{ id: "ou-kor", code: "KOR" }],
+        }).dataValues.map(value => ({ ...value, attributeOptionCombo: "aoc-ds2" }));
+
+        const { sent, summaries } = importRows(rows, storedUnderDS2);
+        const [summary] = await summaries;
+
+        expect(sent).toEqual([]);
+        expect(summary?.blockingErrors.length).toBeGreaterThan(0);
     });
 });

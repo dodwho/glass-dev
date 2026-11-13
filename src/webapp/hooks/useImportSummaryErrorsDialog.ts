@@ -13,16 +13,24 @@ export function useImportSummaryErrorsDialog() {
     const { compositionRoot } = useAppContext();
     const snackbar = useSnackbar();
     const [importSummaryErrorsToShow, setImportSummaryErrorsToShow] = React.useState<ImportSummaryErrors | null>(null);
+    // Only the answer for the row opened last is shown: an earlier row's slower answer is ignored.
+    const latestRowId = React.useRef<Id>();
 
     const showImportSummaryErrors = React.useCallback(
         (row: { id: Id; hasImportSummary?: boolean }) => {
             if (!row.hasImportSummary) return;
+            latestRowId.current = row.id;
 
             compositionRoot.glassUploads.getImportSummaries(row.id).run(
                 ({ importSummary }) => {
+                    if (latestRowId.current !== row.id) return;
                     if (importSummary) setImportSummaryErrorsToShow(importSummary);
+                    else snackbar.info(i18n.t("The import summary of this upload is empty"));
                 },
-                error => snackbar.error(`${i18n.t("The import summary of this upload could not be read")}: ${error}`)
+                error => {
+                    if (latestRowId.current !== row.id) return;
+                    snackbar.error(`${i18n.t("The import summary of this upload could not be read")}: ${error}`);
+                }
             );
         },
         [compositionRoot.glassUploads, snackbar]

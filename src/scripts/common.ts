@@ -110,13 +110,6 @@ export function failRun(message: string): void {
     process.exitCode = 1;
 }
 
-/**
- * The time limit of one request in the cron servers (uploads, deletions, AMC recalculation). Long jobs are many short
- * requests and checks on DHIS2 background jobs, so no request of a healthy DHIS2 comes near it; it only frees a server
- * stuck on a request that never returns. A limit on the whole run would instead cut off real deletions.
- */
-export const SERVER_REQUEST_TIMEOUT_MS = 10 * 60 * 1000;
-
 /** requestTimeoutMs: a script that must not hang on a request that never returns sets one. */
 export function getInstance(args: D2ApiArgs, options: { requestTimeoutMs?: number } = {}): Instance {
     const token = args.token || getSecretEnv("DHIS2_TOKEN");

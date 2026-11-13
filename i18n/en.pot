@@ -5,8 +5,8 @@ msgstr ""
 "Content-Type: text/plain; charset=utf-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=2; plural=(n != 1)\n"
-"POT-Creation-Date: 2026-11-10T10:22:38.685Z\n"
-"PO-Revision-Date: 2026-11-10T10:22:38.688Z\n"
+"POT-Creation-Date: 2026-11-12T14:50:32.235Z\n"
+"PO-Revision-Date: 2026-11-12T14:50:32.237Z\n"
 
 msgid "TEI Instances tab — rows with a blank \"TEIid\""
 msgstr ""
@@ -116,9 +116,9 @@ msgstr ""
 
 msgid ""
 "{{total}} rows have a different number of values than the header row (the "
-"first ones are rows {{rows}}, counted below the header without blank "
-"lines). A comma inside a value that is not in quotes shifts the columns. "
-"Put the value in quotes or remove the comma, then upload the file again."
+"first ones are on lines {{rows}} of the file). A comma inside a value that "
+"is not in quotes shifts the columns. Put the value in quotes or remove the "
+"comma, then upload the file again."
 msgstr ""
 
 msgid "The file {{fileName}} could not be read ({{reason}})"
@@ -708,6 +708,23 @@ msgstr ""
 msgid "Are you sure you want to delete this notification?"
 msgstr ""
 
+msgid "This page could not be loaded"
+msgstr ""
+
+msgid "This page stopped with an error"
+msgstr ""
+
+msgid ""
+"The app may have been updated or the connection lost. Reload the page to "
+"try again."
+msgstr ""
+
+msgid "Please report this error to the GLASS team"
+msgstr ""
+
+msgid "Reload the page"
+msgstr ""
+
 msgid "Downloading"
 msgstr ""
 
@@ -1030,6 +1047,9 @@ msgstr ""
 msgid "The user groups of this module could not be loaded"
 msgstr ""
 
+msgid "The import summary of this upload is empty"
+msgstr ""
+
 msgid "The import summary of this upload could not be read"
 msgstr ""
 
@@ -1046,9 +1066,6 @@ msgid "Could not check the module settings"
 msgstr ""
 
 msgid "The GLASS app could not start"
-msgstr ""
-
-msgid "Reload the page"
 msgstr ""
 
 msgid "Country Information"

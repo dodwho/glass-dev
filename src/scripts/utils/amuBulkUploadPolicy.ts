@@ -248,11 +248,6 @@ export function classifyFileState(params: {
     return { kind: "fresh" };
 }
 
-/** Whether an empty or failed submission load should abort the run rather than proceed. */
-export function shouldAbortOnSubmissionLoad(result: { failed: boolean; count: number }): boolean {
-    return result.failed || result.count === 0;
-}
-
 // ---------------------------------------------------------------------------
 // Calculation diagnostics
 // ---------------------------------------------------------------------------

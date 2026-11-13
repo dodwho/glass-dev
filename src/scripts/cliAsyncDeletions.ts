@@ -1,7 +1,7 @@
 import { command, run } from "cmd-ts";
 import "dotenv/config";
 
-import { failRun, getEnvVars, getInstance, SERVER_REQUEST_TIMEOUT_MS, warmUpSession } from "./common";
+import { failRun, getEnvVars, getInstance, warmUpSession } from "./common";
 import { getD2APiFromInstance } from "../utils/d2-api";
 import { DataStoreClient } from "../data/data-store/DataStoreClient";
 import { Id } from "../domain/entities/Ref";
@@ -56,6 +56,7 @@ import { GlassAsyncDeletionsRepository } from "../domain/repositories/GlassAsync
 import {
     GlassAsyncDeletion,
     GlassAsyncDeletionStatus,
+    isPartnerToDelete,
     isStaleDeletion,
     splitByKnownModule,
 } from "../domain/entities/GlassAsyncDeletions";
@@ -95,7 +96,7 @@ async function main() {
             try {
                 const envVars = getEnvVars();
 
-                const instance = getInstance(envVars, { requestTimeoutMs: SERVER_REQUEST_TIMEOUT_MS });
+                const instance = getInstance(envVars);
                 const api = getD2APiFromInstance(instance);
                 await warmUpSession(api);
                 const dataStoreClient = new DataStoreClient(instance);
@@ -199,6 +200,13 @@ async function main() {
                                     glassAsyncDeletionsRepository,
                                     uploadIdsToSetAsyncDeletionErrorStatus
                                 ).flatMap(() => {
+                                    if (uploadIdsToSetAsyncDeletionErrorStatus.length > 0) {
+                                        failRun(
+                                            `ERROR - Deletions of uploads ${uploadIdsToSetAsyncDeletionErrorStatus.join(
+                                                ", "
+                                            )} used all their attempts and were marked as failed.`
+                                        );
+                                    }
                                     const uploadsIdsToContinueAsyncDeletion = uploadsToContinueAsyncDeletion.map(
                                         ({ uploadId }) => uploadId
                                     );
@@ -405,6 +413,11 @@ function removeAsyncDeletionByIdFromDatastore(
     return new RemoveAsyncDeletionByIdUseCase(glassAsyncDeletionsRepository).execute(uploadIdToRemove);
 }
 
+/** The queued id and every upload deleted with it: the queued row may be the SAMPLE of a RIS/SAMPLE pair. */
+function queueIdsOf(queued: GlassUploads, ...deleted: Array<GlassUploads | undefined>): Id[] {
+    return [...new Set([queued.id, ...deleted.flatMap(upload => (upload ? [upload.id] : []))])];
+}
+
 function removeAsyncDeletionsFromDatastore(
     uploadIdsToRemove: Id[],
     glassAsyncDeletionsRepository: GlassAsyncDeletionsRepository
@@ -480,6 +493,14 @@ function isPendingDeletion(
 }
 
 // TODO: send notification to users
+
+function requirePartnerToDelete(queued: GlassUploads, partner: GlassUploads): FutureData<GlassUploads> {
+    if (isPartnerToDelete(queued, partner)) return Future.success(partner);
+    consoleLogger.warn(
+        `Upload ${partner.id} is linked to ${queued.id} but has no deletion request, or another country, period or module: left untouched`
+    );
+    return Future.error(`Partner ${partner.id} not requested for deletion`);
+}
 
 function getGlassModulesFromDatastore(glassModuleRepository: GlassModuleRepository): FutureData<GlassModule[]> {
     return glassModuleRepository.getAll();
@@ -654,6 +675,7 @@ function getPrimaryAndSecondaryUploadsToDelete(
         };
         if (isPrimaryFile) {
             return getGlassUploadByCorrespondingRisUploadId(rowToDelete.id, glassUploadsRepository)
+                .flatMap(partner => requirePartnerToDelete(rowToDelete, partner))
                 .flatMap(secondaryUploadToDelete =>
                     Future.success<UploadPair, string>({ primaryUploadToDelete: rowToDelete, secondaryUploadToDelete })
                 )
@@ -668,6 +690,7 @@ function getPrimaryAndSecondaryUploadsToDelete(
                 });
         } else {
             return getGlassUploadByIdUseCase(rowToDelete.correspondingRisUploadId, glassUploadsRepository)
+                .flatMap(partner => requirePartnerToDelete(rowToDelete, partner))
                 .flatMap(primaryUploadToDelete =>
                     Future.success<UploadPair, string>({ primaryUploadToDelete, secondaryUploadToDelete: rowToDelete })
                 )
@@ -858,8 +881,12 @@ function deleteUploadedDatasets(
                                                                     secondaryUploadToDelete,
                                                                     repositories
                                                                 ).flatMap(() => {
-                                                                    return removeAsyncDeletionByIdFromDatastore(
-                                                                        primaryUploadToDelete.id,
+                                                                    return removeAsyncDeletionsFromDatastore(
+                                                                        queueIdsOf(
+                                                                            uploadToDelete,
+                                                                            primaryUploadToDelete,
+                                                                            secondaryUploadToDelete
+                                                                        ),
                                                                         repositories.glassAsyncDeletionsRepository
                                                                     ).flatMap(() => {
                                                                         consoleLogger.debug(
@@ -869,8 +896,12 @@ function deleteUploadedDatasets(
                                                                     });
                                                                 });
                                                             } else {
-                                                                return removeAsyncDeletionByIdFromDatastore(
-                                                                    primaryUploadToDelete.id,
+                                                                return removeAsyncDeletionsFromDatastore(
+                                                                    queueIdsOf(
+                                                                        uploadToDelete,
+                                                                        primaryUploadToDelete,
+                                                                        secondaryUploadToDelete
+                                                                    ),
                                                                     repositories.glassAsyncDeletionsRepository
                                                                 ).flatMap(() => {
                                                                     consoleLogger.debug(

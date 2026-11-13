@@ -20,12 +20,15 @@ import {
     dataSubmissionKey,
     dataSubmissionsProgramIds,
     historyFromEvents,
+    nextChangedAt,
+    problemInEvents,
     parseDataSubmissionKey,
     StoredStageEvent,
     toStageEvent,
     toTrackedEntity,
 } from "./utils/dataSubmissionsProgram";
 import { WriteQueue } from "./utils/WriteQueue";
+import { TRACKED_ENTITIES_PAGING_ORDER } from "./utils/pagingOrder";
 
 const ids = dataSubmissionsProgramIds;
 
@@ -38,7 +41,7 @@ const fields = {
     enrollments: {
         enrollment: true,
         program: true,
-        events: { programStage: true, occurredAt: true, dataValues: { dataElement: true, value: true } },
+        events: { programStage: true, occurredAt: true, status: true, dataValues: { dataElement: true, value: true } },
     },
 } as const;
 
@@ -60,6 +63,8 @@ function parseEntity(entity: StoredEntity): ParsedEntity {
     const key = entity.attributes?.find(attribute => attribute.attribute === ids.keyAttribute)?.value;
     const keyParts = key ? parseDataSubmissionKey(key) : undefined;
     const enrollment = entity.enrollments?.find(enrollment => enrollment.program === ids.program);
+    const eventProblem = problemInEvents(enrollment?.events ?? []);
+    if (eventProblem) return { problem: `Data submission ${entity.trackedEntity ?? "(no id)"}: ${eventProblem}` };
     const statusHistory = historyFromEvents(enrollment?.events ?? []);
     const status = _.last(statusHistory)?.to;
 
@@ -122,7 +127,7 @@ export class GlassDataSubmissionProgramRepository implements GlassDataSubmission
     changeStatus(id: string, change: StatusChange, changedBy: StatusChangedBy): FutureData<void> {
         return this.writes.run(() =>
             this.readEntities({ trackedEntity: id }).flatMap(entities => {
-                const entity = entities[0];
+                const entity = entities.find(e => e.trackedEntity === id);
                 if (!entity) return Future.error("Data Submission does not exist");
 
                 const { submission, enrollment, problem } = parseEntity(entity);
@@ -135,7 +140,7 @@ export class GlassDataSubmissionProgramRepository implements GlassDataSubmission
                 const statusChange = {
                     from: submission.status,
                     to: change.to,
-                    changedAt: new Date().toISOString(),
+                    changedAt: nextChangedAt(submission.statusHistory),
                     changedBy,
                 };
                 return this.post({
@@ -188,7 +193,14 @@ export class GlassDataSubmissionProgramRepository implements GlassDataSubmission
                 : { ouMode: "SELECTED" as const, orgUnit: query.orgUnit, filter: query.filter };
 
         return apiToFuture(
-            this.api.tracker.trackedEntities.get({ program: ids.program, fields, page, pageSize: PAGE_SIZE, ...where })
+            this.api.tracker.trackedEntities.get({
+                program: ids.program,
+                fields,
+                page,
+                pageSize: PAGE_SIZE,
+                order: TRACKED_ENTITIES_PAGING_ORDER,
+                ...where,
+            })
         ).flatMap(response => {
             const entities = [...read, ...response.instances];
             return response.instances.length < PAGE_SIZE

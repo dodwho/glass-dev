@@ -5,7 +5,6 @@ import { writeFileSync, appendFileSync } from "node:fs";
 import path from "node:path";
 
 import { DataStoreClient } from "../data/data-store/DataStoreClient";
-import { DataStoreKeys } from "../data/data-store/DataStoreKeys";
 import { getGlassDataSubmissionRepository } from "../data/repositories/GlassDataSubmissionSelectedRepository";
 import { GlassDataSubmissionsRepository } from "../domain/repositories/GlassDataSubmissionRepository";
 import { GlassDocumentsDefaultRepository } from "../data/repositories/GlassDocumentsDefaultRepository";
@@ -18,7 +17,6 @@ import { GlassModuleRepository } from "../domain/repositories/GlassModuleReposit
 
 import { Semaphore } from "../domain/usecases/data-entry/utils/Semaphore";
 import { GetSpecificDataSubmissionUseCase } from "../domain/usecases/GetSpecificDataSubmissionUseCase";
-import { SaveDataSubmissionsUseCase } from "../domain/usecases/SaveDataSubmissionsUseCase";
 import { StatusChangedBy } from "../domain/entities/GlassDataSubmission";
 import { SetDataSubmissionStatusUseCase } from "../domain/usecases/SetDataSubmissionStatusUseCase";
 import { SetUploadStatusUseCase } from "../domain/usecases/SetUploadStatusUseCase";
@@ -61,7 +59,6 @@ import {
     FileState,
     isYearInConfiguredRange,
     parseAmuFileName,
-    shouldAbortOnSubmissionLoad,
     SubmissionTransition,
     truncateForCsv,
 } from "./utils/amuBulkUploadPolicy";
@@ -77,7 +74,6 @@ let glassUploadsRepository: GlassUploadsProgramRepository;
 let amcSubstanceDataRepository: AMCSubstanceDataDefaultRepository;
 let setUploadStatusUseCase: SetUploadStatusUseCase;
 let getSpecificDataSubmission: GetSpecificDataSubmissionUseCase;
-let saveDataSubmissions: SaveDataSubmissionsUseCase;
 let setSubmissionStatus: SetDataSubmissionStatusUseCase;
 let changedBy: StatusChangedBy;
 let glassDataSubmissionRepository: GlassDataSubmissionsRepository;
@@ -102,7 +98,7 @@ let authPromise: Promise<void> | null = null;
 
 let orgUnits: { [key: string]: string } = {};
 let orgUnitNames: { [key: string]: string } = {};
-let allDataSubmissions = new Map<string, GlassDataSubmission>();
+const allDataSubmissions = new Map<string, GlassDataSubmission>();
 let allCountries: Country[] = [];
 // Period bounds the application itself considers valid, read once from the AMC module config.
 let amcModuleConfig: { startPeriod?: number; populateCurrentYearInHistory?: boolean } | undefined;
@@ -337,7 +333,6 @@ async function initializeGlobals() {
     setUploadStatusUseCase = new SetUploadStatusUseCase(glassUploadsRepository);
     getSpecificDataSubmission = new GetSpecificDataSubmissionUseCase(glassDataSubmissionRepository);
     setSubmissionStatus = new SetDataSubmissionStatusUseCase(glassDataSubmissionRepository);
-    saveDataSubmissions = new SaveDataSubmissionsUseCase(glassDataSubmissionRepository);
 
     //DHIS2 backend (Do these have a shared authentication session?)
     metadataRepository = new MetadataDefaultRepository(undefined, api);
@@ -393,22 +388,8 @@ async function initializeGlobals() {
     //held in memory so need to check resources available to script
     //Existing uploads are queried per-submission (from the Tracker program) when each file is
     //processed, matching how the app reads them; no need to preload all uploads here.
-    [allDataSubmissions, , allCountries] = await Promise.all([
-        initializDataSubmissions(),
-        initializeOrgUnits(),
-        countryRepository.getAll().toPromise(),
-    ]);
-
-    // Nothing may run against an unverified picture of what already exists. A failed or empty
-    // submission load previously produced an empty map and the run continued, so EVERY file
-    // missed the lookup and entered the submission-creation branch.
-    if (shouldAbortOnSubmissionLoad({ failed: dataSubmissionsLoadFailed, count: allDataSubmissions.size })) {
-        throw new Error(
-            dataSubmissionsLoadFailed
-                ? "Could not load existing AMC data submissions. Aborting: without them the script cannot tell what has already been uploaded."
-                : `Loaded 0 AMC data submissions for module ${moduleId}. Aborting: this usually means the wrong server, the wrong module id, or an org-unit-scoped account.`
-        );
-    }
+    //Data submissions are read per country-year when each file is processed (getDataSubmission).
+    [, allCountries] = await Promise.all([initializeOrgUnits(), countryRepository.getAll().toPromise()]);
 
     await assertModuleConfigured();
 
@@ -731,54 +712,17 @@ async function initializeOrgUnits() {
     }, {});
 }
 
-// Set when the submission load fails. The failure is recorded rather than thrown here so the
-// caller can report it alongside the empty-result case, but it MUST abort the run: an empty map
-// is indistinguishable from "nothing has been uploaded yet" and would make the script re-upload
-// everything and create submissions for country-years that already have them.
-let dataSubmissionsLoadFailed = false;
-
-async function initializDataSubmissions(): Promise<Map<string, GlassDataSubmission>> {
-    const allDataSubmissions = new Map<string, GlassDataSubmission>();
-    try {
-        const dataSubmissionObjects: GlassDataSubmission[] = await dataStoreClient
-            .getObjectsFilteredByProps<GlassDataSubmission>(
-                DataStoreKeys.DATA_SUBMISSIONS,
-                new Map<keyof GlassDataSubmission, unknown>([["module", moduleId]])
-            )
-            .toPromise();
-
-        if (dataSubmissionObjects && dataSubmissionObjects.length > 0) {
-            // GetSpecificDataSubmissionUseCase blind-appends a new submission whenever the match
-            // count is not exactly 1, so duplicates can accumulate. They are reported here because
-            // readSubmission refuses to guess which one is authoritative, which would otherwise
-            // surface as a confusing per-file failure much later in the run.
-            const duplicates: string[] = [];
-            dataSubmissionObjects.forEach(submission => {
-                const key = `${submission.orgUnit}_${submission.period}`;
-                if (allDataSubmissions.has(key)) duplicates.push(key);
-                allDataSubmissions.set(key, submission);
-            });
-            if (duplicates.length > 0) {
-                log(
-                    `${duplicates.length} duplicate AMC data submission(s) exist in the datastore (orgUnit_period: ${[
-                        ...new Set(duplicates),
-                    ].join(", ")}). Files for these country-years will FAIL until the duplicates are resolved.`,
-                    LogLevel.ERROR
-                );
-            }
-        } else {
-            log(`No data submissions found for the given filters`, LogLevel.ERROR);
-        }
-    } catch (error) {
-        dataSubmissionsLoadFailed = true;
-        log(`Error fetching GlassDataSubmission objects: ${error}`, LogLevel.ERROR);
-    }
-    return allDataSubmissions;
-}
-
-function getDataSubmission(orgUnitId: string, period: string) {
-    const key = `${orgUnitId}_${period}`;
-    return allDataSubmissions.get(key);
+/**
+ * The submission of one country-year, read (or created) through the selected store as the app does
+ * (GetSpecificDataSubmissionUseCase), so the run follows the `dataSubmissionsStore` setting. A failed
+ * read throws: it never falls through to creating a second submission.
+ */
+async function getDataSubmission(orgUnitId: string, period: string): Promise<GlassDataSubmission> {
+    const cached = allDataSubmissions.get(`${orgUnitId}_${period}`);
+    if (cached) return cached;
+    const dataSubmission = await fetchDataSubmissionId(moduleId, moduleName, orgUnitId, period);
+    rememberDataSubmission(dataSubmission);
+    return dataSubmission;
 }
 
 // Keeps the in-memory map in step with reality. Without this a submission created for the first
@@ -1617,20 +1561,7 @@ async function processDirectory(directoryPath: string): Promise<void> {
                     );
                 }
 
-                let dataSubmission = getDataSubmission(orgUnitId, period);
-
-                if (!dataSubmission) {
-                    log(
-                        `No dataSubmission found for orgUnitId: ${orgUnitId} and orgUnitCode ${orgUnitCode} and period ${period} and module ${moduleName}`,
-                        LogLevel.WARN
-                    );
-                    await saveDataSubmissions.execute(moduleId, orgUnitId, [period]).toPromise();
-                    dataSubmission = await fetchDataSubmissionId(moduleId, moduleName, orgUnitId, period);
-                    // Without this the second file for the same country-year (the product/substance
-                    // pair is the normal case) would miss the map again and re-enter this branch.
-                    rememberDataSubmission(dataSubmission);
-                    log(`Created a dataSubmission for orgUnitId: ${orgUnitId} and period ${period}`, LogLevel.WARN);
-                }
+                const dataSubmission = await getDataSubmission(orgUnitId, period);
                 const submissionId = dataSubmission.id;
 
                 const existingUploads =

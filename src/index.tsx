@@ -46,6 +46,20 @@ const configI18n = ({ keyUiLocale }: { keyUiLocale: string }) => {
  */
 const BROWSER_REQUEST_TIMEOUT_MS = 5 * 60 * 1000;
 
+/**
+ * A tab opened before a new version was installed asks for on-demand files (spreadsheet readers, libsodium) that no
+ * longer exist. Vite then fires `vite:preloadError`: reload once to get the new version. A second failure within a
+ * minute is left to throw, so a file that is really missing shows its error instead of reloading for ever.
+ */
+const PRELOAD_RELOAD_KEY = "glass-preload-reload-at";
+window.addEventListener("vite:preloadError", event => {
+    const last = Number(sessionStorage.getItem(PRELOAD_RELOAD_KEY) ?? 0);
+    if (Date.now() - last < 60_000) return;
+    sessionStorage.setItem(PRELOAD_RELOAD_KEY, String(Date.now()));
+    event.preventDefault();
+    window.location.reload();
+});
+
 async function main() {
     let baseUrl = "";
 

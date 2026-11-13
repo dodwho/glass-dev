@@ -79,7 +79,7 @@ describe("PageErrorBoundary", () => {
                 <Broken />
             </PageErrorBoundary>
         );
-        expect(screen.getByText("This page could not be loaded")).toBeTruthy();
+        expect(screen.getByText("This page stopped with an error")).toBeTruthy();
 
         rerender(
             <PageErrorBoundary resetKey="/b">

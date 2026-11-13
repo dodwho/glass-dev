@@ -120,7 +120,7 @@ describe("SpreadsheetXlsxDataSource text files with rows of the wrong width (WP2
         await expect(
             new SpreadsheetXlsxDataSource().readFromArrayBuffer(csvToArrayBuffer(tsv), "SLE-RIS.txt")
         ).rejects.toThrow(
-            /^The file SLE-RIS\.txt could not be read \(1 rows have a different number of values.*rows 2,/
+            /^The file SLE-RIS\.txt could not be read \(1 rows have a different number of values.*on lines 3 of the file\)/
         );
     });
 

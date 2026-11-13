@@ -1,7 +1,7 @@
 ﻿import { command, run } from "cmd-ts";
 import "dotenv/config";
 
-import { failRun, getEnvVars, getInstance, SERVER_REQUEST_TIMEOUT_MS, warmUpSession } from "./common";
+import { failRun, getEnvVars, getInstance, warmUpSession } from "./common";
 import { getD2APiFromInstance } from "../utils/d2-api";
 import { DataStoreClient } from "../data/data-store/DataStoreClient";
 import { GeneralInfoRepository } from "../domain/repositories/GeneralInfoRepository";
@@ -52,6 +52,7 @@ import {
     mayHaveCompletedImport,
     recoverInterruptedAsyncUploads,
     removeCompletedProgress,
+    COMPLETED_RETRY_FACTOR,
     splitByMaxAttempts,
 } from "../domain/usecases/data-entry/utils/AsyncUploadProgressTracker";
 import { MetadataDefaultRepository } from "../data/repositories/MetadataDefaultRepository";
@@ -78,7 +79,7 @@ async function main() {
             try {
                 const envVars = getEnvVars();
 
-                const instance = getInstance(envVars, { requestTimeoutMs: SERVER_REQUEST_TIMEOUT_MS });
+                const instance = getInstance(envVars);
                 const api = getD2APiFromInstance(instance);
                 await warmUpSession(api);
                 const dataStoreClient = new DataStoreClient(instance);
@@ -121,77 +122,103 @@ async function main() {
                                         // An upload whose import finished is never marked failed (see splitByMaxAttempts).
                                         const {
                                             toFail: uploadIdsToSetAsyncUploadErrorStatus,
+                                            toDrop: uploadIdsToDrop,
                                             toContinue: uploadsToContinueAsyncUpload,
                                         } = splitByMaxAttempts(asyncUploads, progresses, maxAttemptsForAsyncUploads);
 
                                         consoleLogger.debug(
                                             `There are ${asyncUploads.length} uploads marked for being imported. ${uploadIdsToSetAsyncUploadErrorStatus.length} of them have reached the maximum number of attempts and will be marked as error`
                                         );
+                                        const queueRepositories = {
+                                            glassAsyncUploadsRepository,
+                                            glassUploadsRepository,
+                                        };
+                                        const dropFinishedButUnsaved =
+                                            uploadIdsToDrop.length > 0
+                                                ? removeAsyncUploadsFromDatastore(queueRepositories, uploadIdsToDrop)
+                                                : Future.success<void, string>(undefined);
 
-                                        return deleteAsyncUploadsAndSetAsyncUploadErrorStatusToUploads(
-                                            {
-                                                glassAsyncUploadsRepository,
-                                                glassUploadsRepository,
-                                            },
-                                            uploadIdsToSetAsyncUploadErrorStatus
-                                        ).run(
-                                            () => {
-                                                if (uploadsToContinueAsyncUpload.length > 0) {
-                                                    return getGlassModulesFromDatastore(glassModuleRepository).run(
-                                                        glassModules => {
-                                                            return getAllCountries(countryRepository).run(
-                                                                allCountries => {
-                                                                    return uploadDatasets(
-                                                                        {
-                                                                            glassUploadsRepository,
-                                                                            glassDocumentsRepository,
-                                                                            risIndividualFungalRepository,
-                                                                            sampleDataRepository,
-                                                                            trackerRepository,
-                                                                            asyncUploadProgressRepository,
-                                                                            metadataRepository,
-                                                                            dataValuesRepository,
-                                                                            glassAsyncUploadsRepository,
-                                                                        },
-                                                                        maxAttemptsForAsyncUploads,
-                                                                        uploadsToContinueAsyncUpload,
-                                                                        glassModules,
-                                                                        allCountries
-                                                                    ).run(
-                                                                        () => {
-                                                                            consoleLogger.debug(
-                                                                                `SUCCESS - Imported all datasets marked for async importing with status PENDING.`
-                                                                            );
-                                                                        },
-                                                                        error => {
-                                                                            failRun(
-                                                                                `ERROR - An error occured while importing: ${error}`
-                                                                            );
-                                                                        }
-                                                                    );
-                                                                },
-                                                                error =>
-                                                                    failRun(
-                                                                        `ERROR - Error while getting all countries: ${error}.`
-                                                                    )
-                                                            );
-                                                        },
-                                                        error =>
-                                                            failRun(
-                                                                `ERROR - Error while getting GLASS modules from Datastore: ${error}.`
-                                                            )
-                                                    );
-                                                } else {
-                                                    consoleLogger.debug(
-                                                        `There is nothing marked for async upload in Datastore.`
-                                                    );
-                                                }
-                                            },
-                                            error =>
-                                                failRun(
-                                                    `ERROR - Error while setting errorAsyncUploading in Datastore: ${error}.`
+                                        return dropFinishedButUnsaved
+                                            .flatMap(() =>
+                                                deleteAsyncUploadsAndSetAsyncUploadErrorStatusToUploads(
+                                                    queueRepositories,
+                                                    uploadIdsToSetAsyncUploadErrorStatus
                                                 )
-                                        );
+                                            )
+                                            .run(
+                                                () => {
+                                                    if (uploadIdsToDrop.length > 0) {
+                                                        failRun(
+                                                            `ERROR - Uploads ${uploadIdsToDrop.join(
+                                                                ", "
+                                                            )} finished importing but their final status could not be saved after ${
+                                                                maxAttemptsForAsyncUploads * COMPLETED_RETRY_FACTOR
+                                                            } attempts (upload deleted or summary unreadable): removed from async-uploads, not marked as failed, progress record kept. Check them by hand.`
+                                                        );
+                                                    }
+                                                    if (uploadIdsToSetAsyncUploadErrorStatus.length > 0) {
+                                                        failRun(
+                                                            `ERROR - Uploads ${uploadIdsToSetAsyncUploadErrorStatus.join(
+                                                                ", "
+                                                            )} used all their attempts and were marked as failed.`
+                                                        );
+                                                    }
+                                                    if (uploadsToContinueAsyncUpload.length > 0) {
+                                                        return getGlassModulesFromDatastore(glassModuleRepository).run(
+                                                            glassModules => {
+                                                                return getAllCountries(countryRepository).run(
+                                                                    allCountries => {
+                                                                        return uploadDatasets(
+                                                                            {
+                                                                                glassUploadsRepository,
+                                                                                glassDocumentsRepository,
+                                                                                risIndividualFungalRepository,
+                                                                                sampleDataRepository,
+                                                                                trackerRepository,
+                                                                                asyncUploadProgressRepository,
+                                                                                metadataRepository,
+                                                                                dataValuesRepository,
+                                                                                glassAsyncUploadsRepository,
+                                                                            },
+                                                                            maxAttemptsForAsyncUploads,
+                                                                            uploadsToContinueAsyncUpload,
+                                                                            glassModules,
+                                                                            allCountries
+                                                                        ).run(
+                                                                            () => {
+                                                                                consoleLogger.debug(
+                                                                                    `SUCCESS - Imported all datasets marked for async importing with status PENDING.`
+                                                                                );
+                                                                            },
+                                                                            error => {
+                                                                                failRun(
+                                                                                    `ERROR - An error occured while importing: ${error}`
+                                                                                );
+                                                                            }
+                                                                        );
+                                                                    },
+                                                                    error =>
+                                                                        failRun(
+                                                                            `ERROR - Error while getting all countries: ${error}.`
+                                                                        )
+                                                                );
+                                                            },
+                                                            error =>
+                                                                failRun(
+                                                                    `ERROR - Error while getting GLASS modules from Datastore: ${error}.`
+                                                                )
+                                                        );
+                                                    } else {
+                                                        consoleLogger.debug(
+                                                            `There is nothing marked for async upload in Datastore.`
+                                                        );
+                                                    }
+                                                },
+                                                error =>
+                                                    failRun(
+                                                        `ERROR - Error while setting errorAsyncUploading in Datastore: ${error}.`
+                                                    )
+                                            );
                                     } else {
                                         consoleLogger.debug(`There is nothing marked for async upload in Datastore.`);
                                     }

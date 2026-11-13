@@ -4,6 +4,8 @@ import {
     findDataSubmissionProblems,
     findHistoryDifference,
     historyFromEvents,
+    nextChangedAt,
+    problemInEvents,
     stageOfStatusChange,
     toTrackedEntity,
 } from "../dataSubmissionsProgram";
@@ -178,5 +180,32 @@ describe("findDataSubmissionProblems", () => {
         expect(findDataSubmissionProblems([twice], modules)).toEqual([
             `qEWaF2max48 ${AMR}|VPesUmegQpP|2022: two changes at the same time`,
         ]);
+    });
+});
+
+describe("problemInEvents and historyFromEvents on events not written by the app", () => {
+    const written = toTrackedEntity(submission()).enrollments[0]?.events ?? [];
+
+    it("names an event without a valid date or of another stage instead of throwing", () => {
+        expect(problemInEvents(written)).toBeUndefined();
+        expect(problemInEvents([...written, { ...written[0], occurredAt: "" }])).toContain("cannot be read");
+        expect(problemInEvents([...written, { ...written[0], programStage: "otherStage1" }])).toContain("otherStage1");
+    });
+
+    it("does not count a scheduled event as a status change", () => {
+        const scheduled = { ...written[0], status: "SCHEDULE" };
+        expect(historyFromEvents([...written, scheduled])).toEqual(historyFromEvents(written));
+    });
+});
+
+describe("nextChangedAt", () => {
+    const now = new Date("2026-11-12T10:00:00.000Z");
+
+    it("uses the current time when it is after the latest change", () => {
+        expect(nextChangedAt([{ changedAt: "2026-11-12T09:00:00.000Z" }], now)).toBe(now.toISOString());
+    });
+
+    it("stays after the latest change when the clock is behind it", () => {
+        expect(nextChangedAt([{ changedAt: "2026-11-12T10:05:00.000Z" }], now)).toBe("2026-11-12T10:05:00.001Z");
     });
 });
