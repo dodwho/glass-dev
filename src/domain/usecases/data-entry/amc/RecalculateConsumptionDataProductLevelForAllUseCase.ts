@@ -402,20 +402,28 @@ export class RecalculateConsumptionDataProductLevelForAllUseCase {
             period
         );
 
-        return this.amcSubstanceDataRepository
-            .getAllCalculatedSubstanceConsumptionDataByByPeriod(orgUnitId, period)
-            .flatMap(currentCalculatedConsumptionData => {
-                return updateRecalculatedConsumptionData(
-                    orgUnitId,
-                    period,
-                    recalculatedSubstanceConsumptionData,
-                    currentCalculatedConsumptionData,
-                    this.amcSubstanceDataRepository,
-                    allowCreationIfNotExist,
-                    importCalculationChunkSize,
-                    remapAtc
-                );
-            });
+        // Both levels write into the same calculated consumption program: when this org unit and period also hold a
+        // substance file, the stored events this pass does not match are that file's figures, not stale rows.
+        return Future.joinObj({
+            currentCalculatedConsumptionData:
+                this.amcSubstanceDataRepository.getAllCalculatedSubstanceConsumptionDataByByPeriod(orgUnitId, period),
+            rawSubstanceConsumptionData: this.amcSubstanceDataRepository.getAllRawSubstanceConsumptionDataByByPeriod(
+                orgUnitId,
+                period
+            ),
+        }).flatMap(({ currentCalculatedConsumptionData, rawSubstanceConsumptionData }) => {
+            return updateRecalculatedConsumptionData(
+                orgUnitId,
+                period,
+                recalculatedSubstanceConsumptionData,
+                currentCalculatedConsumptionData,
+                this.amcSubstanceDataRepository,
+                allowCreationIfNotExist,
+                importCalculationChunkSize,
+                remapAtc,
+                !_.isEmpty(rawSubstanceConsumptionData)
+            );
+        });
     }
 }
 

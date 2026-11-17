@@ -110,7 +110,7 @@ export function updateRecalculatedConsumptionData(
                     logger.warn(
                         `[${new Date().toISOString()}] Substance level: NOT deleting ${
                             eventIdsNoRecalculated.length
-                        } unmatched events for orgUnitId ${orgUnitId} and period ${period} because product level data was also calculated for this org unit and period — they are that pipeline's output, not stale rows`
+                        } unmatched events for orgUnitId ${orgUnitId} and period ${period} because this org unit and period hold both product and substance level data — they are the other level's output, not stale rows`
                     );
                     return Future.success(undefined);
                 }

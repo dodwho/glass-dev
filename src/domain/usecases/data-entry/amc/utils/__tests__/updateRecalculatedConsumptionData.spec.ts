@@ -207,18 +207,24 @@ describe("updateRecalculatedConsumptionData", () => {
         expect(deleteCalculatedSubstanceConsumptionDataById).toHaveBeenCalledWith(["evt-old"], 500);
     });
 
-    it("never deletes unmatched events when another calculation wrote them (preserveUnmatchedEvents)", async () => {
-        const { run, deleteCalculatedSubstanceConsumptionDataById } = setup();
+    it.each([
+        ["with creation allowed", true],
+        ["update only", false],
+    ])(
+        "never deletes unmatched events when the other level wrote them, as for a country-year with both levels (%s)",
+        async (_label, allowCreation) => {
+            const { run, deleteCalculatedSubstanceConsumptionDataById } = setup();
 
-        await run({
-            next: [row("J01CA04")],
-            current: [stored("J01CA04", "evt1"), stored("J01OLD01", "evt-product-level")],
-            allowCreation: true,
-            preserveUnmatched: true,
-        });
+            await run({
+                next: [row("J01CA04")],
+                current: [stored("J01CA04", "evt1"), stored("J01OLD01", "evt-other-level")],
+                allowCreation,
+                preserveUnmatched: true,
+            });
 
-        expect(deleteCalculatedSubstanceConsumptionDataById).not.toHaveBeenCalled();
-    });
+            expect(deleteCalculatedSubstanceConsumptionDataById).not.toHaveBeenCalled();
+        }
+    );
 
     it("keeps the stored event of a code that the new ATC version replaced, and updates it with the new code", async () => {
         const { run, importCalculations, deleteCalculatedSubstanceConsumptionDataById } = setup();
