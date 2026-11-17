@@ -5,6 +5,12 @@ import { CustomDataColumns } from "../../../../entities/data-entry/amr-individua
 import { ImportSummary } from "../../../../entities/data-entry/ImportSummary";
 import { Future, FutureData } from "../../../../entities/Future";
 import { GlassModule } from "../../../../entities/GlassModule";
+import { GlassUploads } from "../../../../entities/GlassUploads";
+import {
+    AMC_MODULE_ID,
+    AMR_FUNGAL_MODULE_ID,
+    AMR_INDIVIDUAL_MODULE_ID,
+} from "../../../../entities/GlassMetadataReferences";
 import { Id } from "../../../../entities/Ref";
 import { TrackerPostRequest, TrackerTrackedEntity } from "../../../../entities/TrackedEntityInstance";
 import { AsyncUploadProgressRepository } from "../../../../repositories/AsyncUploadProgressRepository";
@@ -16,6 +22,7 @@ import { RISIndividualFungalDataRepository } from "../../../../repositories/data
 import { recoverInterruptedAsyncUploads } from "../../utils/AsyncUploadProgressTracker";
 import { noDataRowsError } from "../../utils/requireDataRows";
 import { AsyncImportRISIndividualFungalFile } from "../AsyncImportRISIndividualFungalFile";
+import consoleLogger from "../../../../../utils/consoleLogger";
 
 const ORG_UNIT = "countryOu01";
 const UPLOAD_ID = "uploadId001";
@@ -161,6 +168,10 @@ function setup(
     const dhis2 = new FakeDhis2();
     const progress = new FakeProgressRepository();
     const saved: { summaries?: ImportSummary[]; eventListFileId?: Id } = {};
+    /** Upload records by id, as the uploads program holds them. */
+    const uploads = new Map<Id, Partial<GlassUploads>>([
+        [UPLOAD_ID, { id: UPLOAD_ID, orgUnit: ORG_UNIT, module: AMR_INDIVIDUAL_MODULE_ID }],
+    ]);
 
     const repositories = {
         risIndividualFungalRepository: {
@@ -193,6 +204,10 @@ function setup(
                 return Future.success(undefined);
             },
             getImportSummaries: () => Future.success({ asyncImportSummaries: saved.summaries }),
+            getById: (id: Id) => {
+                const upload = uploads.get(id);
+                return upload ? Future.success(upload) : Future.error("Upload not found");
+            },
         } as unknown as GlassUploadsRepository,
         metadataRepository: { getD2Ids: () => Future.success([]) } as unknown as MetadataRepository,
         asyncUploadProgressRepository: progress,
@@ -215,7 +230,7 @@ function setup(
             })
             .runAsync();
 
-    return { dhis2, progress, saved, repositories, run };
+    return { dhis2, progress, saved, uploads, repositories, run };
 }
 
 const sixRows = [1, 2, 3, 4, 5, 6].map(index => row(index));
@@ -446,6 +461,84 @@ describe("AsyncImportRISIndividualFungalFile", () => {
         expect(data).toBeUndefined();
         expect(error).toBe("HTTP 500");
     });
+});
+
+// W1 (B-02): anyone who can write the progress namespace could make the server delete the patients it lists.
+describe("Undo of an async upload checks the upload record first", () => {
+    beforeEach(() => {
+        vi.spyOn(consoleLogger, "error").mockImplementation(() => {});
+        vi.spyOn(consoleLogger, "debug").mockImplementation(() => {});
+    });
+    afterEach(() => vi.restoreAllMocks());
+
+    /** A record that asks to undo `ids`, the tracked entities in DHIS2 being in `orgUnit`. */
+    function interrupted(ids: Id[], orgUnit: Id, changes: Partial<AsyncUploadProgress> = {}) {
+        const context = setup([]);
+        ids.forEach(id => context.dhis2.trackedEntities.set(id, orgUnit));
+        context.progress.ids.set(`${changes.uploadId ?? UPLOAD_ID}-0`, ids);
+        context.progress.records.set(changes.uploadId ?? UPLOAD_ID, record({ state: "UNDO_REQUIRED", ...changes }));
+        return context;
+    }
+
+    function expectRefusedAndLogged(context: ReturnType<typeof setup>, recovered: Id[] | undefined, kept: number) {
+        expect(recovered).toEqual([]);
+        expect(context.dhis2.trackedEntities.size).toBe(kept);
+        expect(consoleLogger.error).toHaveBeenCalledWith(expect.stringContaining("stopped without deleting"));
+    }
+
+    it.each([
+        ["AMR - Individual", AMR_INDIVIDUAL_MODULE_ID],
+        ["AMR - Fungal", AMR_FUNGAL_MODULE_ID],
+    ])("undoes a genuine interrupted %s upload: only its own tracked entities", async (_name, module) => {
+        const context = interrupted(["mine0000001", "mine0000002"], ORG_UNIT);
+        context.uploads.set(UPLOAD_ID, { id: UPLOAD_ID, orgUnit: ORG_UNIT, module });
+        context.dhis2.trackedEntities.set("other000001", ORG_UNIT);
+
+        const recovered = await recoverInterruptedAsyncUploads(context.repositories).toPromise();
+
+        expect(recovered).toEqual([UPLOAD_ID]);
+        expect(Array.from(context.dhis2.trackedEntities.keys())).toEqual(["other000001"]);
+        expect(context.progress.records.size).toBe(0);
+    });
+
+    it("refuses a record naming another country than its upload record", async () => {
+        // A real upload of ORG_UNIT; the record names otherOu0001 and lists that country's patients.
+        const context = interrupted(["victim00001", "victim00002"], "otherOu0001", { orgUnit: "otherOu0001" });
+
+        const recovered = await recoverInterruptedAsyncUploads(context.repositories).toPromise();
+
+        expectRefusedAndLogged(context, recovered, 2);
+        expect(context.progress.records.get(UPLOAD_ID)?.state).toBe("UNDO_REQUIRED");
+    });
+
+    it("refuses a record naming another tracked entity type", async () => {
+        const context = interrupted(["victim00001"], ORG_UNIT, { trackedEntityType: "otherTet001" });
+
+        const recovered = await recoverInterruptedAsyncUploads(context.repositories).toPromise();
+
+        expectRefusedAndLogged(context, recovered, 1);
+    });
+
+    it("refuses a record whose upload is of a module that creates no tracked entities", async () => {
+        const context = interrupted(["victim00001"], ORG_UNIT);
+        context.uploads.set(UPLOAD_ID, { id: UPLOAD_ID, orgUnit: ORG_UNIT, module: AMC_MODULE_ID });
+
+        const recovered = await recoverInterruptedAsyncUploads(context.repositories).toPromise();
+
+        expectRefusedAndLogged(context, recovered, 1);
+    });
+
+    it("refuses a record whose upload record does not exist", async () => {
+        const context = interrupted(["victim00001"], ORG_UNIT, { uploadId: "noUpload001" });
+
+        const recovered = await recoverInterruptedAsyncUploads(context.repositories).toPromise();
+
+        expectRefusedAndLogged(context, recovered, 1);
+    });
+
+    it.todo(
+        "refuses recorded ids the server account did not create after the upload started (needs the DEV read on createdBy)"
+    );
 });
 
 function record(changes: Partial<AsyncUploadProgress>): AsyncUploadProgress {

@@ -34,6 +34,7 @@ export const ATC_VERSION_DATA_ELEMENT_ID: Id = "aCuWz3HZ5Ti";
 /** Ids of the GLASS modules, as stored in the module list (GlassModule.id). */
 export const AMR_MODULE_ID: Id = "AVnpk4xiXGG";
 export const AMR_INDIVIDUAL_MODULE_ID: Id = "IVnpk5xiXGG";
+export const AMR_FUNGAL_MODULE_ID: Id = "FVnpk6xiXGG";
 export const AMC_MODULE_ID: Id = "BVnik5xiXGJ";
 export const EGASP_MODULE_ID: Id = "CVVp44xiXGJ";
 

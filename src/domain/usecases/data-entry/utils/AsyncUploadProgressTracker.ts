@@ -3,6 +3,7 @@ import { Future, FutureData } from "../../../entities/Future";
 import { GlassAsyncUpload } from "../../../entities/GlassAsyncUploads";
 import { generateId, Id } from "../../../entities/Ref";
 import { AsyncUploadProgressRepository } from "../../../repositories/AsyncUploadProgressRepository";
+import { GlassUploadsRepository } from "../../../repositories/GlassUploadsRepository";
 import { TrackerRepository } from "../../../repositories/TrackerRepository";
 import consoleLogger from "../../../../utils/consoleLogger";
 import { undoAsyncUploadImport } from "./undoAsyncUploadImport";
@@ -10,6 +11,7 @@ import { undoAsyncUploadImport } from "./undoAsyncUploadImport";
 type Repositories = {
     asyncUploadProgressRepository: AsyncUploadProgressRepository;
     trackerRepository: TrackerRepository;
+    glassUploadsRepository: GlassUploadsRepository;
 };
 
 /**
