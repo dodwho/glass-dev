@@ -414,7 +414,9 @@ export const UploadFiles: React.FC<UploadFilesProps> = ({
         // Each file on the page is written under its own upload only: without that upload's id nothing is written.
         if ((primaryFile && !primaryUploadId) || (secondaryFile && !secondaryUploadId)) {
             snackbar.error(
-                i18n.t("The upload could not be started. Please reload the page and upload the files again.")
+                i18n.t(
+                    "The upload could not be started. Please reload the page and upload the files again. If an upload of these files was already saved, delete it from the list of uploads first."
+                )
             );
             return;
         }

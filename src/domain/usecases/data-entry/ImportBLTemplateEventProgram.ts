@@ -32,7 +32,7 @@ import { getPatientIdEncryptor, PatientIdEncryptor } from "./egasp/patientIdEncr
 import { EncryptionData } from "../../entities/EncryptionData";
 import { ATC_VERSION_DATA_ELEMENT_ID } from "../../entities/GlassMetadataReferences";
 import { Maybe } from "../../../utils/ts-utils";
-import { noUploadIdMessage } from "./utils/requireUploadId";
+import { noUploadIdMessage, refuseImportWithoutUploadId } from "./utils/requireUploadId";
 
 export { ATC_VERSION_DATA_ELEMENT_ID };
 
@@ -181,6 +181,9 @@ export class ImportBLTemplateEventProgram {
         calculatedEventListFileId?: string,
         encryptionData?: EncryptionData
     ): FutureData<ImportSummary> {
+        const refused = refuseImportWithoutUploadId("importAsBuffer", action, uploadId);
+        if (refused) return refused;
+
         return this.excelRepository.loadTemplateFromArrayBuffer(fileArrayBuffer, programId).flatMap(_templateId => {
             const template = _.values(templates)
                 .map(TemplateClass => new TemplateClass())

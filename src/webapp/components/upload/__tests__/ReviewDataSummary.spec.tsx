@@ -112,6 +112,7 @@ describe("ReviewDataSummary (summary step)", () => {
         await userEvent.click(continueButton());
 
         await waitFor(() => expect(snackbar.error).toHaveBeenCalled());
+        expect(snackbar.error.mock.calls[0]?.[0]).toMatch(/reload the page.*delete it from the list of uploads/);
         expect(setStatus).not.toHaveBeenCalled();
         expect(changeStep).not.toHaveBeenCalled();
     });

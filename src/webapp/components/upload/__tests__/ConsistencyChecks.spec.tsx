@@ -346,7 +346,11 @@ describe("ConsistencyChecks: only this page's uploads (B-05)", () => {
 
         await userEvent.click(continueButton());
 
-        await waitFor(() => expect(snackbar.error).toHaveBeenCalledWith(expect.stringMatching(/could not be started/)));
+        await waitFor(() =>
+            expect(snackbar.error).toHaveBeenCalledWith(
+                expect.stringMatching(/could not be started.*reload the page.*delete it from the list of uploads/)
+            )
+        );
         expect(primaryFile).not.toHaveBeenCalled();
         expect(setStatus).not.toHaveBeenCalled();
         expect(changeStep).not.toHaveBeenCalled();
@@ -493,7 +497,11 @@ describe("ConsistencyChecks (AMR - Individual SAMPLE file)", () => {
 
         await userEvent.click(continueButton());
 
-        await waitFor(() => expect(snackbar.error).toHaveBeenCalledWith(expect.stringMatching(/could not be started/)));
+        await waitFor(() =>
+            expect(snackbar.error).toHaveBeenCalledWith(
+                expect.stringMatching(/could not be started.*reload the page.*delete it from the list of uploads/)
+            )
+        );
         expect(events).toEqual([]);
         expect(changeStep).not.toHaveBeenCalled();
     });

@@ -292,7 +292,9 @@ export const ReviewDataSummary: React.FC<ReviewDataSummaryProps> = ({
         } else {
             // Without this page's upload id nothing is completed: an id from elsewhere could be another tab's upload.
             snackbar.error(
-                i18n.t("The upload of this file could not be found. Please reload the page and upload the files again.")
+                i18n.t(
+                    "The upload of this file could not be found. Please reload the page and upload the files again. If an upload of this file was already saved, delete it from the list of uploads first."
+                )
             );
             setIsLoading(false);
         }

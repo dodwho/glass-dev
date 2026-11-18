@@ -307,6 +307,7 @@ describe.each(importPaths)("$name browser import: upload id passed as a paramete
 
         expect(data).toBeUndefined();
         expect(error).toBe(noUploadIdMessage());
+        expect(error).toMatch(/delete it from the list of uploads/);
         expect(w.imported).toEqual([]);
         expect(w.saved).toEqual([]);
         expect(w.linked).toEqual([]);

@@ -362,7 +362,9 @@ export const ConsistencyChecks: React.FC<ConsistencyChecksProps> = ({
             if (!primaryUploadId || (secondaryFile && !secondaryUploadId)) {
                 console.error("Real import not started: the page has no upload id for one of its files");
                 snackbar.error(
-                    i18n.t("The upload could not be started. Please reload the page and upload the files again.")
+                    i18n.t(
+                        "The upload could not be started. Please reload the page and upload the files again. If an upload of these files was already saved, delete it from the list of uploads first."
+                    )
                 );
                 return;
             }
@@ -464,7 +466,9 @@ export const ConsistencyChecks: React.FC<ConsistencyChecksProps> = ({
             if (!secondaryUploadId) {
                 console.error("Real import not started: the page has no upload id for the SAMPLE file");
                 snackbar.error(
-                    i18n.t("The upload could not be started. Please reload the page and upload the files again.")
+                    i18n.t(
+                        "The upload could not be started. Please reload the page and upload the files again. If an upload of these files was already saved, delete it from the list of uploads first."
+                    )
                 );
                 return;
             }

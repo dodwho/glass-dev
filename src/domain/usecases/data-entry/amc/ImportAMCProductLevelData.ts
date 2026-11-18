@@ -44,7 +44,7 @@ import {
     TrackerTrackedEntity,
 } from "../../../entities/TrackedEntityInstance";
 import { Maybe } from "../../../../utils/ts-utils";
-import { noUploadIdMessage } from "../utils/requireUploadId";
+import { noUploadIdMessage, refuseImportWithoutUploadId } from "../utils/requireUploadId";
 
 // Re-exported for existing importers; the values live in amcProgramIds.
 export {
@@ -83,6 +83,9 @@ export class ImportAMCProductLevelData {
         allCountries: Country[],
         calculatedEventListFileId?: string
     ): FutureData<ImportSummary> {
+        const refused = refuseImportWithoutUploadId("importAMCProductFileAsBuffer", action, uploadId);
+        if (refused) return refused;
+
         console.log("importAMCProductFileAsBuffer Starting AMC Product Level Data Import...");
 
         // Check the TEIid linking key on the RAW file before the template parser gets a chance to
