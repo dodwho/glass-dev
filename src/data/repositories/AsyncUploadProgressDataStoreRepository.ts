@@ -85,8 +85,9 @@ export class AsyncUploadProgressDataStoreRepository implements AsyncUploadProgre
         return apiToFuture(this.dataStore.getMetadata(key)).map(metadata => metadata as unknown as Maybe<KeyMetadata>);
     }
 
-    // A new key is made private right after it is created. If that fails, so does the save: the import must not go on
-    // with a record any user could edit. The key is public for the moment between the two calls.
+    // A new key is made private right after it is created. If the server refuses, the import goes on with a warning:
+    // the undo checks (createdBy and lastUpdatedBy must be the server account) are the real protection.
+    // The key is public for the moment between the two calls.
     private saveKey(key: string, value: object): FutureData<void> {
         return this.getKeyMetadata(key).flatMap(existing =>
             apiToFuture(this.dataStore.save(key, value)).flatMap(() =>
@@ -98,9 +99,29 @@ export class AsyncUploadProgressDataStoreRepository implements AsyncUploadProgre
     private makePrivate(key: string): FutureData<void> {
         return this.getKeyMetadata(key).flatMap(created =>
             created
-                ? apiToFuture(this.api.sharing.post({ type: "dataStore", id: created.id }, PRIVATE_SHARING))
+                ? this.setSharing(key, created.id)
                 : Future.error<string, void>(`DataStore key ${key} was not found after it was saved`)
         );
+    }
+
+    // Never fails: a refused sharing call is logged (key, namespace, HTTP status) and the import continues.
+    private setSharing(key: string, id: string): FutureData<void> {
+        return Future.fromComputation<string, void>(resolve => {
+            const res = this.api.sharing.post({ type: "dataStore", id }, PRIVATE_SHARING);
+            res.getData()
+                .then(() => resolve(undefined))
+                .catch(err => {
+                    console.warn(
+                        `Could not restrict the sharing of DataStore key ${key} in namespace ${NAMESPACE}: ` +
+                            `status=${err?.response?.status ?? "none"}: ${
+                                err?.response?.data?.message || err?.message || "Unknown error"
+                            }. ` +
+                            "The import continues; the undo checks on who wrote the key still apply."
+                    );
+                    resolve(undefined);
+                });
+            return res.cancel;
+        });
     }
 }
 

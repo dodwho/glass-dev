@@ -30,7 +30,10 @@ function setup(existing: Record<string, KeyMetadata> = {}, options: { sharingFai
     const sharingPost = vi.fn((_params: { type: string; id: string }, _body: object) => {
         calls.push("sharing");
         return options.sharingFails
-            ? { getData: () => Promise.reject(new Error("HTTP 500")), cancel: () => undefined }
+            ? {
+                  getData: () => Promise.reject(Object.assign(new Error("HTTP 500"), { response: { status: 500 } })),
+                  cancel: () => undefined,
+              }
             : response(undefined);
     });
     const me = vi.fn((_url: string, _params: object) => response({ username: "server.account" }));
@@ -89,12 +92,30 @@ describe("AsyncUploadProgressDataStoreRepository", () => {
             expect(sharingPost).not.toHaveBeenCalled();
         });
 
-        it("fails the save when the key cannot be locked, so the import does not go on with a public record", async () => {
-            const { repository } = setup({}, { sharingFails: true });
+        it("logs a warning and carries on when the key cannot be locked", async () => {
+            const { repository, sharingPost } = setup({}, { sharingFails: true });
+            const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 
-            const { error } = await repository.save(progress).runAsync();
+            const saved = await repository.save(progress).runAsync();
+            const next = await repository.saveTrackedEntityIds("upload00001", 0, ["a0000000001"]).runAsync();
 
-            expect(error).toBeDefined();
+            expect(saved.error).toBeUndefined();
+            expect(next.error).toBeUndefined();
+            expect(sharingPost).toHaveBeenCalledTimes(2);
+            expect(warn).toHaveBeenCalledTimes(2);
+            const message = String(warn.mock.calls[0]?.[0]);
+            expect(message).toContain("upload00001");
+            expect(message).toContain("glass-async-upload-progress");
+            expect(message).toContain("status=500");
+        });
+
+        it("logs no warning when the key is locked", async () => {
+            const { repository } = setup();
+            const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+            await repository.save(progress).runAsync();
+
+            expect(warn).not.toHaveBeenCalled();
         });
     });
 
