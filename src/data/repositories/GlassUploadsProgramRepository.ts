@@ -78,6 +78,22 @@ export class GlassUploadsProgramRepository implements GlassUploadsRepository {
         });
     }
 
+    /** The app deletes an upload by soft-deleting its event, so this still finds it. Undefined: no such event at all. */
+    getByIdIncludingDeleted(id: Id): FutureData<Maybe<GlassUploads>> {
+        return apiToFuture(
+            this.api.tracker.events.get({
+                fields: eventFields,
+                program: AMR_GLASS_PROE_UPLOADS_PROGRAM_ID,
+                event: id,
+                includeDeleted: true,
+                skipPaging: true,
+            })
+        ).map(response => {
+            const d2Event = (response as FixedTrackerEventsResponse).events ?? response.instances;
+            return d2Event?.[0] ? this.mapEventToUpload(d2Event[0]) : undefined;
+        });
+    }
+
     getByIds(ids: Id[], options?: { chunkSize: number }): FutureData<GlassUploads[]> {
         const { chunkSize = DEFAULT_CHUNK_SIZE } = options || {};
         return this.getEventsIdsChunked(ids, chunkSize).map(d2Events =>

@@ -13,7 +13,7 @@ import {
 } from "../../../../entities/GlassMetadataReferences";
 import { Id } from "../../../../entities/Ref";
 import { TrackerPostRequest, TrackerTrackedEntity } from "../../../../entities/TrackedEntityInstance";
-import { AsyncUploadProgressRepository } from "../../../../repositories/AsyncUploadProgressRepository";
+import { AsyncUploadProgressRepository, KeyWriters } from "../../../../repositories/AsyncUploadProgressRepository";
 import { GlassDocumentsRepository } from "../../../../repositories/GlassDocumentsRepository";
 import { GlassUploadsRepository } from "../../../../repositories/GlassUploadsRepository";
 import { MetadataRepository } from "../../../../repositories/MetadataRepository";
@@ -26,6 +26,8 @@ import consoleLogger from "../../../../../utils/consoleLogger";
 
 const ORG_UNIT = "countryOu01";
 const UPLOAD_ID = "uploadId001";
+/** The account the upload server runs as, as GET /api/me answers it. */
+const SERVER_ACCOUNT = "server.account";
 
 const programMetadata = {
     programAttributes: [
@@ -131,7 +133,22 @@ function response(
 class FakeProgressRepository implements AsyncUploadProgressRepository {
     records = new Map<Id, AsyncUploadProgress>();
     ids = new Map<string, Id[]>();
+    /** Who wrote each upload's keys, when not the server account alone. */
+    writers = new Map<Id, KeyWriters>();
+    failWriters = false;
 
+    getCurrentUsername() {
+        return Future.success<string, string>(SERVER_ACCOUNT);
+    }
+    getKeyWriters(progress: AsyncUploadProgress) {
+        if (this.failWriters) return Future.error<string, KeyWriters[]>("HTTP 500");
+        const writers = this.writers.get(progress.uploadId) ?? {
+            createdBy: SERVER_ACCOUNT,
+            lastUpdatedBy: SERVER_ACCOUNT,
+        };
+        // The progress key and one key per id list.
+        return Future.success<KeyWriters[], string>(Array.from({ length: 1 + progress.savedIdChunks }, () => writers));
+    }
     get(uploadId: Id) {
         return Future.success<AsyncUploadProgress | undefined, string>(this.records.get(uploadId));
     }
@@ -172,6 +189,11 @@ function setup(
     const uploads = new Map<Id, Partial<GlassUploads>>([
         [UPLOAD_ID, { id: UPLOAD_ID, orgUnit: ORG_UNIT, module: AMR_INDIVIDUAL_MODULE_ID }],
     ]);
+    /** Uploads the app deleted: DHIS2 soft-deletes the event, so only a read with includeDeleted still finds it. */
+    const softDeletedUploads = new Map<Id, Partial<GlassUploads>>();
+    const getByIdIncludingDeleted = vi.fn((id: Id) =>
+        Future.success<Partial<GlassUploads> | undefined, string>(uploads.get(id) ?? softDeletedUploads.get(id))
+    );
 
     const repositories = {
         risIndividualFungalRepository: {
@@ -208,6 +230,7 @@ function setup(
                 const upload = uploads.get(id);
                 return upload ? Future.success(upload) : Future.error("Upload not found");
             },
+            getByIdIncludingDeleted,
         } as unknown as GlassUploadsRepository,
         metadataRepository: { getD2Ids: () => Future.success([]) } as unknown as MetadataRepository,
         asyncUploadProgressRepository: progress,
@@ -230,7 +253,7 @@ function setup(
             })
             .runAsync();
 
-    return { dhis2, progress, saved, uploads, repositories, run };
+    return { dhis2, progress, saved, uploads, softDeletedUploads, getByIdIncludingDeleted, repositories, run };
 }
 
 const sixRows = [1, 2, 3, 4, 5, 6].map(index => row(index));
@@ -528,14 +551,122 @@ describe("Undo of an async upload checks the upload record first", () => {
         expectRefusedAndLogged(context, recovered, 1);
     });
 
-    it("refuses a record whose upload record does not exist", async () => {
-        const context = interrupted(["victim00001"], ORG_UNIT, { uploadId: "noUpload001" });
+    // B-02 lock-down: the keys are public read/write by default, so a user could write a record the server then acts on.
+    describe("who wrote the progress keys", () => {
+        it("refuses a record that was not created by the server account", async () => {
+            const context = interrupted(["victim00001"], ORG_UNIT);
+            context.progress.writers.set(UPLOAD_ID, { createdBy: "country.user", lastUpdatedBy: "country.user" });
 
-        const recovered = await recoverInterruptedAsyncUploads(context.repositories).toPromise();
+            const recovered = await recoverInterruptedAsyncUploads(context.repositories).toPromise();
 
-        expectRefusedAndLogged(context, recovered, 1);
+            expectRefusedAndLogged(context, recovered, 1);
+            expect(context.progress.records.get(UPLOAD_ID)?.state).toBe("UNDO_REQUIRED");
+        });
+
+        it("refuses a record the server created but another account edited since", async () => {
+            const context = interrupted(["victim00001"], ORG_UNIT);
+            context.progress.writers.set(UPLOAD_ID, { createdBy: SERVER_ACCOUNT, lastUpdatedBy: "country.user" });
+
+            const recovered = await recoverInterruptedAsyncUploads(context.repositories).toPromise();
+
+            expectRefusedAndLogged(context, recovered, 1);
+        });
+
+        it("undoes a record the server created and never saw edited, when every other check passes", async () => {
+            const context = interrupted(["mine0000001"], ORG_UNIT);
+            context.progress.writers.set(UPLOAD_ID, { createdBy: SERVER_ACCOUNT, lastUpdatedBy: undefined });
+
+            const recovered = await recoverInterruptedAsyncUploads(context.repositories).toPromise();
+
+            expect(recovered).toEqual([UPLOAD_ID]);
+            expect(context.dhis2.trackedEntities.size).toBe(0);
+        });
+
+        it("refuses when the creator cannot be determined", async () => {
+            const context = interrupted(["victim00001"], ORG_UNIT);
+            context.progress.writers.set(UPLOAD_ID, { createdBy: undefined, lastUpdatedBy: undefined });
+
+            const recovered = await recoverInterruptedAsyncUploads(context.repositories).toPromise();
+
+            expectRefusedAndLogged(context, recovered, 1);
+        });
+
+        it("refuses when the creator cannot be read at all", async () => {
+            const context = interrupted(["victim00001"], ORG_UNIT);
+            context.progress.failWriters = true;
+
+            const recovered = await recoverInterruptedAsyncUploads(context.repositories).toPromise();
+
+            expectRefusedAndLogged(context, recovered, 1);
+        });
     });
 
+    describe("an upload record that was deleted meanwhile", () => {
+        it("is found with includeDeleted, the normal checks run and the undo goes ahead", async () => {
+            const context = interrupted(["mine0000001"], ORG_UNIT);
+            context.softDeletedUploads.set(UPLOAD_ID, context.uploads.get(UPLOAD_ID) ?? {});
+            context.uploads.delete(UPLOAD_ID);
+
+            const recovered = await recoverInterruptedAsyncUploads(context.repositories).toPromise();
+
+            expect(context.getByIdIncludingDeleted).toHaveBeenCalledWith(UPLOAD_ID);
+            expect(recovered).toEqual([UPLOAD_ID]);
+            expect(context.dhis2.trackedEntities.size).toBe(0);
+        });
+
+        it("still runs the normal checks: a soft-deleted upload of another country refuses", async () => {
+            const context = interrupted(["victim00001"], "otherOu0001", { orgUnit: "otherOu0001" });
+            context.softDeletedUploads.set(UPLOAD_ID, context.uploads.get(UPLOAD_ID) ?? {});
+            context.uploads.delete(UPLOAD_ID);
+
+            const recovered = await recoverInterruptedAsyncUploads(context.repositories).toPromise();
+
+            expectRefusedAndLogged(context, recovered, 1);
+        });
+    });
+
+    describe("an upload record that is missing entirely", () => {
+        it("undoes with the org unit and tracked entity type of a server-owned record", async () => {
+            const context = interrupted(["mine0000001", "mine0000002"], ORG_UNIT, { uploadId: "noUpload001" });
+            context.dhis2.trackedEntities.set("other000001", "otherOu0001");
+
+            const recovered = await recoverInterruptedAsyncUploads(context.repositories).toPromise();
+
+            expect(recovered).toEqual(["noUpload001"]);
+            expect(Array.from(context.dhis2.trackedEntities.keys())).toEqual(["other000001"]);
+            expect(context.progress.records.size).toBe(0);
+        });
+
+        it("still refuses when a recorded id exists outside the record's org unit", async () => {
+            const context = interrupted(["victim00001"], "otherOu0001", { uploadId: "noUpload001" });
+
+            const recovered = await recoverInterruptedAsyncUploads(context.repositories).toPromise();
+
+            expectRefusedAndLogged(context, recovered, 1);
+        });
+
+        it("refuses a record that is not server-owned", async () => {
+            const context = interrupted(["victim00001"], ORG_UNIT, { uploadId: "noUpload001" });
+            context.progress.writers.set("noUpload001", { createdBy: "country.user", lastUpdatedBy: "country.user" });
+
+            const recovered = await recoverInterruptedAsyncUploads(context.repositories).toPromise();
+
+            expectRefusedAndLogged(context, recovered, 1);
+        });
+
+        it("refuses when the upload lookup itself fails", async () => {
+            const context = interrupted(["victim00001"], ORG_UNIT);
+            context.getByIdIncludingDeleted.mockReturnValue(Future.error("HTTP 500"));
+
+            const recovered = await recoverInterruptedAsyncUploads(context.repositories).toPromise();
+
+            expectRefusedAndLogged(context, recovered, 1);
+        });
+    });
+
+    // Still open after the lock-down: a record the server wrote itself can list ids it did not create. createdBy and
+    // createdAt cannot tell which upload made an entity (GLASS-knowledge implementation-log.md, "B-02 status - 17 Nov
+    // 2026"). Permanent fix: backlog B-09, store the confirmed created ids in the upload record.
     it.todo(
         "refuses recorded ids the server account did not create after the upload started (needs the DEV read on createdBy)"
     );

@@ -263,3 +263,24 @@ describe("GlassUploadsProgramRepository without summary downloads", () => {
         consoleError.mockRestore();
     });
 });
+
+describe("GlassUploadsProgramRepository.getByIdIncludingDeleted", () => {
+    it("finds an upload whose event was soft-deleted, by asking for deleted events", async () => {
+        const { repository, get } = buildRepository([buildEvent({ event: "deleted0001", deleted: true })]);
+
+        const { data, error } = await repository.getByIdIncludingDeleted("deleted0001").runAsync();
+
+        expect(error).toBeUndefined();
+        expect(data?.id).toBe("deleted0001");
+        expect(get).toHaveBeenCalledWith(expect.objectContaining({ event: "deleted0001", includeDeleted: true }));
+    });
+
+    it("answers undefined, not an error, when no event with that id exists at all", async () => {
+        const { repository } = buildRepository([]);
+
+        const { data, error } = await repository.getByIdIncludingDeleted("missing0001").runAsync();
+
+        expect(error).toBeUndefined();
+        expect(data).toBeUndefined();
+    });
+});

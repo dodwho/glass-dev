@@ -1,6 +1,7 @@
 import { FutureData } from "../entities/Future";
 import { DeletionRequest, GlassUploads, GlassUploadsStatus } from "../entities/GlassUploads";
 import { Id } from "../entities/Ref";
+import { Maybe } from "../../utils/ts-utils";
 import { ImportSummary, ImportSummaryErrors } from "../entities/data-entry/ImportSummary";
 
 /* TODO: change setStatus, setBatchId, updateSampleUploadWithRisId, setEventListFileId, saveImportSummaryErrorsOfFilesInUploads,
@@ -20,6 +21,8 @@ export type UploadImportSummaries = {
  */
 export interface GlassUploadsRepository {
     getById(id: Id): FutureData<GlassUploads>;
+    /** Also finds an upload the app deleted (its event is soft-deleted). Undefined: no such upload at all. */
+    getByIdIncludingDeleted(id: Id): FutureData<Maybe<GlassUploads>>;
     getByIds(ids: Id[], options?: { chunkSize: number }): FutureData<GlassUploads[]>;
     getImportSummaries(id: Id): FutureData<UploadImportSummaries>;
     save(upload: GlassUploads): FutureData<void>;
