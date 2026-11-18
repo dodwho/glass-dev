@@ -23,6 +23,8 @@ import { BlockingErrors } from "./BlockingErrors";
 import { OtherFileErrorsNotice } from "./OtherFileErrorsNotice";
 import { canCompleteUpload } from "../../../domain/entities/GlassUploads";
 import { EDIT_MODE_STATUSES } from "../../../domain/entities/GlassDataSubmission";
+import { Id } from "../../../domain/entities/Ref";
+import { Maybe } from "../../../utils/ts-utils";
 
 interface ReviewDataSummaryProps {
     changeStep: (step: number) => void;
@@ -31,6 +33,9 @@ interface ReviewDataSummaryProps {
     isRunningCalculation: boolean;
     primaryFile: File | null;
     secondaryFile?: File | null;
+    /** The uploads of this page's files: never read from browser storage, which every tab shares. */
+    primaryUploadId: Maybe<Id>;
+    secondaryUploadId?: Maybe<Id>;
 }
 
 export const ReviewDataSummary: React.FC<ReviewDataSummaryProps> = ({
@@ -40,6 +45,8 @@ export const ReviewDataSummary: React.FC<ReviewDataSummaryProps> = ({
     primaryFileImportSummary,
     secondaryFileImportSummary,
     isRunningCalculation,
+    primaryUploadId: pagePrimaryUploadId,
+    secondaryUploadId: pageSecondaryUploadId,
 }) => {
     const { compositionRoot, currentUser } = useAppContext();
     const changedBy = useMemo(() => ({ id: currentUser.id, username: currentUser.username }), [currentUser]);
@@ -132,8 +139,8 @@ export const ReviewDataSummary: React.FC<ReviewDataSummaryProps> = ({
     );
 
     const goToFinalStep = useCallback(() => {
-        const primaryUploadId = primaryFile ? localStorage.getItem("primaryUploadId") : null;
-        const secondaryUploadId = secondaryFile ? localStorage.getItem("secondaryUploadId") : null;
+        const primaryUploadId = primaryFile ? pagePrimaryUploadId : undefined;
+        const secondaryUploadId = secondaryFile ? pageSecondaryUploadId : undefined;
         setIsLoading(true);
         if (primaryUploadId) {
             return compositionRoot.glassUploads.getById(primaryUploadId).run(
@@ -282,11 +289,19 @@ export const ReviewDataSummary: React.FC<ReviewDataSummaryProps> = ({
                     setIsLoading(false);
                 }
             );
+        } else {
+            // Without this page's upload id nothing is completed: an id from elsewhere could be another tab's upload.
+            snackbar.error(
+                i18n.t("The upload of this file could not be found. Please reload the page and upload the files again.")
+            );
+            setIsLoading(false);
         }
     }, [
         changedBy,
         primaryFile,
         secondaryFile,
+        pagePrimaryUploadId,
+        pageSecondaryUploadId,
         compositionRoot.glassUploads,
         compositionRoot.glassDataSubmission,
         compositionRoot.notifications,

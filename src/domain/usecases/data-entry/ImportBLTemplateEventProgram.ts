@@ -165,9 +165,8 @@ export class ImportBLTemplateEventProgram {
         });
     }
 
-    // Node-friendly variant of import(): reads the template from an ArrayBuffer (no File object)
-    // and takes the upload id directly instead of a localStorage key. Behaviour is otherwise
-    // identical to import(); kept separate so the browser/UI path is completely unchanged.
+    // Node-friendly variant of import(): reads the template from an ArrayBuffer (no File object).
+    // Behaviour is otherwise identical to import(); kept separate so the browser/UI path is unchanged.
     // NOTICE: keep the import/validation logic in sync with import() above.
     public importAsBuffer(
         fileArrayBuffer: ArrayBuffer,

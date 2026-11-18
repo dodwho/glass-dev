@@ -15,6 +15,7 @@ import { EffectFn, useCallbackEffect } from "../../hooks/use-callback-effect";
 import { useCurrentPeriodContext } from "../../contexts/current-period-context";
 import { moduleProperties } from "../../../domain/utils/ModuleProperties";
 import { Maybe } from "../../../utils/ts-utils";
+import { Id } from "../../../domain/entities/Ref";
 import { useStoreUnlessAlreadyUploaded } from "./useStoreUnlessAlreadyUploaded";
 
 interface UploadSecondaryProps {
@@ -28,6 +29,7 @@ interface UploadSecondaryProps {
     isLoading: boolean;
     setIsLoading: React.Dispatch<React.SetStateAction<boolean>>;
     dataSubmissionId: string | undefined;
+    setSecondaryUploadId: (uploadId: Maybe<Id>) => void;
 }
 
 export const UploadSecondary: React.FC<UploadSecondaryProps> = ({
@@ -41,6 +43,7 @@ export const UploadSecondary: React.FC<UploadSecondaryProps> = ({
     isLoading,
     setIsLoading,
     dataSubmissionId,
+    setSecondaryUploadId,
 }) => {
     const { compositionRoot } = useAppContext();
 
@@ -104,7 +107,7 @@ export const UploadSecondary: React.FC<UploadSecondaryProps> = ({
                                     };
                                     return compositionRoot.glassDocuments.upload({ file: uploadedSample, data }).run(
                                         uploadId => {
-                                            localStorage.setItem("secondaryUploadId", uploadId);
+                                            setSecondaryUploadId(uploadId);
                                             setIsLoading(false);
                                             setHasSecondaryFile(true);
                                         },
@@ -154,6 +157,7 @@ export const UploadSecondary: React.FC<UploadSecondaryProps> = ({
             setIsLoading,
             setSecondaryFile,
             setSecondaryFileTotalRows,
+            setSecondaryUploadId,
             snackbar,
             storeUnlessAlreadyUploaded,
         ]

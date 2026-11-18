@@ -56,6 +56,10 @@ interface UploadFilesProps {
     primaryFileTotalRows: Maybe<number>;
     setSecondaryFileTotalRows: React.Dispatch<React.SetStateAction<Maybe<number>>>;
     secondaryFileTotalRows: Maybe<number>;
+    primaryUploadId: Maybe<Id>;
+    setPrimaryUploadId: (uploadId: Maybe<Id>) => void;
+    secondaryUploadId: Maybe<Id>;
+    setSecondaryUploadId: (uploadId: Maybe<Id>) => void;
 }
 
 export const UploadFiles: React.FC<UploadFilesProps> = ({
@@ -81,6 +85,10 @@ export const UploadFiles: React.FC<UploadFilesProps> = ({
     primaryFileTotalRows,
     setSecondaryFileTotalRows,
     secondaryFileTotalRows,
+    primaryUploadId,
+    setPrimaryUploadId,
+    secondaryUploadId,
+    setSecondaryUploadId,
 }) => {
     const { compositionRoot, allCountries } = useAppContext();
     const snackbar = useSnackbar();
@@ -115,6 +123,8 @@ export const UploadFiles: React.FC<UploadFilesProps> = ({
             currentPeriod,
             orgUnitId,
             setLoading,
+            primaryUploadId,
+            secondaryUploadId,
         });
 
     useEffect(() => {
@@ -163,7 +173,7 @@ export const UploadFiles: React.FC<UploadFilesProps> = ({
                     orgUnitCode,
                     true,
                     "",
-                    localStorage.getItem("primaryUploadId") ?? undefined,
+                    primaryUploadId,
                     allCountries
                 ),
                 importSecondaryFileSummary: secondaryFile
@@ -178,7 +188,7 @@ export const UploadFiles: React.FC<UploadFilesProps> = ({
                           orgUnitCode,
                           true,
                           "",
-                          localStorage.getItem("secondaryUploadId") ?? undefined
+                          secondaryUploadId
                       )
                     : Future.success(undefined),
             }).run(
@@ -189,31 +199,28 @@ export const UploadFiles: React.FC<UploadFilesProps> = ({
                         setSecondaryFileImportSummary(importSecondaryFileSummary);
                     }
 
-                    const primaryUploadId = localStorage.getItem("primaryUploadId");
-
                     if (primaryUploadId) {
-                        const secondaryUploadId = localStorage.getItem("secondaryUploadId");
-
-                        const params = secondaryUploadId
-                            ? {
-                                  primaryUploadId,
-                                  primaryImportSummaryErrors: {
-                                      nonBlockingErrors: importPrimaryFileSummary?.nonBlockingErrors || [],
-                                      blockingErrors: importPrimaryFileSummary?.blockingErrors || [],
-                                  },
-                                  secondaryUploadId,
-                                  secondaryImportSummaryErrors: {
-                                      nonBlockingErrors: importSecondaryFileSummary?.nonBlockingErrors || [],
-                                      blockingErrors: importSecondaryFileSummary?.blockingErrors || [],
-                                  },
-                              }
-                            : {
-                                  primaryUploadId,
-                                  primaryImportSummaryErrors: {
-                                      nonBlockingErrors: importPrimaryFileSummary?.nonBlockingErrors || [],
-                                      blockingErrors: importPrimaryFileSummary?.blockingErrors || [],
-                                  },
-                              };
+                        const params =
+                            secondaryFile && secondaryUploadId
+                                ? {
+                                      primaryUploadId,
+                                      primaryImportSummaryErrors: {
+                                          nonBlockingErrors: importPrimaryFileSummary?.nonBlockingErrors || [],
+                                          blockingErrors: importPrimaryFileSummary?.blockingErrors || [],
+                                      },
+                                      secondaryUploadId,
+                                      secondaryImportSummaryErrors: {
+                                          nonBlockingErrors: importSecondaryFileSummary?.nonBlockingErrors || [],
+                                          blockingErrors: importSecondaryFileSummary?.blockingErrors || [],
+                                      },
+                                  }
+                                : {
+                                      primaryUploadId,
+                                      primaryImportSummaryErrors: {
+                                          nonBlockingErrors: importPrimaryFileSummary?.nonBlockingErrors || [],
+                                          blockingErrors: importPrimaryFileSummary?.blockingErrors || [],
+                                      },
+                                  };
 
                         // Saving the summary and setting the status both rewrite the whole upload event, so they
                         // must not overlap: the later write would bring back the earlier one's old status.
@@ -272,13 +279,12 @@ export const UploadFiles: React.FC<UploadFilesProps> = ({
                     orgUnitCode,
                     true,
                     "",
-                    localStorage.getItem("secondaryUploadId") ?? undefined
+                    secondaryUploadId
                 )
                 .run(
                     importSubstanceFileSummary => {
                         if (importSubstanceFileSummary) {
                             setPrimaryFileImportSummary(importSubstanceFileSummary);
-                            const secondaryUploadId = localStorage.getItem("secondaryUploadId");
 
                             if (
                                 !currentModuleProperties?.isDryRunReq &&
@@ -312,6 +318,8 @@ export const UploadFiles: React.FC<UploadFilesProps> = ({
     }, [
         primaryFile,
         secondaryFile,
+        primaryUploadId,
+        secondaryUploadId,
         compositionRoot.fileSubmission,
         compositionRoot.glassUploads,
         moduleName,
@@ -338,8 +346,8 @@ export const UploadFiles: React.FC<UploadFilesProps> = ({
                 () => {
                     snackbar.info(`File marked to be uploaded asynchronously`);
                     setImportLoading(false);
-                    localStorage.removeItem("primaryUploadId");
-                    localStorage.removeItem("secondaryUploadId");
+                    setPrimaryUploadId(undefined);
+                    setSecondaryUploadId(undefined);
                     returnToDatasetsTab();
                 },
                 error => {
@@ -349,7 +357,7 @@ export const UploadFiles: React.FC<UploadFilesProps> = ({
                 }
             );
         },
-        [compositionRoot.glassUploads, returnToDatasetsTab, snackbar]
+        [compositionRoot.glassUploads, returnToDatasetsTab, setPrimaryUploadId, setSecondaryUploadId, snackbar]
     );
 
     const showLinkFilesError = useCallback(
@@ -366,26 +374,30 @@ export const UploadFiles: React.FC<UploadFilesProps> = ({
     );
 
     const handleAsyncUploads = useCallback(() => {
-        const primaryUploadId = localStorage.getItem("primaryUploadId") ?? undefined;
-        const secondaryUploadId =
-            localStorage.getItem("secondaryUploadId") && hasSecondaryFile
-                ? localStorage.getItem("secondaryUploadId") ?? undefined
-                : undefined;
+        const secondaryUploadIdOfFile = hasSecondaryFile ? secondaryUploadId : undefined;
 
         if (hasSecondaryFile && moduleProperties.get(moduleName)?.isSecondaryRelated) {
             //AMR: update the secondary file with primary file upload id.
-            if (secondaryUploadId && primaryUploadId) {
+            if (secondaryUploadIdOfFile && primaryUploadId) {
                 setImportLoading(true);
                 compositionRoot.glassDocuments
-                    .updateSecondaryFileWithPrimaryId(secondaryUploadId, primaryUploadId)
+                    .updateSecondaryFileWithPrimaryId(secondaryUploadIdOfFile, primaryUploadId)
                     .run(() => {
-                        setToAsyncUploads(primaryUploadId, secondaryUploadId);
+                        setToAsyncUploads(primaryUploadId, secondaryUploadIdOfFile);
                     }, showLinkFilesError);
             }
         } else {
-            setToAsyncUploads(primaryUploadId, secondaryUploadId);
+            setToAsyncUploads(primaryUploadId, secondaryUploadIdOfFile);
         }
-    }, [compositionRoot.glassDocuments, hasSecondaryFile, moduleName, setToAsyncUploads, showLinkFilesError]);
+    }, [
+        compositionRoot.glassDocuments,
+        hasSecondaryFile,
+        moduleName,
+        primaryUploadId,
+        secondaryUploadId,
+        setToAsyncUploads,
+        showLinkFilesError,
+    ]);
 
     const isAsyncUploadsEnabled = useMemo(() => {
         return !!(
@@ -398,19 +410,25 @@ export const UploadFiles: React.FC<UploadFilesProps> = ({
     }, [currentModule, moduleName, primaryFileTotalRows, secondaryFileTotalRows]);
 
     const continueClick = () => {
+        // Each file on the page is written under its own upload only: without that upload's id nothing is written.
+        if ((primaryFile && !primaryUploadId) || (secondaryFile && !secondaryUploadId)) {
+            snackbar.error(
+                i18n.t("The upload could not be started. Please reload the page and upload the files again.")
+            );
+            return;
+        }
+
         if (isAsyncUploadsEnabled) {
             handleAsyncUploads();
         } else {
             if (!hasSecondaryFile) {
-                localStorage.removeItem("secondaryUploadId");
+                setSecondaryUploadId(undefined);
                 uploadFileSubmissions();
             } else if (!moduleProperties.get(moduleName)?.isSecondaryRelated) {
                 uploadFileSubmissions();
             } else {
                 //update the secondary file with primary file upload id.
                 setImportLoading(true);
-                const primaryUploadId = localStorage.getItem("primaryUploadId");
-                const secondaryUploadId = localStorage.getItem("secondaryUploadId");
                 if (secondaryUploadId && primaryUploadId)
                     compositionRoot.glassDocuments
                         .updateSecondaryFileWithPrimaryId(secondaryUploadId, primaryUploadId)
@@ -509,6 +527,7 @@ export const UploadFiles: React.FC<UploadFilesProps> = ({
                                 setIsLoading={setIsLoadingPrimary}
                                 dataSubmissionId={dataSubmissionId}
                                 setPrimaryFileTotalRows={setPrimaryFileTotalRows}
+                                setPrimaryUploadId={setPrimaryUploadId}
                             />
                         ) : (
                             <UploadSecondary
@@ -522,6 +541,7 @@ export const UploadFiles: React.FC<UploadFilesProps> = ({
                                 setIsLoading={setIsLoadingSecondary}
                                 dataSubmissionId={dataSubmissionId}
                                 setSecondaryFileTotalRows={setSecondaryFileTotalRows}
+                                setSecondaryUploadId={setSecondaryUploadId}
                             />
                         )}
                     </StyledSingleFileSelectContainer>
@@ -556,6 +576,7 @@ export const UploadFiles: React.FC<UploadFilesProps> = ({
                                     setIsLoading={setIsLoadingPrimary}
                                     dataSubmissionId={dataSubmissionId}
                                     setPrimaryFileTotalRows={setPrimaryFileTotalRows}
+                                    setPrimaryUploadId={setPrimaryUploadId}
                                 />
                                 {showSecondary && (
                                     <UploadSecondary
@@ -569,6 +590,7 @@ export const UploadFiles: React.FC<UploadFilesProps> = ({
                                         setIsLoading={setIsLoadingSecondary}
                                         dataSubmissionId={dataSubmissionId}
                                         setSecondaryFileTotalRows={setSecondaryFileTotalRows}
+                                        setSecondaryUploadId={setSecondaryUploadId}
                                     />
                                 )}
                             </div>
@@ -609,9 +631,7 @@ export const UploadFiles: React.FC<UploadFilesProps> = ({
                     disabled={
                         // While a file's upload record is being saved, its upload id is not known yet.
                         isValidated && !isLoadingPrimary && !isLoadingSecondary
-                            ? isAsyncUploadsEnabled &&
-                              !localStorage.getItem("primaryUploadId") &&
-                              !localStorage.getItem("secondaryUploadId")
+                            ? isAsyncUploadsEnabled && !primaryUploadId && !secondaryUploadId
                             : true
                     }
                     endIcon={<ChevronRightIcon />}

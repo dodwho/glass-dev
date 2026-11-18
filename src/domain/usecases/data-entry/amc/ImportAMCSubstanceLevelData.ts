@@ -68,8 +68,8 @@ export class ImportAMCSubstanceLevelData {
         );
     }
 
-    // Node-friendly variant of import(): reads the file from an ArrayBuffer and takes the upload id
-    // directly (no File object, no localStorage). Mirrors ImportAMCProductLevelData's AsBuffer method.
+    // Node-friendly variant of import(): reads the file from an ArrayBuffer (no File object).
+    // Mirrors ImportAMCProductLevelData's AsBuffer method.
     public importAsBuffer(
         fileArrayBuffer: ArrayBuffer,
         action: ImportStrategy,

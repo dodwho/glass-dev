@@ -14,6 +14,7 @@ import { EffectFn, useCallbackEffect } from "../../hooks/use-callback-effect";
 import { useCurrentPeriodContext } from "../../contexts/current-period-context";
 import { moduleProperties } from "../../../domain/utils/ModuleProperties";
 import { Maybe } from "../../../utils/ts-utils";
+import { Id } from "../../../domain/entities/Ref";
 import { useStoreUnlessAlreadyUploaded } from "./useStoreUnlessAlreadyUploaded";
 
 interface UploadPrimaryFileProps {
@@ -26,6 +27,7 @@ interface UploadPrimaryFileProps {
     isLoading: boolean;
     setIsLoading: React.Dispatch<React.SetStateAction<boolean>>;
     dataSubmissionId: string | undefined;
+    setPrimaryUploadId: (uploadId: Maybe<Id>) => void;
 }
 
 export const UploadPrimaryFile: React.FC<UploadPrimaryFileProps> = ({
@@ -38,6 +40,7 @@ export const UploadPrimaryFile: React.FC<UploadPrimaryFileProps> = ({
     isLoading,
     setIsLoading,
     dataSubmissionId,
+    setPrimaryUploadId,
 }) => {
     const { compositionRoot } = useAppContext();
 
@@ -112,7 +115,7 @@ export const UploadPrimaryFile: React.FC<UploadPrimaryFileProps> = ({
                                 };
                                 return compositionRoot.glassDocuments.upload({ file: uploadedPrimaryFile, data }).run(
                                     uploadId => {
-                                        localStorage.setItem("primaryUploadId", uploadId);
+                                        setPrimaryUploadId(uploadId);
                                         setIsLoading(false);
                                     },
                                     error => {
@@ -154,6 +157,7 @@ export const UploadPrimaryFile: React.FC<UploadPrimaryFileProps> = ({
             setIsLoading,
             setPrimaryFile,
             setPrimaryFileTotalRows,
+            setPrimaryUploadId,
             snackbar,
             storeUnlessAlreadyUploaded,
         ]
