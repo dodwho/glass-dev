@@ -163,6 +163,7 @@ export const UploadFiles: React.FC<UploadFilesProps> = ({
                     orgUnitCode,
                     true,
                     "",
+                    localStorage.getItem("primaryUploadId") ?? undefined,
                     allCountries
                 ),
                 importSecondaryFileSummary: secondaryFile
@@ -176,7 +177,8 @@ export const UploadFiles: React.FC<UploadFilesProps> = ({
                           orgUnitName,
                           orgUnitCode,
                           true,
-                          ""
+                          "",
+                          localStorage.getItem("secondaryUploadId") ?? undefined
                       )
                     : Future.success(undefined),
             }).run(
@@ -269,7 +271,8 @@ export const UploadFiles: React.FC<UploadFilesProps> = ({
                     orgUnitName,
                     orgUnitCode,
                     true,
-                    ""
+                    "",
+                    localStorage.getItem("secondaryUploadId") ?? undefined
                 )
                 .run(
                     importSubstanceFileSummary => {

@@ -235,6 +235,7 @@ function batchOperations(context: Context, batch: BatchToLoad): BatchOperations 
                       orgUnitCode,
                       dryRun,
                       "",
+                      undefined, // an AMR aggregate import records no id list on its upload
                       []
                   )
                   .toPromise()
@@ -249,7 +250,8 @@ function batchOperations(context: Context, batch: BatchToLoad): BatchOperations 
                       "",
                       orgUnitCode,
                       dryRun,
-                      ""
+                      "",
+                      undefined
                   )
                   .toPromise();
     };

@@ -14,6 +14,8 @@ import { ProgramRulesMetadataRepository } from "../../repositories/program-rules
 import { GlassATCRepository } from "../../repositories/GlassATCRepository";
 import { GlassDocumentsRepository } from "../../repositories/GlassDocumentsRepository";
 import { InstanceRepository } from "../../repositories/InstanceRepository";
+import { Id } from "../../entities/Ref";
+import { Maybe } from "../../../utils/ts-utils";
 
 export class ImportSecondaryFileUseCase implements UseCase {
     constructor(
@@ -40,6 +42,8 @@ export class ImportSecondaryFileUseCase implements UseCase {
         countryCode: string,
         dryRun: boolean,
         eventListId: string | undefined,
+        // The upload this file belongs to, from the page that stored it (SAMPLE files record no id list).
+        uploadId: Maybe<Id>,
         calculatedEventListFileId?: string
     ): FutureData<ImportSummary> {
         switch (moduleName) {
@@ -72,6 +76,7 @@ export class ImportSecondaryFileUseCase implements UseCase {
                     orgUnitId,
                     orgUnitName,
                     year,
+                    uploadId,
                     calculatedEventListFileId
                 );
             }

@@ -5,7 +5,7 @@ import { GlassDocumentsRepository } from "../../../repositories/GlassDocumentsRe
 import { GlassUploadsRepository } from "../../../repositories/GlassUploadsRepository";
 import { TrackerRepository } from "../../../repositories/TrackerRepository";
 import { RISIndividualFungalDataRepository } from "../../../repositories/data-entry/RISIndividualFungalDataRepository";
-import { mapToImportSummary, uploadIdListFileAndSave } from "../ImportBLTemplateEventProgram";
+import { mapToImportSummary, uploadIdListFileAndSaveWithUploadId } from "../ImportBLTemplateEventProgram";
 import { MetadataRepository } from "../../../repositories/MetadataRepository";
 import { GlassModuleRepository } from "../../../repositories/GlassModuleRepository";
 import { CustomDataColumns } from "../../../entities/data-entry/amr-individual-fungal-external/RISIndividualFungalData";
@@ -21,6 +21,9 @@ import {
     AMR_GLASS_AMR_TET_PATIENT,
     AMR_INDIVIDUAL_PROGRAM_ID,
 } from "../../../entities/GlassMetadataReferences";
+import { Id } from "../../../entities/Ref";
+import { Maybe } from "../../../../utils/ts-utils";
+import { noUploadIdMessage } from "../utils/requireUploadId";
 
 export { AMR_GLASS_AMR_TET_PATIENT };
 export const AMRIProgramID = AMR_INDIVIDUAL_PROGRAM_ID;
@@ -52,9 +55,12 @@ export class ImportRISIndividualFungalFile {
             | undefined,
         moduleName: string,
         dataColumns: CustomDataColumns,
-        allCountries: Country[]
+        allCountries: Country[],
+        uploadId: Maybe<Id>
     ): FutureData<ImportSummary> {
         if (action === "CREATE_AND_UPDATE") {
+            if (!uploadId) return Future.error(noUploadIdMessage());
+
             const programId = program ? program.id : AMRIProgramID;
             const programStageId = program
                 ? program.programStageId
@@ -101,8 +107,8 @@ export class ImportRISIndividualFungalFile {
                                 })
                             )
                             .flatMap(summary =>
-                                uploadIdListFileAndSave(
-                                    "primaryUploadId",
+                                uploadIdListFileAndSaveWithUploadId(
+                                    uploadId,
                                     summary,
                                     moduleName,
                                     this.glassDocumentsRepository,

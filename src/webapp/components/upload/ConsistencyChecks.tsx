@@ -380,6 +380,7 @@ export const ConsistencyChecks: React.FC<ConsistencyChecksProps> = ({
                                 currentOrgUnitAccess.orgUnitCode,
                                 false,
                                 "",
+                                primaryUploadId,
                                 allCountries
                             ),
                             importSecondaryFileSummary: secondaryFile
@@ -393,7 +394,8 @@ export const ConsistencyChecks: React.FC<ConsistencyChecksProps> = ({
                                       currentOrgUnitAccess.orgUnitName,
                                       currentOrgUnitAccess.orgUnitCode,
                                       false,
-                                      ""
+                                      "",
+                                      secondaryUploadId ?? undefined
                                   )
                                 : Future.success(undefined),
                         }),
@@ -476,7 +478,8 @@ export const ConsistencyChecks: React.FC<ConsistencyChecksProps> = ({
                         currentOrgUnitAccess.orgUnitName,
                         currentOrgUnitAccess.orgUnitCode,
                         false,
-                        ""
+                        "",
+                        secondaryUploadId
                     ),
                 removeImportedValues: () =>
                     deleteFileValues(secondaryUploadId, secondaryFile, "secondary").mapError(logCleanupFailure),

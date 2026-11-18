@@ -43,6 +43,8 @@ import {
     TrackerEvent,
     TrackerTrackedEntity,
 } from "../../../entities/TrackedEntityInstance";
+import { Maybe } from "../../../../utils/ts-utils";
+import { noUploadIdMessage } from "../utils/requireUploadId";
 
 // Re-exported for existing importers; the values live in amcProgramIds.
 export {
@@ -228,9 +230,11 @@ export class ImportAMCProductLevelData {
         orgUnitName: string,
         moduleName: string,
         period: string,
+        uploadId: Maybe<Id>,
         allCountries: Country[],
         calculatedEventListFileId?: string
     ): FutureData<ImportSummary> {
+        if (action === "CREATE_AND_UPDATE" && !uploadId) return Future.error(noUploadIdMessage());
         console.log("Starting AMC Product Level Data Import...");
 
         // Check the TEIid linking key on the RAW file before the template parser gets a chance to
@@ -326,8 +330,8 @@ export class ImportAMCProductLevelData {
                                                     nonBlockingErrors: validationResults.nonBlockingErrors,
                                                 }
                                             ).flatMap(summary => {
-                                                return this.uploadTeiIdListFileAndSave(
-                                                    "primaryUploadId",
+                                                return this.uploadTeiIdListFileAndSaveWithUpLoadId(
+                                                    uploadId,
                                                     summary,
                                                     moduleName
                                                 );
@@ -581,35 +585,10 @@ export class ImportAMCProductLevelData {
     }
 
     private uploadTeiIdListFileAndSaveWithUpLoadId = (
-        uploadId: string,
+        uploadId: Maybe<Id>,
         summary: ImportSummaryWithEventIdList,
         moduleName: string
     ): FutureData<ImportSummary> => {
-        //const uploadId = localStorage.getItem(uploadIdLocalStorageName);
-        if (summary.eventIdList.length > 0 && uploadId) {
-            //Events were imported successfully, so create and uplaod a file with tei ids
-            // and associate it with the upload datastore object
-            const teisListBlob = new Blob([JSON.stringify(summary.eventIdList)], {
-                type: "text/plain",
-            });
-            const teiIdListFile = new File([teisListBlob], `${uploadId}_eventIdsFile`);
-            console.log("Uploading TEI ID list file for upload ID:", uploadId);
-            return this.glassDocumentsRepository.save(teiIdListFile, moduleName).flatMap(fileId => {
-                return this.glassUploadsRepository.setEventListFileId(uploadId, fileId).flatMap(() => {
-                    return Future.success(summary.importSummary);
-                });
-            });
-        } else {
-            return Future.success(summary.importSummary);
-        }
-    };
-
-    private uploadTeiIdListFileAndSave = (
-        uploadIdLocalStorageName: string,
-        summary: ImportSummaryWithEventIdList,
-        moduleName: string
-    ): FutureData<ImportSummary> => {
-        const uploadId = localStorage.getItem(uploadIdLocalStorageName);
         if (summary.eventIdList.length > 0 && uploadId) {
             //Events were imported successfully, so create and uplaod a file with tei ids
             // and associate it with the upload datastore object

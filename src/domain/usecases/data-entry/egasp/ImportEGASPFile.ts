@@ -12,6 +12,8 @@ import { ImportBLTemplateEventProgram } from "../ImportBLTemplateEventProgram";
 import { InstanceRepository } from "../../../repositories/InstanceRepository";
 import { GlassATCRepository } from "../../../repositories/GlassATCRepository";
 import { EncryptionRepository } from "../../../repositories/EncryptionRepository";
+import { Id } from "../../../entities/Ref";
+import { Maybe } from "../../../../utils/ts-utils";
 
 export class ImportEGASPFile {
     constructor(
@@ -34,7 +36,8 @@ export class ImportEGASPFile {
         moduleName: string,
         orgUnitId: string,
         orgUnitName: string,
-        period: string
+        period: string,
+        uploadId: Maybe<Id>
     ): FutureData<ImportSummary> {
         const importBLTemplateEventProgram = new ImportBLTemplateEventProgram(
             this.excelRepository,
@@ -57,7 +60,7 @@ export class ImportEGASPFile {
                 orgUnitName,
                 period,
                 EGASP_PROGRAM_ID,
-                "primaryUploadId",
+                uploadId,
                 undefined,
                 encryptionData
             );
