@@ -219,7 +219,8 @@ export function problemInEvents(events: StoredStageEvent[]): string | undefined 
         : undefined;
 }
 
-const COUNTRY_STATUSES = DATA_SUBMISSION_STATUSES.filter(status => !WHO_ONLY_STATUSES.includes(status));
+/** The statuses a country sets, on the country stage; WHO decisions go to the WHO stage. */
+export const COUNTRY_STATUSES = DATA_SUBMISSION_STATUSES.filter(status => !WHO_ONLY_STATUSES.includes(status));
 
 /**
  * Why a submission's key cannot be believed, or undefined. DHIS2 lets a country account edit the key of its own entity

@@ -1,4 +1,9 @@
 import _ from "lodash";
+import {
+    COUNTRY_STATUSES,
+    DATA_SUBMISSION_STATUSES,
+    dataSubmissionsProgramIds,
+} from "../../data/repositories/utils/dataSubmissionsProgram";
 
 const UID_PATTERN = /^[A-Za-z][A-Za-z0-9]{10}$/;
 
@@ -75,4 +80,76 @@ export function findOptionDrift(
 export function findMissing(expected: NamedId[], found: Iterable<string>): NamedId[] {
     const foundIds = new Set(found);
     return expected.filter(({ id }) => !foundIds.has(id));
+}
+
+/**
+ * What each stage of the submissions program must hold for the apps to read and write it: the data elements they write
+ * (glass-dev `toStageEvent`, d2-reports `toWhoEvent`) and the option codes they store. Reopen is a WHO decision of
+ * NOT_COMPLETED.
+ */
+export function submissionsStageReliance(): {
+    stage: string;
+    dataElements: string[];
+    codes: Record<string, string[]>;
+}[] {
+    const ids = dataSubmissionsProgramIds;
+    const whoDecisions = [
+        ...DATA_SUBMISSION_STATUSES.filter(status => !COUNTRY_STATUSES.includes(status)),
+        "NOT_COMPLETED",
+    ];
+    return [
+        {
+            stage: ids.countryStage,
+            dataElements: [ids.countryStatus, ids.previousStatus, ids.originalChangedBy],
+            codes: { [ids.countryStatus]: COUNTRY_STATUSES, [ids.previousStatus]: DATA_SUBMISSION_STATUSES },
+        },
+        {
+            stage: ids.whoStage,
+            dataElements: [ids.whoDecision, ids.decidedKey, ids.previousStatus, ids.originalChangedBy],
+            codes: { [ids.whoDecision]: whoDecisions, [ids.previousStatus]: DATA_SUBMISSION_STATUSES },
+        },
+    ];
+}
+
+/**
+ * The verdict on the submissions program, given the store switch (`dataSubmissionsStore` in `glass/general`) and what
+ * the program lacks. A gap fails the preflight only when the app already reads the program; while it still uses the
+ * DataStore, the gap blocks the cutover, not the install, and is a warning.
+ */
+export function submissionsProgramVerdict(store: unknown, problems: string[]): { ok: boolean; lines: string[] } {
+    const setting = store ?? "datastore";
+    const program = dataSubmissionsProgramIds.program;
+    if (setting !== "datastore" && setting !== "program")
+        return {
+            ok: false,
+            lines: [
+                `FAIL  glass/general dataSubmissionsStore is "${String(
+                    setting
+                )}": the apps accept only "datastore" or "program"`,
+            ],
+        };
+    if (problems.length === 0)
+        return {
+            ok: true,
+            lines: [
+                `OK    Submissions program ${program} has every id, stage field and option code the apps use (switch: ${setting})`,
+            ],
+        };
+
+    const details = problems.map(problem => `        ${problem}`);
+    return setting === "program"
+        ? {
+              ok: false,
+              lines: [
+                  `FAIL  Submissions program ${program}: ${problems.length} problems, and the apps read it now (switch: program)`,
+                  ...details,
+              ],
+          }
+        : {
+              ok: true,
+              lines: [
+                  `WARN  Submissions program ${program}: ${problems.length} problems. The apps still use the DataStore, but the switch must not be set to "program" on this instance yet`,
+                  ...details,
+              ],
+          };
 }

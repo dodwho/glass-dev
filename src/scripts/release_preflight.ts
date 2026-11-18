@@ -15,6 +15,9 @@ depends on, before the app is installed there:
      against (retest 1/2/9, specqual 1-4, sti 0/1/9, MIC 9999, alert labels N/A/HA...) are in its option sets.
   4. Every GLASS module id is in the `glass/modules` DataStore key, and prints the upload settings
      of AMR - Individual and AMR - Fungal.
+  5. The submissions program (SUB): its ten ids exist, its two stages hold the fields and option codes the
+     apps write, and the store switch (`dataSubmissionsStore` in `glass/general`) has a known value. A gap
+     only warns while the switch says "datastore"; it fails once the switch says "program".
 
 Exits with code 1 if anything is missing.
 
@@ -41,7 +44,10 @@ import {
     NamedId,
     ProgramDataElement,
     REFERENCE_METADATA_TYPES,
+    submissionsProgramVerdict,
+    submissionsStageReliance,
 } from "./utils/releasePreflightChecks";
+import { dataSubmissionsProgramIds } from "../data/repositories/utils/dataSubmissionsProgram";
 
 dotenv.config({ path: ".env.local" });
 dotenv.config();
@@ -112,6 +118,48 @@ async function checkEgaspDrift(api: D2Api): Promise<boolean> {
     return false;
 }
 
+type ProgramStages = {
+    programStages?: { id: string; programStageDataElements: { dataElement: ProgramDataElement }[] }[];
+};
+
+/** The submissions program the cutover switches to: its ids, what its stages hold, and the switch itself. */
+async function checkSubmissionsProgram(api: D2Api): Promise<boolean> {
+    const ids = dataSubmissionsProgramIds;
+    const names: Record<string, string> = _.invert(ids);
+    const { metadataIds } = collectReferenceIds({ SUBMISSIONS: ids });
+    const existing = await getExistingMetadataIds(
+        api,
+        metadataIds.map(({ id }) => id)
+    );
+    const missingIds = findMissing(metadataIds, existing).map(({ name, id }) => `${id}  ${name} does not exist`);
+
+    const program = await api
+        .get<ProgramStages>(`/programs/${ids.program}`, {
+            fields: "programStages[id,programStageDataElements[dataElement[id,optionSet[options[code]]]]]",
+        })
+        .getData()
+        .then(
+            stages => ({ stages }),
+            error => ({ error: `program could not be read (HTTP ${error?.response?.status ?? "?"})` })
+        );
+    const stageProblems =
+        "error" in program
+            ? [program.error]
+            : submissionsStageReliance().flatMap(({ stage, dataElements, codes }) => {
+                  const found = program.stages.programStages?.find(programStage => programStage.id === stage);
+                  if (!found) return [`stage ${names[stage]} (${stage}) is not in the program`];
+                  const elements = found.programStageDataElements.map(({ dataElement }) => dataElement);
+                  return findOptionDrift(elements, dataElements, codes, names).map(
+                      problem => `stage ${names[stage]}: ${problem}`
+                  );
+              });
+
+    const general = await api.get<{ dataSubmissionsStore?: unknown }>("/dataStore/glass/general").getData();
+    const { ok, lines } = submissionsProgramVerdict(general?.dataSubmissionsStore, [...missingIds, ...stageProblems]);
+    lines.forEach(line => console.log(line));
+    return ok;
+}
+
 async function main(): Promise<void> {
     const envVars = getEnvVars();
     const api = getD2APiFromInstance(getInstance(envVars));
@@ -151,6 +199,7 @@ async function main(): Promise<void> {
     );
 
     const egaspOk = await checkEgaspDrift(api);
+    const submissionsOk = await checkSubmissionsProgram(api);
 
     const modules = await api.get<GlassModule[]>("/dataStore/glass/modules").getData();
     const modulesOk = report(
@@ -172,7 +221,7 @@ async function main(): Promise<void> {
             )
         );
 
-    if (!(uploadsOk && metadataOk && defaultComboOk && egaspOk && modulesOk)) {
+    if (!(uploadsOk && metadataOk && defaultComboOk && egaspOk && submissionsOk && modulesOk)) {
         console.log("\nNOT READY: import the missing metadata before installing this version.");
         process.exitCode = 1;
     } else {
