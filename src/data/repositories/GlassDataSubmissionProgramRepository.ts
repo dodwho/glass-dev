@@ -22,6 +22,7 @@ import {
     historyFromEvents,
     nextChangedAt,
     problemInEvents,
+    problemInKey,
     parseDataSubmissionKey,
     StoredStageEvent,
     toStageEvent,
@@ -37,6 +38,7 @@ const PAGE_SIZE = 500;
 
 const fields = {
     trackedEntity: true,
+    orgUnit: true,
     attributes: { attribute: true, value: true },
     enrollments: {
         enrollment: true,
@@ -52,18 +54,24 @@ type Query =
 
 type StoredEntity = {
     trackedEntity?: string;
+    orgUnit?: string;
     attributes?: { attribute?: string; value?: string }[];
     enrollments?: { enrollment?: string; program?: string; events?: StoredStageEvent[] }[];
 };
 
 type ParsedEntity = { submission?: GlassDataSubmission; enrollment?: string; problem?: string };
 
-/** The submission an entity holds. An entity that cannot be read as one is named, never skipped or guessed. */
+/**
+ * The submission an entity holds. An entity that cannot be read as one, or whose key a country may have changed, is
+ * named, never skipped or guessed.
+ */
 function parseEntity(entity: StoredEntity): ParsedEntity {
     const key = entity.attributes?.find(attribute => attribute.attribute === ids.keyAttribute)?.value;
     const keyParts = key ? parseDataSubmissionKey(key) : undefined;
     const enrollment = entity.enrollments?.find(enrollment => enrollment.program === ids.program);
-    const eventProblem = problemInEvents(enrollment?.events ?? []);
+    const eventProblem =
+        problemInEvents(enrollment?.events ?? []) ??
+        (key && keyParts ? problemInKey(key, entity.orgUnit, enrollment?.events ?? []) : undefined);
     if (eventProblem) return { problem: `Data submission ${entity.trackedEntity ?? "(no id)"}: ${eventProblem}` };
     const statusHistory = historyFromEvents(enrollment?.events ?? []);
     const status = _.last(statusHistory)?.to;

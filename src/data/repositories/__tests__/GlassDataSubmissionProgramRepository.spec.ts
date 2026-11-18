@@ -292,6 +292,48 @@ describe("GlassDataSubmissionProgramRepository", () => {
         expect(program.stored()[0]?.status).toBe("PENDING_APPROVAL");
     });
 
+    it("names a submission whose key a country edited after the WHO decision, and changes nothing", async () => {
+        const program = fakeProgram([
+            submission("approved123", {
+                period: "2022",
+                status: "APPROVED",
+                statusHistory: [
+                    { to: "PENDING_APPROVAL", changedAt: "2024-01-01T00:00:00.000Z" },
+                    { from: "PENDING_APPROVAL", to: "APPROVED", changedAt: "2024-02-01T00:00:00.000Z" },
+                ],
+            }),
+        ]);
+        const attribute = program.entity("approved123")?.attributes[0];
+        if (attribute) attribute.value = "AMC|ou1|2023"; // the edit DHIS2 accepts from a country account
+        const repository = repositoryFor(program);
+
+        const read = await repository.getSpecificDataSubmission("AMC", "ou1", "2023").runAsync();
+        const change = await repository
+            .changeStatus("approved123", { from: ["APPROVED"], to: "PENDING_UPDATE_APPROVAL" }, changedBy)
+            .runAsync();
+
+        expect(read.error).toMatch(/approved123: .*WHO decision .* was made on AMC\|ou1\|2022/);
+        expect(change.error).toMatch(/approved123/);
+        expect(program.writes()).toBe(0);
+    });
+
+    it("names a submission a country registered in its own org unit with another country's key", async () => {
+        const program = fakeProgram([submission("own12345678")]);
+        program.add({ ...(toTrackedEntity(submission("squat123456", { orgUnit: "ou2" })) as any), orgUnit: "ou1" });
+
+        const result = await repositoryFor(program).getDataSubmissionsByModuleAndOU("AMC", "ou1").runAsync();
+
+        expect(result.error).toMatch(/squat123456: its key AMC\|ou2\|2024 names org unit ou2.*registered in ou1/);
+    });
+
+    it("asks DHIS2 for the org unit each submission is registered in", async () => {
+        const program = fakeProgram([submission("a")]);
+
+        await repositoryFor(program).getDataSubmissionsByModuleAndOU("AMC", "ou1").toPromise();
+
+        expect(program.requests.searches[0]?.fields).toEqual(expect.objectContaining({ orgUnit: true }));
+    });
+
     it("names the entities that cannot be read as a submission (bad key, no status), instead of leaving them out", async () => {
         const program = fakeProgram([submission("a")]);
         const entity = (trackedEntity: string, key: string, events: any[]) => ({
