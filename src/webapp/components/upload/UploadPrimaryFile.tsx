@@ -2,11 +2,10 @@ import React, { useCallback, useEffect, useRef } from "react";
 import { Button, CircularProgress } from "@material-ui/core";
 import i18n from "@eyeseetea/d2-ui-components/locales";
 import BackupIcon from "@material-ui/icons/Backup";
-import CloseIcon from "@material-ui/icons/Close";
 import { useSnackbar } from "@eyeseetea/d2-ui-components";
 import { Dropzone, DropzoneRef } from "../dropzone/Dropzone";
 import { FileRejection } from "react-dropzone";
-import { RemoveContainer, StyledRemoveButton } from "./UploadFiles";
+import { RemoveContainer, RemoveFileButton } from "./UploadFiles";
 import { useAppContext } from "../../contexts/app-context";
 import { useCurrentModuleContext } from "../../contexts/current-module-context";
 import { useCurrentOrgUnitContext } from "../../contexts/current-orgUnit-context";
@@ -187,9 +186,7 @@ export const UploadPrimaryFile: React.FC<UploadPrimaryFileProps> = ({
             {primaryFile && (
                 <RemoveContainer>
                     {primaryFile?.name} - {primaryFile?.type}
-                    <StyledRemoveButton onClick={removePrimaryFile}>
-                        <CloseIcon />
-                    </StyledRemoveButton>
+                    <RemoveFileButton fileName={primaryFile.name} onRemove={removePrimaryFile} />
                 </RemoveContainer>
             )}
         </div>

@@ -11,8 +11,9 @@ import {
 } from "@material-ui/core";
 import styled from "styled-components";
 import i18n from "@eyeseetea/d2-ui-components/locales";
-import { useSnackbar } from "@eyeseetea/d2-ui-components";
+import { ConfirmationDialog, useSnackbar } from "@eyeseetea/d2-ui-components";
 import ChevronRightIcon from "@material-ui/icons/ChevronRight";
+import CloseIcon from "@material-ui/icons/Close";
 
 import { glassColors } from "../../pages/app/themes/dhis2.theme";
 import { UploadPrimaryFile } from "./UploadPrimaryFile";
@@ -755,6 +756,53 @@ export const StyledRemoveButton = styled.button`
         height: 20px;
     }
 `;
+
+/**
+ * "Remove file" deletes the file's upload at once. It asks first and names the file, country, module and year, so a
+ * user with several tabs open sees which upload the click would delete.
+ */
+export const RemoveFileButton: React.FC<{
+    fileName: string;
+    onRemove: EffectFn<[event: React.MouseEvent<HTMLButtonElement, MouseEvent>]>;
+}> = ({ fileName, onRemove }) => {
+    const [isOpen, setIsOpen] = useState(false);
+    const {
+        currentModuleAccess: { moduleName },
+    } = useCurrentModuleContext();
+    const {
+        currentOrgUnitAccess: { orgUnitName },
+    } = useCurrentOrgUnitContext();
+    const { currentPeriod } = useCurrentPeriodContext();
+
+    return (
+        <>
+            <StyledRemoveButton
+                aria-label={i18n.t("Remove file")}
+                onClick={event => {
+                    event.preventDefault();
+                    setIsOpen(true);
+                }}
+            >
+                <CloseIcon />
+            </StyledRemoveButton>
+            <ConfirmationDialog
+                isOpen={isOpen}
+                title={i18n.t("Remove file")}
+                description={i18n.t(
+                    'Remove "{{fileName}}" from the {{moduleName}} upload of {{orgUnitName}} for {{period}}? The file and its upload record are deleted.',
+                    { fileName, moduleName, orgUnitName, period: currentPeriod, nsSeparator: false }
+                )}
+                onSave={event => {
+                    setIsOpen(false);
+                    onRemove(event);
+                }}
+                onCancel={() => setIsOpen(false)}
+                saveText={i18n.t("Remove")}
+                cancelText={i18n.t("Cancel")}
+            />
+        </>
+    );
+};
 
 export const RemoveContainer = styled.div`
     display: flex;
