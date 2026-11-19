@@ -135,6 +135,40 @@ describe("DataFileTableBody raw file download", () => {
         await userEvent.click(downloadButtons()[1] as HTMLElement);
 
         expect(download).toHaveBeenCalledExactlyOnceWith("file-b");
+        // The browser is asked to save the file under its own name, and the click does not also open the summary.
+        expect(anchorClick).toHaveBeenCalledOnce();
+        expect((anchorClick.mock.contexts[0] as HTMLAnchorElement).download).toBe("b.csv");
+    });
+
+    it("tells a user with capture access when the file cannot be downloaded", async () => {
+        download.mockReturnValueOnce(Future.error<string, Blob>("403 Forbidden"));
+        renderRows([row("a", false)], () => Future.success({}));
+
+        await userEvent.click(downloadButtons()[0] as HTMLElement);
+
+        expect(snackbar.error).toHaveBeenCalledWith("Error downloading file: 403 Forbidden");
+        expect(anchorClick).not.toHaveBeenCalled();
+    });
+
+    it("does not open the import summary when the download button is clicked", async () => {
+        const getImportSummaries = renderRows([row("a", true)], () => Future.success({}));
+
+        await userEvent.click(downloadButtons()[0] as HTMLElement);
+
+        expect(download).toHaveBeenCalledExactlyOnceWith("file-a");
+        expect(getImportSummaries).not.toHaveBeenCalled();
+    });
+
+    it("still opens the import summary of a row for a user without capture access", async () => {
+        access.capture = false;
+        const getImportSummaries = renderRows([row("a", true)], () =>
+            Future.success({ importSummary: { nonBlockingErrors: [], blockingErrors: [] } })
+        );
+
+        await userEvent.click(screen.getByText("a.csv"));
+
+        await waitFor(() => expect(screen.getByText("Data imported without errors")).toBeTruthy());
+        expect(getImportSummaries).toHaveBeenCalledExactlyOnceWith("a");
     });
 
     it.each([false, undefined])("shows no download button, but still the rows, when capture access is %s", capture => {

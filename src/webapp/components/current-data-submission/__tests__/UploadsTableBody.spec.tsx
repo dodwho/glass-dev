@@ -91,6 +91,7 @@ function renderList(options: {
         glassUploads: {
             requestDeletion: () => Future.success(undefined),
             removeAsyncUploadById: () => Future.success(undefined),
+            getImportSummaries: () => Future.success({ importSummary: { nonBlockingErrors: [], blockingErrors: [] } }),
         },
         glassDocuments: {
             download,
@@ -254,6 +255,42 @@ describe("UploadsTableBody raw file download", { timeout: 20_000 }, () => {
         await userEvent.click(screen.getByRole("button", { name: "ris-1.csv" }));
 
         expect(download).toHaveBeenCalledExactlyOnceWith("file-ris-1");
+        // The browser is asked to save the file under its own name, and the click does not also open the summary.
+        expect(anchorClick).toHaveBeenCalledOnce();
+        expect((anchorClick.mock.contexts[0] as HTMLAnchorElement).download).toBe("ris-1.csv");
+        expect(screen.queryByText("Data imported without errors")).toBeNull();
+    });
+
+    it("tells a user with capture access when the file cannot be downloaded", async () => {
+        const { download } = renderList({ moduleName: "AMR", rows: [row("ris-1", "RIS", "IMPORTED")] });
+        download.mockReturnValueOnce(Future.error<string, Blob>("403 Forbidden"));
+
+        await userEvent.click(screen.getByRole("button", { name: "ris-1.csv" }));
+
+        expect(snackbar.error).toHaveBeenCalledWith("Error downloading file: 403 Forbidden");
+        expect(anchorClick).not.toHaveBeenCalled();
+    });
+
+    // The Delete button holds only an icon; the file name button holds text.
+    const deleteButton = () =>
+        Array.from(screen.getByText("ris-1.csv").closest("tr")?.querySelectorAll("button") ?? []).find(
+            button => !button.textContent
+        ) as HTMLButtonElement;
+    const uploads = [{ ...row("ris-1", "RIS", "IMPORTED"), hasImportSummary: true }];
+
+    it("leaves Delete enabled for a user with capture access", () => {
+        renderList({ moduleName: "AMR", rows: uploads });
+
+        expect(deleteButton().disabled).toBe(false);
+    });
+
+    it("leaves the other actions of a read-only user as they were: Delete disabled, the summary still opens", async () => {
+        access.capture = false;
+        renderList({ moduleName: "AMR", rows: uploads });
+
+        expect(deleteButton().disabled).toBe(true);
+        await userEvent.click(screen.getByText("ris-1.csv"));
+        await waitFor(() => expect(screen.getByText("Data imported without errors")).toBeTruthy());
     });
 
     it.each([false, undefined])(
