@@ -1,34 +1,8 @@
-import { Future } from "../../../domain/entities/Future";
 import { GlassDataSubmission } from "../../../domain/entities/GlassDataSubmission";
 import { GlassModule } from "../../../domain/entities/GlassModule";
-import { DataStoreClient } from "../../data-store/DataStoreClient";
-import { DataStoreKeys } from "../../data-store/DataStoreKeys";
 import { GlassDataSubmissionsDefaultRepository } from "../GlassDataSubmissionDefaultRepository";
+import { fakeStore } from "./fakeSubmissionsDataStore";
 import { ContractHarness, describeDataSubmissionsContract, submission } from "./glassDataSubmissionsContract";
-
-/** The data-submissions key, answered asynchronously (as over HTTP) and copied in and out (as JSON). */
-function fakeStore(initial: GlassDataSubmission[], modules: Pick<GlassModule, "id" | "name">[] = []) {
-    let stored: GlassDataSubmission[] = JSON.parse(JSON.stringify(initial));
-    let writes = 0;
-    const later = <T>(value: () => T) =>
-        Future.fromPromise(new Promise<T>(resolve => setTimeout(() => resolve(value()), 5)));
-    const read = () => later(() => JSON.parse(JSON.stringify(stored)) as GlassDataSubmission[]);
-    const client = {
-        listCollection: (key: string) => (key === DataStoreKeys.MODULES ? later(() => modules) : read()),
-        getObjectsFilteredByProps: (_key: string, filters: Map<string, unknown>) =>
-            read().map(list =>
-                list.filter(ds =>
-                    [...filters].every(([prop, value]) => ds[prop as keyof GlassDataSubmission] === value)
-                )
-            ),
-        saveObject: (_key: string, value: GlassDataSubmission[]) =>
-            later(() => {
-                writes++;
-                stored = JSON.parse(JSON.stringify(value));
-            }),
-    } as unknown as DataStoreClient;
-    return { client, stored: () => stored, writes: () => writes };
-}
 
 const makeHarness = (initial: GlassDataSubmission[], modules?: Pick<GlassModule, "id" | "name">[]): ContractHarness => {
     const store = fakeStore(initial, modules);

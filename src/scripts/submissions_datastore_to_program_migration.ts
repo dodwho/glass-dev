@@ -50,6 +50,7 @@ import { D2Api } from "../types/d2-api";
 import { getD2APiFromInstance } from "../utils/d2-api";
 import { GlassGeneralInfo } from "../domain/entities/GlassGeneralInfo";
 import { TRACKED_ENTITIES_PAGING_ORDER } from "../data/repositories/utils/pagingOrder";
+import { submissionsMigrationWriteRefusal } from "./utils/submissionsMigrationGuard";
 
 const TARGETS = {
     dev: { url: "https://extranet.who.int/dhis2-dev" },
@@ -261,10 +262,8 @@ async function main() {
             const dataStore = instance ? new DataStoreClient(instance) : undefined;
             if (args.commit && dataStore) {
                 const general = await dataStore.getObject<GlassGeneralInfo>(DataStoreKeys.GENERAL).toPromise();
-                if (general?.dataSubmissionsStore === "program")
-                    throw new Error(
-                        "Not run: the app already uses the program (glass/general dataSubmissionsStore), so the DataStore copy may be stale"
-                    );
+                const refusal = submissionsMigrationWriteRefusal(general?.dataSubmissionsStore);
+                if (refusal) throw new Error(refusal);
             }
             const submissions: GlassDataSubmission[] = args.source
                 ? JSON.parse(fs.readFileSync(args.source, "utf8"))
