@@ -1,7 +1,7 @@
 {
     "name": "glass",
     "description": "DHIS2 Glass App",
-    "version": "1.6.45_2",
+    "version": "1.7.0",
     "license": "GPL-3.0",
     "author": "Eyeseetea Team",
     "homepage": ".",
@@ -179,6 +179,6 @@
         "url": "https://github.com/EyeSeeTea/glass-dev/issues"
     },
     "engines": {
-        "node": ">=24"
+        "node": ">=26.13.0 <27"
     }
 }

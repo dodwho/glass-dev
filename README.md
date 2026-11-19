@@ -59,7 +59,7 @@ $ yarn build
 
 ## AMC data consumption recalculations
 
-The app provides a server-side AMC recalculations script that runs in the background. The script requires the Node version in `.nvmrc` (v24).
+The app provides a server-side AMC recalculations script that runs in the background. The script requires the Node version in `.nvmrc` (v26.13.0).
 
 1. Build and generates glass-dev-amc-recalculate-server.zip file:
 
