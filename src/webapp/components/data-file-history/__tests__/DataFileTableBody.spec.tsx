@@ -19,6 +19,8 @@ vi.mock("@eyeseetea/d2-ui-components", async importOriginal => ({
     ...(await importOriginal<typeof import("@eyeseetea/d2-ui-components")>()),
     useSnackbar: () => snackbar,
 }));
+const access = vi.hoisted(() => ({ capture: true as boolean | undefined }));
+vi.mock("../../../hooks/useGlassCaptureAccess", () => ({ useGlassCaptureAccess: () => access.capture }));
 
 const row = (id: string, hasImportSummary: boolean): DataFileHistoryItemProps => ({
     id,
@@ -38,11 +40,16 @@ const row = (id: string, hasImportSummary: boolean): DataFileHistoryItemProps =>
     hasImportSummary,
 });
 
+const download = vi.fn((_fileId: string) => Future.success<Blob, string>(new Blob(["raw file"])));
+
 function renderRows(
     rows: DataFileHistoryItemProps[],
     getImportSummaries: (id: string) => ReturnType<typeof Future.success> | ReturnType<typeof Future.error>
 ) {
-    const compositionRoot = { glassUploads: { getImportSummaries: vi.fn(getImportSummaries) } };
+    const compositionRoot = {
+        glassUploads: { getImportSummaries: vi.fn(getImportSummaries) },
+        glassDocuments: { download },
+    };
     render(
         <AppContext.Provider value={{ compositionRoot } as unknown as AppContextState}>
             <CurrentModuleContext.Provider value={defaultModuleContextState}>
@@ -54,6 +61,8 @@ function renderRows(
     );
     return compositionRoot.glassUploads.getImportSummaries;
 }
+
+const downloadButtons = () => Array.from(document.querySelectorAll("tbody button"));
 
 describe("DataFileTableBody import summaries", () => {
     beforeEach(() => vi.clearAllMocks());
@@ -100,5 +109,41 @@ describe("DataFileTableBody import summaries", () => {
             expect(snackbar.error).toHaveBeenCalledWith("The import summary of this upload could not be read: HTTP 500")
         );
         expect(screen.getByText("a.csv")).toBeTruthy();
+    });
+});
+
+/*
+ * B-01: new raw files are shared with the module's capture and admin groups only. A user who holds only the read-only
+ * ("access") group still sees the rows, but not the download button.
+ */
+describe("DataFileTableBody raw file download", () => {
+    let anchorClick: ReturnType<typeof vi.spyOn>;
+    beforeEach(() => {
+        vi.clearAllMocks();
+        URL.createObjectURL = vi.fn(() => "blob:raw-file");
+        anchorClick = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    });
+    afterEach(() => {
+        access.capture = true;
+        anchorClick.mockRestore();
+    });
+
+    it("shows a download button on each row, and downloads that row's file, when the user has capture access", async () => {
+        renderRows([row("a", false), row("b", false)], () => Future.success({}));
+
+        expect(downloadButtons()).toHaveLength(2);
+        await userEvent.click(downloadButtons()[1] as HTMLElement);
+
+        expect(download).toHaveBeenCalledExactlyOnceWith("file-b");
+    });
+
+    it.each([false, undefined])("shows no download button, but still the rows, when capture access is %s", capture => {
+        access.capture = capture;
+        renderRows([row("a", false), row("b", false)], () => Future.success({}));
+
+        expect(downloadButtons()).toHaveLength(0);
+        expect(screen.getByText("a.csv")).toBeTruthy();
+        expect(screen.getByText("b.csv")).toBeTruthy();
+        expect(download).not.toHaveBeenCalled();
     });
 });

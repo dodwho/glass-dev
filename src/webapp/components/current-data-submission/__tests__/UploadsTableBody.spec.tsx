@@ -26,7 +26,8 @@ vi.mock("@eyeseetea/d2-ui-components", async importOriginal => ({
 vi.mock("../../../hooks/useStatusDataSubmission", () => ({
     useStatusDataSubmission: () => ({ kind: "loaded", data: { title: "NOT COMPLETED" } }),
 }));
-vi.mock("../../../hooks/useGlassCaptureAccess", () => ({ useGlassCaptureAccess: () => true }));
+const access = vi.hoisted(() => ({ capture: true as boolean | undefined }));
+vi.mock("../../../hooks/useGlassCaptureAccess", () => ({ useGlassCaptureAccess: () => access.capture }));
 vi.mock("../../../hooks/useGlassUploadsAsyncDeletions", () => ({
     useGlassUploadsAsyncDeletions: () => ({
         asyncDeletions: { kind: "loaded", data: [] },
@@ -85,12 +86,14 @@ function renderList(options: {
             ? Future.error<string, void>("record is locked")
             : Future.success<void, string>(undefined)
     );
+    const download = vi.fn((_fileId: string) => Future.success<Blob, string>(new Blob(["raw file"])));
     const compositionRoot = {
         glassUploads: {
             requestDeletion: () => Future.success(undefined),
             removeAsyncUploadById: () => Future.success(undefined),
         },
         glassDocuments: {
+            download,
             downloadAsArrayBuffer: () =>
                 pauseDownload
                     ? Future.fromComputation<string, ArrayBuffer>(resolve => {
@@ -131,7 +134,7 @@ function renderList(options: {
             </AppContext.Provider>
         </OldMuiThemeProvider>
     );
-    return { deleteByUploadId, refreshUploads, release: () => release() };
+    return { deleteByUploadId, download, refreshUploads, release: () => release() };
 }
 
 async function deleteUpload(fileName: string) {
@@ -227,4 +230,42 @@ describe("UploadsTableBody delete", { timeout: 20_000 }, () => {
         await waitFor(() => expect(snackbar.error).toHaveBeenCalledWith(expect.stringContaining("record is locked")));
         expect(isLoadingScreenShown()).toBe(false);
     });
+});
+
+/*
+ * B-01: new raw files are shared with the module's capture and admin groups only. A user who holds only the read-only
+ * ("access") group still sees the list, but not the file download: the file name is then plain text, not a button.
+ */
+describe("UploadsTableBody raw file download", { timeout: 20_000 }, () => {
+    let anchorClick: ReturnType<typeof vi.spyOn>;
+    beforeEach(() => {
+        vi.clearAllMocks();
+        URL.createObjectURL = vi.fn(() => "blob:raw-file");
+        anchorClick = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    });
+    afterEach(() => {
+        access.capture = true;
+        anchorClick.mockRestore();
+    });
+
+    it("downloads the file when the user has capture access and clicks the file name", async () => {
+        const { download } = renderList({ moduleName: "AMR", rows: [row("ris-1", "RIS", "IMPORTED")] });
+
+        await userEvent.click(screen.getByRole("button", { name: "ris-1.csv" }));
+
+        expect(download).toHaveBeenCalledExactlyOnceWith("file-ris-1");
+    });
+
+    it.each([false, undefined])(
+        "shows the file name as plain text, with no download, when capture access is %s",
+        async capture => {
+            access.capture = capture;
+            const { download } = renderList({ moduleName: "AMR", rows: [row("ris-1", "RIS", "IMPORTED")] });
+
+            expect(screen.getByText("ris-1.csv")).toBeTruthy();
+            expect(screen.queryByRole("button", { name: "ris-1.csv" })).toBeNull();
+            await userEvent.click(screen.getByText("ris-1.csv"));
+            expect(download).not.toHaveBeenCalled();
+        }
+    );
 });

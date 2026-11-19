@@ -758,14 +758,19 @@ export const UploadsTableBody: React.FC<UploadsTableBodyProps> = ({
                                     : i18n.t(row.status).toUpperCase()}
                             </TableCell>
                             <TableCell style={{ opacity: 0.5 }}>
-                                <Button
-                                    onClick={event => {
-                                        event.stopPropagation();
-                                        downloadFile(row.fileId, row.fileName);
-                                    }}
-                                >
-                                    <StyledUnderLineType title={row.fileName}>{row.fileName}</StyledUnderLineType>
-                                </Button>
+                                {hasCurrentUserCaptureAccess ? (
+                                    <Button
+                                        onClick={event => {
+                                            event.stopPropagation();
+                                            downloadFile(row.fileId, row.fileName);
+                                        }}
+                                    >
+                                        <StyledUnderLineType title={row.fileName}>{row.fileName}</StyledUnderLineType>
+                                    </Button>
+                                ) : (
+                                    // Raw files are shared with the module's capture and admin groups only.
+                                    <StyledFileName title={row.fileName}>{row.fileName}</StyledFileName>
+                                )}
                             </TableCell>
                             <TableCell style={{ opacity: 0.5 }}>
                                 {currentDataSubmissionStatus.kind === "loaded" &&
@@ -857,4 +862,12 @@ const StyledUnderLineType = styled(Typography)`
     &:hover {
         text-decoration: underline;
     }
+`;
+
+// The file name for a user who cannot download: same size and padding as the button, but no link look.
+const StyledFileName = styled(Typography)`
+    max-width: 250px;
+    padding: 6px 8px;
+    text-overflow: ellipsis;
+    overflow: hidden;
 `;

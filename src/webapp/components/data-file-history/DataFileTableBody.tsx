@@ -11,6 +11,7 @@ import dayjs from "dayjs";
 import { useAppContext } from "../../contexts/app-context";
 import { moduleProperties } from "../../../domain/utils/ModuleProperties";
 import { useCurrentModuleContext } from "../../contexts/current-module-context";
+import { useGlassCaptureAccess } from "../../hooks/useGlassCaptureAccess";
 import { useImportSummaryErrorsDialog } from "../../hooks/useImportSummaryErrorsDialog";
 import { ImportSummaryErrorsDialog } from "../import-summary-errors-dialog/ImportSummaryErrorsDialog";
 
@@ -25,6 +26,8 @@ export const DataFileTableBody: React.FC<DataFileTableBodyProps> = ({ rows }) =>
     const { compositionRoot } = useAppContext();
     const snackbar = useSnackbar();
     const { currentModuleAccess } = useCurrentModuleContext();
+    // Raw files are shared with the module's capture and admin groups only, so read-only users get no download.
+    const hasCaptureAccess = useGlassCaptureAccess();
 
     const download = (fileId: string, fileName: string) => {
         compositionRoot.glassDocuments.download(fileId).run(
@@ -63,14 +66,16 @@ export const DataFileTableBody: React.FC<DataFileTableBodyProps> = ({ rows }) =>
                             <TableCell>{row.uploadedBy ?? i18n.t("Not recorded")}</TableCell>
                             <TableCell>{row.fileName}</TableCell>
                             <TableCell>
-                                <Button
-                                    onClick={event => {
-                                        event.stopPropagation();
-                                        download(row.fileId, row.fileName);
-                                    }}
-                                >
-                                    <CloudDownloadIcon color="error" />
-                                </Button>
+                                {hasCaptureAccess && (
+                                    <Button
+                                        onClick={event => {
+                                            event.stopPropagation();
+                                            download(row.fileId, row.fileName);
+                                        }}
+                                    >
+                                        <CloudDownloadIcon color="error" />
+                                    </Button>
+                                )}
                             </TableCell>
                             <TableCell>{row?.rows}</TableCell>
                             <StyledCTACell className="cta">
