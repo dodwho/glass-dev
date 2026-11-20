@@ -3,7 +3,7 @@
    by URL can check access before the user's access has loaded. */
 import path from "path";
 import { expect, Page } from "@playwright/test";
-import { ModuleKey, modules, testYear } from "./config";
+import { Country, ModuleKey, moduleCountry, modules, testYear } from "./config";
 import { get, getUploads, isTestUpload } from "./dhis2";
 
 const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -27,8 +27,8 @@ export async function selectCountry(page: Page, countryName: string) {
 }
 
 /** Opens the module's current data submission from the side menu, as users do (home cards are not shown for every module). */
-export async function openSubmission(page: Page, module: ModuleKey) {
-    await page.goto(`#/?orgUnit=${modules[module].country.id}`);
+export async function openSubmission(page: Page, module: ModuleKey, country = moduleCountry(module)) {
+    await page.goto(`#/?orgUnit=${country.id}`);
     await waitForIdle(page);
     if (module === "EGASP") {
         // EGASP has no "Current Data Submission" menu item or home card: users open the year from its history.
@@ -63,8 +63,8 @@ export async function clickMenuItem(page: Page, groupName: string, item: string)
     }).toPass({ timeout: 120_000 });
 }
 
-export async function openDatasets(page: Page, module: ModuleKey) {
-    await openSubmission(page, module);
+export async function openDatasets(page: Page, module: ModuleKey, country = moduleCountry(module)) {
+    await openSubmission(page, module, country);
     await page
         .getByRole("button", { name: /Upload\/Delete datasets/i })
         .first()
@@ -81,8 +81,13 @@ const addNewDatasets = (page: Page) =>
 
 type UploadOptions = { primary?: string; secondary?: string; fileType?: string; batch?: string };
 
-export async function openUploadPage(page: Page, module: ModuleKey, fileType?: string) {
-    await openDatasets(page, module);
+export async function openUploadPage(
+    page: Page,
+    module: ModuleKey,
+    fileType?: string,
+    country = moduleCountry(module)
+) {
+    await openDatasets(page, module, country);
     await addNewDatasets(page).click();
     await waitForIdle(page);
     if (fileType) await choose(page, fileType);
@@ -96,23 +101,33 @@ export async function choose(page: Page, option: string) {
 }
 
 /** Downloads the module's empty template from the upload page, as a user would; returns where it was saved. */
-export async function downloadTemplate(page: Page, module: ModuleKey, fileType?: string): Promise<string> {
-    await openUploadPage(page, module, fileType);
+export async function downloadTemplate(
+    page: Page,
+    module: ModuleKey,
+    fileType?: string,
+    country = moduleCountry(module)
+): Promise<string> {
+    await openUploadPage(page, module, fileType, country);
     const download = page.waitForEvent("download", { timeout: 300_000 });
     await page.getByRole("button", { name: "Download empty template" }).click();
     const file = path.join(
         __dirname,
         "..",
         ".fixtures",
-        `template_${module}_${fileType ?? "data"}.xlsx`.replace(/ /g, "_")
+        `template_${country.code}_${module}_${fileType ?? "data"}.xlsx`.replace(/ /g, "_")
     );
     await (await download).saveAs(file);
     return file;
 }
 
 /** Opens the upload page, attaches the files and waits for the file checks to finish. */
-export async function attachFiles(page: Page, module: ModuleKey, options: UploadOptions) {
-    await openUploadPage(page, module, options.fileType);
+export async function attachFiles(
+    page: Page,
+    module: ModuleKey,
+    options: UploadOptions,
+    country = moduleCountry(module)
+) {
+    await openUploadPage(page, module, options.fileType, country);
     if (options.batch) await choose(page, options.batch);
     const inputs = page.locator('input[type="file"]');
     if (options.primary) await inputs.nth(0).setInputFiles(options.primary);
@@ -123,9 +138,9 @@ export async function attachFiles(page: Page, module: ModuleKey, options: Upload
 export const continueButton = (page: Page) => page.getByRole("button", { name: "Continue" });
 
 /** Test uploads that still exist in DHIS2 and are not queued for the async-deletions server. */
-async function uploadsToDelete(module: ModuleKey) {
+async function uploadsToDelete(module: ModuleKey, country: Country) {
     const queued = new Set((await get<{ uploadId: string }[]>("dataStore/glass/async-deletions")).map(i => i.uploadId));
-    return (await getUploads(module)).filter(upload => isTestUpload(upload) && !queued.has(upload.id));
+    return (await getUploads(module, country)).filter(upload => isTestUpload(upload) && !queued.has(upload.id));
 }
 
 /**
@@ -133,12 +148,12 @@ async function uploadsToDelete(module: ModuleKey) {
  * for the async-deletions server. DHIS2 says what is left, because the table fills its rows after it appears.
  * Rows are picked by file name: the AMR - Individual tab also lists the AMR aggregate SAMPLE files it shares.
  */
-export async function deleteTestUploads(page: Page, module: ModuleKey) {
+export async function deleteTestUploads(page: Page, module: ModuleKey, country = moduleCountry(module)) {
     for (let round = 0; round < 10; round++) {
-        const remaining = await uploadsToDelete(module);
+        const remaining = await uploadsToDelete(module, country);
         const [next] = remaining;
         if (!next) return;
-        await openDatasets(page, module);
+        await openDatasets(page, module, country);
         const row = page
             .locator("tr")
             .filter({ has: page.getByTitle(next.values.fileName ?? "", { exact: true }) })
@@ -146,7 +161,7 @@ export async function deleteTestUploads(page: Page, module: ModuleKey) {
             .first();
         // Deleting an upload can delete its pair too (an AMR RIS takes its SAMPLE along): if DHIS2 drops this one
         // while its row is gone from the table, there is nothing left to click.
-        const stillListed = async () => (await uploadsToDelete(module)).some(upload => upload.id === next.id);
+        const stillListed = async () => (await uploadsToDelete(module, country)).some(upload => upload.id === next.id);
         await expect
             .poll(async () => (await row.isVisible()) || !(await stillListed()), { timeout: 120_000 })
             .toBe(true);
@@ -159,7 +174,9 @@ export async function deleteTestUploads(page: Page, module: ModuleKey) {
         await dialog.getByRole("button", { name: /^ok$/i }).click();
         await expect(dialog).toBeHidden(longWait);
         // The dialog closes before a deletion in the browser has finished: wait until DHIS2 shows it done (or queued).
-        await expect.poll(async () => (await uploadsToDelete(module)).length, longWait).toBeLessThan(remaining.length);
+        await expect
+            .poll(async () => (await uploadsToDelete(module, country)).length, longWait)
+            .toBeLessThan(remaining.length);
     }
     throw new Error(`Test uploads in ${modules[module].name} were still listed after 10 deletions`);
 }

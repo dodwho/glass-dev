@@ -2,16 +2,19 @@
 import { expect, Page, test, TestInfo } from "@playwright/test";
 import { expectRecordsMatchFile } from "./accuracy";
 import { attachFiles, continueButton, deleteTestUploads, waitForIdle } from "./app";
-import { ModuleKey, modules } from "./config";
-import { get, getTestUploadIds, getUploads, isTestUpload, takeSnapshot } from "./dhis2";
+import { Country, ModuleKey, modules, port } from "./config";
+import { get, getDocument, getTestUploadIds, getUploads, isTestUpload, recordIds, takeSnapshot } from "./dhis2";
 import { risIndividualFungalFile } from "./fixtures";
 import { expectGolden } from "./golden";
 import { runServerCycle } from "./servers";
+import { expectMessagesIntercepted } from "./submissions";
 
 const tenMinutes = { timeout: 10 * 60_000 };
 
 /** Removes test uploads left by an earlier, interrupted run, then requires the test country and year to be empty. */
 export async function startFromEmpty(page: Page, module: ModuleKey, testInfo: TestInfo) {
+    // Before the first write: the browser-test server must answer any DHIS2 message itself.
+    await expectMessagesIntercepted([port]);
     await deleteTestUploads(page, module);
     const testUploads = await getTestUploadIds();
     const queued = await get<{ uploadId: string }[]>("dataStore/glass/async-deletions");
@@ -63,9 +66,9 @@ export async function importInBrowser(page: Page): Promise<string[]> {
  * The AMC summary shows before the consumption calculation has finished. It ends by linking its events to the upload,
  * and the app marks the upload VALIDATED just after that: the golden files hold the finished state.
  */
-export async function waitForCalculation() {
+export async function waitForCalculation(country: Country = modules.AMC.country) {
     const finished = async () => {
-        const upload = (await getUploads("AMC")).find(isTestUpload);
+        const upload = (await getUploads("AMC", country)).find(isTestUpload);
         return Boolean(upload?.values.calculatedEventList) && upload?.values.status === "VALIDATED";
     };
     await expect.poll(finished, { timeout: 10 * 60_000 }).toBe(true);
@@ -80,6 +83,24 @@ async function expectStatusSettled(module: ModuleKey) {
             timeout: 60_000,
         })
         .toEqual(["VALIDATED"]);
+}
+
+/**
+ * B-05: the list of imported record ids is saved on the upload that imported them, never on another one. The test
+ * upload's id list is a document named after that upload, and it lists exactly the records now stored for the test
+ * country and year, so a deletion of this upload removes them all and nothing else.
+ */
+async function expectIdListOnOwnUpload(module: "AMR_INDIVIDUAL" | "AMR_FUNGAL") {
+    const uploads = (await getUploads(module)).filter(isTestUpload);
+    expect(uploads, `${modules[module].name}: test uploads`).toHaveLength(1);
+    const [upload] = uploads;
+    if (!upload) return;
+    expect(upload.values.eventList, "id list document on the test upload").not.toEqual("");
+    const { name, text } = await getDocument(upload.values.eventList ?? "");
+    expect(name, "id list document name").toEqual(`${upload.id}_eventIdsFile`);
+    const listed = (JSON.parse(text) as string[]).sort();
+    expect(listed.length, "ids listed").toBeGreaterThan(0);
+    expect(listed, "ids listed = records stored for the test country and year").toEqual(await recordIds(module));
 }
 
 /** Clicks Continue for a file too large to import in the browser: it is queued for the async-uploads server. */
@@ -124,6 +145,7 @@ export function describeRisIndividualFungal(module: "AMR_INDIVIDUAL" | "AMR_FUNG
             expect(await importInBrowser(page), "blocking errors").toEqual([]);
             await expectRecordsMatchFile(module, file);
             await expectStatusSettled(module);
+            await expectIdListOnOwnUpload(module);
             await expectGolden(`${name}-small`, await takeSnapshot(module), testInfo);
         });
 
@@ -142,6 +164,7 @@ export function describeRisIndividualFungal(module: "AMR_INDIVIDUAL" | "AMR_FUNG
             await queueForServer(page);
             await runServerCycle("uploads", testInfo);
             await expectRecordsMatchFile(module, file);
+            await expectIdListOnOwnUpload(module);
             await expectGolden(`${name}-large`, await takeSnapshot(module), testInfo);
         });
 

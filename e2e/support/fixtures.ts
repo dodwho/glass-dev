@@ -6,7 +6,7 @@ import path from "path";
 import XlsxPopulate from "@eyeseetea/xlsx-populate";
 import JSZip from "jszip";
 import _ from "lodash";
-import { fileMarker, modules, testYear } from "./config";
+import { Country, fileMarker, modules, testYear } from "./config";
 import { readCsv, Row, writeCsv } from "./csv";
 import { get } from "./dhis2";
 
@@ -288,15 +288,15 @@ async function saveFormulaResults(xlsx: Buffer, nameById: Map<unknown, unknown>)
 const localDate = (dayOfYear: number) => new Date(Number(testYear), 0, dayOfYear);
 
 /** AMC substance-level data: the seed substances with made-up DDD totals, all dated 1 January. */
-export function amcSubstanceFile(template: string): Promise<string> {
+export function amcSubstanceFile(template: string, country: Country = modules.AMC.country): Promise<string> {
     const rng = random(7);
     const rows = readSeed("amc-substances.csv").map(substance => ({
-        "Org Unit": modules.AMC.country.code,
+        "Org Unit": country.code,
         Date: localDate(1),
         ...substance,
         ddds_manual: rng.int(1000, 5_000_000),
     }));
-    return fillTemplate(template, fixturePath(modules.AMC.country.code, "Substance_Level_Data", "xlsx"), [
+    return fillTemplate(template, fixturePath(country.code, "Substance_Level_Data", "xlsx"), [
         { sheet: "Data Entry", headerMarker: "Event id", rows },
     ]);
 }

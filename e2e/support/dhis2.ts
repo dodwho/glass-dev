@@ -1,9 +1,10 @@
 /* Read-only access to DHIS2 through the browser-test server's proxy (which holds the login), and a normalised
    snapshot of everything GLASS stores for the test country and year in one module. */
-import { dhis2Url, fileMarker, ModuleKey, modules, testYear } from "./config";
+import { Country, dhis2Url, fileMarker, ModuleKey, moduleCountry, modules, testYear } from "./config";
 
-export async function get<T>(path: string): Promise<T> {
-    const response = await fetch(`${dhis2Url}/api/${path}`);
+/** `base` is the browser-test server to ask: the admin one by default, or the country one (countryDhis2Url). */
+export async function get<T>(path: string, base = dhis2Url): Promise<T> {
+    const response = await fetch(`${base}/api/${path}`);
     if (!response.ok) throw new Error(`GET ${path}: ${response.status} ${await response.text()}`);
     return (await response.json()) as T;
 }
@@ -14,7 +15,7 @@ type TrackedEntity = {
     attributes: { attribute: string; value: string }[];
     enrollments: { enrolledAt: string; occurredAt: string; status: string; events: Event[] }[];
 };
-type Upload = { id: string; values: Record<string, string> };
+export type Upload = { id: string; values: Record<string, string> };
 
 /** Each part is a sorted list of lines; a snapshot of an empty country and year has only empty parts. */
 export type Snapshot = Record<string, string[]>;
@@ -29,6 +30,9 @@ const uploadFields = {
     period: "BXvUeQEf9bT",
     moduleId: "NKDNpVn5FJA",
     calculatedEventList: "jkQyTqUonDr",
+    eventList: "mRF7Eb7FZvR",
+    document: "NAPcnttbh33",
+    dataSubmission: "KUd8yXbyaoU",
     errorAsyncUploading: "O7EFyS16DBg",
 };
 const yearWindow = (after: string, before: string) => `${after}=${testYear}-01-01&${before}=${testYear}-12-31`;
@@ -56,10 +60,10 @@ function list<T>(response: Record<string, unknown>, name: string): T[] {
     return items as T[];
 }
 
-/** All uploads of the module's test country and year, deleted ones excluded. */
-export async function getUploads(module: ModuleKey): Promise<Upload[]> {
+/** All uploads of the module's test country (or `country`) and year, deleted ones excluded. */
+export async function getUploads(module: ModuleKey, country = moduleCountry(module)): Promise<Upload[]> {
     const response = await get<Record<string, unknown>>(
-        `tracker/events?program=${uploadsProgram}&orgUnit=${modules[module].country.id}&fields=event,dataValues[dataElement,value]&paging=false`
+        `tracker/events?program=${uploadsProgram}&orgUnit=${country.id}&fields=event,dataValues[dataElement,value]&paging=false`
     );
     return list<Event>(response, "events")
         .map(e => ({
@@ -75,7 +79,7 @@ export async function getUploads(module: ModuleKey): Promise<Upload[]> {
 }
 
 export async function getTestUploadIds(): Promise<Set<string>> {
-    const all = await Promise.all((Object.keys(modules) as ModuleKey[]).map(getUploads));
+    const all = await Promise.all((Object.keys(modules) as ModuleKey[]).map(module => getUploads(module)));
     return new Set(
         all
             .flat()
@@ -122,6 +126,30 @@ async function trackedEntities(program: string, orgUnit: string, stage?: string)
     );
 }
 
+/** Ids of the tracked entities the module's records of the test country and year are held in (AMR - Individual or Fungal). */
+export async function recordIds(module: "AMR_INDIVIDUAL" | "AMR_FUNGAL"): Promise<string[]> {
+    const response = await get<Record<string, unknown>>(
+        `tracker/trackedEntities?program=mMAj6Gofe49&orgUnits=${moduleCountry(module).id}&${yearWindow(
+            "enrollmentEnrolledAfter",
+            "enrollmentEnrolledBefore"
+        )}&fields=trackedEntity,enrollments[events[programStage]]&paging=false`
+    );
+    type Entity = { trackedEntity: string; enrollments: { events: { programStage: string }[] }[] };
+    return sorted(
+        list<Entity>(response, "trackedEntities")
+            .filter(te => te.enrollments.some(en => en.events.some(e => e.programStage === modules[module].stage)))
+            .map(te => te.trackedEntity)
+    );
+}
+
+/** A stored document's name and its content as text (read with the admin login). */
+export async function getDocument(id: string): Promise<{ name: string; text: string }> {
+    const { name } = await get<{ name: string }>(`documents/${id}?fields=name`);
+    const response = await fetch(`${dhis2Url}/api/documents/${id}/data`);
+    if (!response.ok) throw new Error(`GET documents/${id}/data: ${response.status}`);
+    return { name, text: await response.text() };
+}
+
 export async function dataValues(dataSet: string, orgUnit: string): Promise<string[]> {
     const response = await get<{ dataValues?: (DataValue & Record<string, string>)[] }>(
         `dataValueSets?dataSet=${dataSet}&orgUnit=${orgUnit}&period=${testYear}`
@@ -133,10 +161,10 @@ export async function dataValues(dataSet: string, orgUnit: string): Promise<stri
     );
 }
 
-export async function takeSnapshot(module: ModuleKey): Promise<Snapshot> {
-    const { id: orgUnit } = modules[module].country;
+export async function takeSnapshot(module: ModuleKey, country: Country = moduleCountry(module)): Promise<Snapshot> {
+    const { id: orgUnit } = country;
     const uploads = sorted(
-        (await getUploads(module)).map(({ values: u }) =>
+        (await getUploads(module, country)).map(({ values: u }) =>
             [u.fileType, u.status, u.rows, u.fileName, u.batchId].map(v => normalise(v ?? "")).join(" | ")
         )
     );
