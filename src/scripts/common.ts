@@ -245,10 +245,16 @@ export function getApiUrlOptions() {
     };
 }
 
+/**
+ * Split on the FIRST colon only (as getEnvVars does): passwords may contain colons. The error never repeats the value.
+ * Note: on any argument error cmd-ts itself prints the raw command line, so prefer DHIS2_TOKEN over --auth.
+ */
 export const AuthString: Type<string, Auth> = {
     async from(str) {
-        const [username, password] = str.split(":");
-        if (!username || !password) throw new Error(`Invalid pair: ${str} (expected USERNAME:PASSWORD)`);
+        const separatorIndex = str.indexOf(":");
+        const username = separatorIndex > 0 ? str.slice(0, separatorIndex) : "";
+        const password = separatorIndex > 0 ? str.slice(separatorIndex + 1) : "";
+        if (!username || !password) throw new Error("Invalid --auth value (expected USERNAME:PASSWORD)");
         return { username, password };
     },
 };

@@ -2,7 +2,14 @@ import { vi } from "vitest";
 import http from "node:http";
 import { AddressInfo } from "node:net";
 import { getD2APiFromInstance } from "../../utils/d2-api";
-import { getEnvVars, getInstance, getTokenMismatchWarning, limitIdleReuse, MAX_REUSE_IDLE_MS } from "../common";
+import {
+    AuthString,
+    getEnvVars,
+    getInstance,
+    getTokenMismatchWarning,
+    limitIdleReuse,
+    MAX_REUSE_IDLE_MS,
+} from "../common";
 
 describe("connections", () => {
     let server: http.Server;
@@ -69,6 +76,37 @@ const tokenVars = [
     "REACT_APP_DHIS2_AUTH",
     "REACT_APP_DHIS2_BASE_URL",
 ];
+
+describe("AuthString (--auth USERNAME:PASSWORD)", () => {
+    const fakeSecret = "fake-secret-value";
+
+    it("splits a plain pair", async () => {
+        expect(await AuthString.from("user:password")).toEqual({ username: "user", password: "password" });
+    });
+
+    it("keeps every colon after the first as part of the password", async () => {
+        expect(await AuthString.from("user:pass:with:colons")).toEqual({
+            username: "user",
+            password: "pass:with:colons",
+        });
+    });
+
+    it.each([
+        ["no colon", fakeSecret],
+        ["empty username", `:${fakeSecret}`],
+        ["empty password", "user:"],
+        ["empty value", ""],
+    ])("rejects %s without repeating the value in the error", async (_case, value) => {
+        const error = await AuthString.from(value).then(
+            () => undefined,
+            (e: unknown) => e
+        );
+
+        expect(error).toBeInstanceOf(Error);
+        expect((error as Error).message).toBe("Invalid --auth value (expected USERNAME:PASSWORD)");
+        expect((error as Error).message).not.toContain(fakeSecret);
+    });
+});
 
 describe("getEnvVars", () => {
     const saved = { ...process.env };
