@@ -5,6 +5,13 @@ import { useBooleanState } from "../../../hooks/useBooleanState";
 import { useCallback, useState } from "react";
 import { useCallbackEffect } from "../../../hooks/useCallbackEffect";
 
+export type SaveQuestionnaireOptions = {
+    /** Called only after the answers were saved. */
+    onSuccess?: () => void;
+    /** Called when the save failed: the unsaved answers are kept, so the save can be tried again. */
+    onError?: () => void;
+};
+
 export function useSaveQuestionnaire(questionnaire: QuestionnaireSelector) {
     const { compositionRoot } = useAppContext();
     const snackbar = useSnackbar();
@@ -13,19 +20,21 @@ export function useSaveQuestionnaire(questionnaire: QuestionnaireSelector) {
 
     const saveQuestionnaire = useCallbackEffect(
         useCallback(
-            (disableLoading?: boolean) => {
-                if (disableLoading !== true) savingActions.enable();
+            (options?: SaveQuestionnaireOptions) => {
+                savingActions.enable();
 
                 return compositionRoot.questionnaires.saveResponse(questionnaire, questionsToSave).run(
                     () => {
                         savingActions.disable();
                         setQuestionsToSave([]);
                         snackbar.success("Questionnaire saved successfully");
+                        options?.onSuccess?.();
                     },
                     err => {
                         savingActions.disable();
                         console.error(err);
                         snackbar.error(err);
+                        options?.onError?.();
                     }
                 );
             },

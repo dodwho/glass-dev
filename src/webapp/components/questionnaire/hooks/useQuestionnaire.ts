@@ -32,7 +32,7 @@ export function useQuestionnaire(options: QuestionnarieFormProps) {
 
     const setAsCompleted = useCallbackEffect(
         React.useCallback(
-            (isCompleted: boolean, options: { onSuccess: () => void }) => {
+            (isCompleted: boolean, options: { onSuccess: () => void; onError?: () => void }) => {
                 savingActions.enable();
 
                 return compositionRoot.questionnaires.setAsCompleted(selector, isCompleted).run(
@@ -46,6 +46,7 @@ export function useQuestionnaire(options: QuestionnarieFormProps) {
                     err => {
                         savingActions.disable();
                         snackbar.error(err);
+                        options.onError?.();
                     }
                 );
             },
