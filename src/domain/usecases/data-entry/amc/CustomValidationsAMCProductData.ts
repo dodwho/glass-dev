@@ -49,7 +49,7 @@ export class CustomValidationsAMCProductData {
             return this.amcProductRepository
                 .getTrackedEntityProductIdsByOUAndPeriod(orgUnitId, period)
                 .flatMap(existingProductIds => {
-                    const duplicateProductIdsErrors = this.checkUniqueProductIds(teis, orgUnitId, existingProductIds);
+                    const duplicateProductIdsErrors = this.checkUniqueProductIds(teis, existingProductIds);
                     const attributeLevelErrors = this.checkTEIAttributeValidations(
                         teis,
                         orgUnitId,
@@ -71,51 +71,64 @@ export class CustomValidationsAMCProductData {
         });
     }
 
+    /**
+     * AMC product rows are unique by Product ID within the country and year of the upload (rule added in 8f0075ee;
+     * the recalculation also finds a product's events by this id).
+     *
+     * Comparison: leading and trailing spaces are ignored; case is NOT folded ("P1" and "p1" stay distinct products),
+     * because nothing in the AMC rules says they are the same.
+     * Output is deterministic: all "twice in the file" errors first, then all "already stored" errors, each ordered
+     * by the first file line of the id; `lines` are ascending file lines. A stored id that is not in the file is not
+     * reported, and neither are duplicates among the stored records themselves.
+     * Any error refuses the whole file: nothing of it is imported (ImportAMCProductLevelData).
+     *
+     * Limit: `existingProductIds` is read before the import and the import is a separate call, and DHIS2 offers no
+     * unique constraint or lock across the two. Two uploads that validate at the same time can both pass and both be
+     * imported. This check lowers the risk; it does not make uniqueness atomic. The upload-level rule (one upload per
+     * country and year) has the same limit.
+     */
     private checkUniqueProductIds(
         teis: TrackerTrackedEntity[],
-        orgUnitId: string,
         existingProductIds: string[]
     ): ConsistencyError[] {
-        //1. Product ids of tracked entities in file.
-        const fileProductIDs = teis.map(tei => {
-            const productId = tei.attributes?.find(attr => attr.attribute === AMR_GLASS_AMC_TEA_PRODUCT_ID);
+        const key = (productId: string | undefined) => (productId ?? "").trim();
 
-            if (productId) return { teiID: tei.trackedEntity, orgUnit: tei.orgUnit, productId: productId.value };
-            else return null;
-        });
-
-        //2. Product ids of existing tracked entities.
-        const existingProductIDs = existingProductIds.map(productId => {
-            return { teiID: "", orgUnit: orgUnitId, productId: productId };
-        });
-
-        const allProductIds = _([...fileProductIDs, ...existingProductIDs])
-            .compact()
-            .value();
-
-        const errors = _(allProductIds)
-            .groupBy("productId")
-            .map(duplicateProductIdGroup => {
-                if (
-                    duplicateProductIdGroup.length > 1 &&
-                    duplicateProductIdGroup.some(pg =>
-                        fileProductIDs.some(fileProduct => pg.teiID === fileProduct?.teiID)
-                    )
-                ) {
-                    return {
-                        error: i18n.t(`This Product ID already exists : ${duplicateProductIdGroup[0]?.productId}`),
-                        lines: _(duplicateProductIdGroup.map(product => (product.teiID ? parseInt(product.teiID) : "")))
-                            .compact()
-                            .value(),
-                        count: duplicateProductIdGroup.length,
-                    };
-                }
+        //1. Product ids of tracked entities in file, with their file line.
+        const fileRows = _(teis)
+            .map(tei => {
+                const productId = tei.attributes?.find(attr => attr.attribute === AMR_GLASS_AMC_TEA_PRODUCT_ID);
+                return productId ? { line: fileLine(tei), productId: key(productId.value) } : undefined;
             })
-            .flatMap()
             .compact()
+            .sortBy("line")
             .value();
+        const rowsById = _(fileRows).groupBy("productId").values().sortBy(rows => rows[0]?.line).value();
 
-        return errors;
+        //2. Product ids already stored for this country and year.
+        const stored = new Set(existingProductIds.map(key));
+
+        const repeatedInFile = rowsById
+            .filter(rows => rows.length > 1)
+            .map(rows => ({
+                error: i18n.t(`Product ID "${rows[0]?.productId}" appears more than once in the file`, {
+                    nsSeparator: false,
+                }),
+                lines: rows.map(row => row.line),
+                count: rows.length,
+            }));
+
+        const alreadyStored = rowsById
+            .filter(rows => stored.has(rows[0]?.productId ?? ""))
+            .map(rows => ({
+                error: i18n.t(
+                    `Product ID "${rows[0]?.productId}" is already stored for this country and year. Delete the earlier upload first, or remove these rows from the file`,
+                    { nsSeparator: false }
+                ),
+                lines: rows.map(row => row.line),
+                count: rows.length,
+            }));
+
+        return [...repeatedInFile, ...alreadyStored];
     }
 
     private checkTEIAttributeValidations(

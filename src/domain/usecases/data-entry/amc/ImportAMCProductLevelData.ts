@@ -150,6 +150,9 @@ export class ImportAMCProductLevelData {
                                         AMC_PRODUCT_REGISTER_PROGRAM_ID,
                                         allCountries
                                     ).flatMap(validationResults => {
+                                        // One blocking error (including a repeated or already stored Product ID) refuses
+                                        // the whole file; nothing is imported. The stored ids were read just before, so
+                                        // an upload running at the same time is not covered (see checkUniqueProductIds).
                                         if (validationResults.blockingErrors.length > 0) {
                                             const errorSummary: ImportSummary = {
                                                 status: "ERROR",

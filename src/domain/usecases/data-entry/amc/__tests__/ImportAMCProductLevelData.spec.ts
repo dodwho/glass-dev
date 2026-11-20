@@ -54,12 +54,14 @@ function setup(
         integrityErrors?: { error: string; count: number }[];
         productDelete?: ImportSummary;
         dataPackage?: DataPackage;
+        existingProductIds?: string[];
     } = {}
 ) {
     const {
         integrityErrors = [],
         productDelete = summary("SUCCESS", 3),
         dataPackage = { type: "trackerPrograms" } as never,
+        existingProductIds = [],
     } = options;
 
     vi.mocked(downloadIdsAndDeleteTrackedEntities).mockReset();
@@ -93,7 +95,7 @@ function setup(
         } as unknown as GlassATCRepository,
         {
             checkTeiIdIntegrityFromArrayBuffer: () => Future.success(integrityErrors),
-            getTrackedEntityProductIdsByOUAndPeriod: () => Future.success([]),
+            getTrackedEntityProductIdsByOUAndPeriod: () => Future.success(existingProductIds),
         } as unknown as AMCProductDataRepository,
         { deleteCalculatedSubstanceConsumptionDataById: deleteCalculated } as unknown as AMCSubstanceDataRepository
     );
@@ -178,6 +180,49 @@ describe("ImportAMCProductLevelData.importAMCProductFileAsBuffer", () => {
             ["", ["6"]],
             ["", ["9"]],
         ]);
+        rules.mockRestore();
+    });
+
+    // One duplicate refuses the whole file: the valid products next to it are not imported either (no partial batch).
+    // The duplicate check reads the stored ids, then the import is a separate call; DHIS2 gives no lock across the
+    // two, so this proves the refusal, not that two simultaneous uploads cannot both pass.
+    it("refuses the whole file, importing none of its valid products, when one product id is already stored", async () => {
+        const product = (id: string, line: number): TrackedEntityInstance => ({
+            program: { id: "program" },
+            id,
+            line,
+            orgUnit: { id: "orgUnit1" },
+            disabled: false,
+            attributeValues: [{ attribute: { id: AMR_GLASS_AMC_TEA_PRODUCT_ID, valueType: "TEXT" }, value: id }],
+            enrollment: { enrollmentDate: "2023-01-01", incidentDate: "2023-01-01" },
+            relationships: [],
+            geometry: { type: "none" },
+        });
+        const consumption = (tei: string) => ({
+            dataForm: "program",
+            orgUnit: "orgUnit1",
+            period: "2023",
+            trackedEntityInstance: tei,
+            dataValues: [{ dataElement: "quantity", value: "10" }],
+        });
+        const dataPackage: DataPackage = {
+            type: "trackerPrograms",
+            trackedEntityInstances: [product("P-NEW", 6), product("P-OLD", 7)],
+            dataEntries: [consumption("P-NEW"), consumption("P-OLD")],
+        };
+        const rules = vi
+            .spyOn(ProgramRuleValidationForBLEventProgram.prototype, "getValidatedTeisAndEvents")
+            .mockImplementation((_programId, _events, teis) =>
+                Future.success({ teis, blockingErrors: [], nonBlockingErrors: [] })
+            );
+        const { run, trackerImport } = setup({ dataPackage, existingProductIds: ["P-OLD"] });
+
+        const { data } = await run("CREATE_AND_UPDATE");
+
+        expect(data?.status).toBe("ERROR");
+        expect(data?.importCount).toMatchObject({ imported: 0, total: 0 });
+        expect(data?.blockingErrors).toMatchObject([{ lines: [7], count: 1 }]);
+        expect(trackerImport).not.toHaveBeenCalled();
         rules.mockRestore();
     });
 
