@@ -173,7 +173,7 @@ export async function getRowCountAndSelectDistinctFromCsv<T extends string[]>(
 
         // Same numbering as the import (LINE_NOTE), so the browser and the server name the same file lines.
         Papa.parse<Record<string, string>>(readable, {
-            worker: true,
+            worker: false, // WORKER_NOTE
             header: true,
             skipEmptyLines: false,
             beforeFirstChunk: text => {
@@ -223,6 +223,10 @@ export async function getRowCountAndSelectDistinctFromCsv<T extends string[]>(
         });
     });
 }
+
+// WORKER_NOTE: in the browser, PapaParse 5's `worker: true` posts the options to a Web Worker. A function option such
+// as beforeFirstChunk cannot be posted (DataCloneError), and the worker's parser handle throws "Not implemented." on
+// pause()/resume(). So the reads that use either run on the page. Node has no Web Worker and ignores the option.
 
 // LINE_NOTE: PapaParse is told to keep blank lines (skipEmptyLines: false) only so every record can be counted:
 // the file line of a record is its position + 1 (line 1 is the header). A blank line comes back as a record with
@@ -327,7 +331,7 @@ export async function parseCsvBlobInChunks<T>(
         };
 
         Papa.parse<Record<string, string>>(readable, {
-            worker: true,
+            worker: false, // WORKER_NOTE
             header: true,
             skipEmptyLines: false,
             beforeFirstChunk: text => {
