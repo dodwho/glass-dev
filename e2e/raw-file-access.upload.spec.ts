@@ -1,8 +1,14 @@
-/* B-01, raw uploaded files: one test file attached as the country user (AMC_Test_France, countryPort) must be stored
-   shared with the GLASS admin group and the AMC capture group only; a user who can only view AMC (the same account,
-   taken out of the capture group for the test) sees the uploads with the file name as plain text and no download.
-   Needs a build with B-01's hidden download (6c9856ee); that build keeps submissions in the DataStore, so opening the
-   test year adds a DataStore entry, removed at the end with the upload. No DHIS2 message is sent. */
+/* B-01, raw uploaded files, UI part only. One test file is attached as the country user (AMC_Test_France, countryPort);
+   a user who can only view AMC (the same account, taken out of the capture group for the test) sees the uploads with the
+   file name as plain text and no download. Needs a build with B-01's hidden download (6c9856ee); that build keeps
+   submissions in the DataStore, so opening the test year adds a DataStore entry, removed at the end with the upload.
+   No DHIS2 message is sent.
+
+   NOT TESTED HERE AS A PASS CONDITION: the server-side sharing of the raw file. B-01 sharing-at-create was removed from
+   1.7.0 (owner decision 20 Nov 2026) because DHIS2 2.41.10.1-widp-fork-1 on DEV ignores every tested creation-sharing
+   contract and stores new Documents public read-write. That is an UNRESOLVED EXISTING SECURITY RISK, not fixed by 1.7.0
+   and not a defect of this candidate. The original assertion is kept in the test.fixme below; the real sharing is only
+   printed as evidence. The hidden download is a UI hint, not access control. */
 import { expect, test } from "@playwright/test";
 import {
     attachFiles,
@@ -55,7 +61,7 @@ test.describe.serial("Raw file access (B-01, France, AMC)", () => {
         expect(await submissionEntities(france), "program submissions before").toEqual([]);
     });
 
-    test("a raw file is stored shared with the admin and AMC capture groups only", async ({ browser }) => {
+    test("a raw file is attached; its sharing is recorded, not asserted", async ({ browser }) => {
         const context = await browser.newContext({ baseURL: countryUrl, acceptDownloads: true });
         const messages = await recordMessages(context);
         const page = await context.newPage();
@@ -83,6 +89,15 @@ test.describe.serial("Raw file access (B-01, France, AMC)", () => {
         expect(messages, "messages the page tried to send").toEqual([]);
         await context.close();
     });
+
+    // The original Phase 1 expectation, kept as documentation of what is NOT achieved. It does not run.
+    test.fixme(
+        "UNRESOLVED EXISTING RISK: a raw file is stored shared with the admin and AMC capture groups only",
+        async () => {
+            const sharing = await documentSharing(upload?.values.document ?? "");
+            expect(sharing, "raw file sharing").toEqual(expectedRawFileSharing(amcCaptureGroup));
+        }
+    );
 
     test("a view-only user sees the rows and plain file names, with no download", async ({ browser }) => {
         const fileName = upload?.values.fileName ?? "";
