@@ -87,10 +87,7 @@ export class CustomValidationsAMCProductData {
      * imported. This check lowers the risk; it does not make uniqueness atomic. The upload-level rule (one upload per
      * country and year) has the same limit.
      */
-    private checkUniqueProductIds(
-        teis: TrackerTrackedEntity[],
-        existingProductIds: string[]
-    ): ConsistencyError[] {
+    private checkUniqueProductIds(teis: TrackerTrackedEntity[], existingProductIds: string[]): ConsistencyError[] {
         const key = (productId: string | undefined) => (productId ?? "").trim();
 
         //1. Product ids of tracked entities in file, with their file line.
@@ -102,7 +99,11 @@ export class CustomValidationsAMCProductData {
             .compact()
             .sortBy("line")
             .value();
-        const rowsById = _(fileRows).groupBy("productId").values().sortBy(rows => rows[0]?.line).value();
+        const rowsById = _(fileRows)
+            .groupBy("productId")
+            .values()
+            .sortBy(rows => rows[0]?.line)
+            .value();
 
         //2. Product ids already stored for this country and year.
         const stored = new Set(existingProductIds.map(key));
