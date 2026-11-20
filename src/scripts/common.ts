@@ -171,8 +171,8 @@ export function getEnvVars(): D2ApiArgs {
 }
 
 // Host plus first path segment: other instances (e.g. extranet.who.int/dhis2-demo-indiv) share the prod host.
-const PROD_INSTANCE = "extranet.who.int/dhis2-indiv";
-const PREPROD_INSTANCE = "portal-uat.who.int/dhis2-indiv";
+export const PROD_INSTANCE = "extranet.who.int/dhis2-indiv";
+export const PREPROD_INSTANCE = "portal-uat.who.int/dhis2-indiv";
 
 type TokenKind = "prod" | "preprod" | "training" | "generic";
 
