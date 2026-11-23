@@ -2,11 +2,10 @@ import React, { useCallback, useEffect, useRef } from "react";
 import { Button, CircularProgress } from "@material-ui/core";
 import i18n from "@eyeseetea/d2-ui-components/locales";
 import BackupIcon from "@material-ui/icons/Backup";
-import CloseIcon from "@material-ui/icons/Close";
 import { useSnackbar } from "@eyeseetea/d2-ui-components";
 import { Dropzone, DropzoneRef } from "../dropzone/Dropzone";
 import { FileRejection } from "react-dropzone";
-import { RemoveContainer, StyledRemoveButton } from "./UploadFiles";
+import { RemoveContainer, RemoveFileButton } from "./UploadFiles";
 import { useAppContext } from "../../contexts/app-context";
 import { useCurrentModuleContext } from "../../contexts/current-module-context";
 import { useCurrentOrgUnitContext } from "../../contexts/current-orgUnit-context";
@@ -14,6 +13,7 @@ import { EffectFn, useCallbackEffect } from "../../hooks/use-callback-effect";
 import { useCurrentPeriodContext } from "../../contexts/current-period-context";
 import { moduleProperties } from "../../../domain/utils/ModuleProperties";
 import { Maybe } from "../../../utils/ts-utils";
+import { Id } from "../../../domain/entities/Ref";
 import { useStoreUnlessAlreadyUploaded } from "./useStoreUnlessAlreadyUploaded";
 
 interface UploadPrimaryFileProps {
@@ -26,6 +26,7 @@ interface UploadPrimaryFileProps {
     isLoading: boolean;
     setIsLoading: React.Dispatch<React.SetStateAction<boolean>>;
     dataSubmissionId: string | undefined;
+    setPrimaryUploadId: (uploadId: Maybe<Id>) => void;
 }
 
 export const UploadPrimaryFile: React.FC<UploadPrimaryFileProps> = ({
@@ -38,6 +39,7 @@ export const UploadPrimaryFile: React.FC<UploadPrimaryFileProps> = ({
     isLoading,
     setIsLoading,
     dataSubmissionId,
+    setPrimaryUploadId,
 }) => {
     const { compositionRoot } = useAppContext();
 
@@ -112,7 +114,7 @@ export const UploadPrimaryFile: React.FC<UploadPrimaryFileProps> = ({
                                 };
                                 return compositionRoot.glassDocuments.upload({ file: uploadedPrimaryFile, data }).run(
                                     uploadId => {
-                                        localStorage.setItem("primaryUploadId", uploadId);
+                                        setPrimaryUploadId(uploadId);
                                         setIsLoading(false);
                                     },
                                     error => {
@@ -154,6 +156,7 @@ export const UploadPrimaryFile: React.FC<UploadPrimaryFileProps> = ({
             setIsLoading,
             setPrimaryFile,
             setPrimaryFileTotalRows,
+            setPrimaryUploadId,
             snackbar,
             storeUnlessAlreadyUploaded,
         ]
@@ -183,9 +186,7 @@ export const UploadPrimaryFile: React.FC<UploadPrimaryFileProps> = ({
             {primaryFile && (
                 <RemoveContainer>
                     {primaryFile?.name} - {primaryFile?.type}
-                    <StyledRemoveButton onClick={removePrimaryFile}>
-                        <CloseIcon />
-                    </StyledRemoveButton>
+                    <RemoveFileButton fileName={primaryFile.name} onRemove={removePrimaryFile} />
                 </RemoveContainer>
             )}
         </div>

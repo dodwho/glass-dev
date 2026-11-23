@@ -25,6 +25,8 @@ import {
     importWithImportedStatusFirst,
 } from "../../../domain/usecases/data-entry/amr/importWithImportedStatusFirst";
 import { uploadBatchMismatches } from "../../../domain/usecases/data-entry/amr/uploadBatchMismatches";
+import { Id } from "../../../domain/entities/Ref";
+import { Maybe } from "../../../utils/ts-utils";
 
 interface ConsistencyChecksProps {
     changeStep: (step: number) => void;
@@ -38,6 +40,9 @@ interface ConsistencyChecksProps {
     /** An AMC calculation started from this step is still running: Continue would start a second one. */
     isRunningCalculation: boolean;
     setIsRunningCalculation: (value: boolean) => void;
+    /** The uploads of this page's files: never read from browser storage, which every tab shares. */
+    primaryUploadId: Maybe<Id>;
+    secondaryUploadId?: Maybe<Id>;
 }
 
 export const ConsistencyChecks: React.FC<ConsistencyChecksProps> = ({
@@ -51,6 +56,8 @@ export const ConsistencyChecks: React.FC<ConsistencyChecksProps> = ({
     setSecondaryFileImportSummary,
     isRunningCalculation,
     setIsRunningCalculation,
+    primaryUploadId: pagePrimaryUploadId,
+    secondaryUploadId: pageSecondaryUploadId,
 }) => {
     const { compositionRoot, allCountries } = useAppContext();
     const { currentModuleAccess } = useCurrentModuleContext();
@@ -350,12 +357,14 @@ export const ConsistencyChecks: React.FC<ConsistencyChecksProps> = ({
 
     const continueClick = () => {
         if (primaryFile && moduleProperties.get(currentModuleAccess.moduleName)?.isDryRunReq) {
-            const primaryUploadId = localStorage.getItem("primaryUploadId");
-            const secondaryUploadId = secondaryFile ? localStorage.getItem("secondaryUploadId") : null;
-            if (!primaryUploadId) {
-                console.error("Real import not started: no primaryUploadId in localStorage");
+            const primaryUploadId = pagePrimaryUploadId ?? null;
+            const secondaryUploadId = secondaryFile ? pageSecondaryUploadId ?? null : null;
+            if (!primaryUploadId || (secondaryFile && !secondaryUploadId)) {
+                console.error("Real import not started: the page has no upload id for one of its files");
                 snackbar.error(
-                    i18n.t("The upload could not be started. Please reload the page and upload the files again.")
+                    i18n.t(
+                        "The upload could not be started. Please reload the page and upload the files again. If an upload of these files was already saved, delete it from the list of uploads first."
+                    )
                 );
                 return;
             }
@@ -380,6 +389,7 @@ export const ConsistencyChecks: React.FC<ConsistencyChecksProps> = ({
                                 currentOrgUnitAccess.orgUnitCode,
                                 false,
                                 "",
+                                primaryUploadId,
                                 allCountries
                             ),
                             importSecondaryFileSummary: secondaryFile
@@ -393,7 +403,8 @@ export const ConsistencyChecks: React.FC<ConsistencyChecksProps> = ({
                                       currentOrgUnitAccess.orgUnitName,
                                       currentOrgUnitAccess.orgUnitCode,
                                       false,
-                                      ""
+                                      "",
+                                      secondaryUploadId ?? undefined
                                   )
                                 : Future.success(undefined),
                         }),
@@ -451,11 +462,13 @@ export const ConsistencyChecks: React.FC<ConsistencyChecksProps> = ({
                 }, refuse);
         } else if (secondaryFile && moduleProperties.get(currentModuleAccess.moduleName)?.isExternalSecondaryFile) {
             // AMR - Individual: a SAMPLE file alone, stored in the AMR aggregate SAMPLE data set like an AMR one.
-            const secondaryUploadId = localStorage.getItem("secondaryUploadId");
+            const secondaryUploadId = pageSecondaryUploadId;
             if (!secondaryUploadId) {
-                console.error("Real import not started: no secondaryUploadId in localStorage");
+                console.error("Real import not started: the page has no upload id for the SAMPLE file");
                 snackbar.error(
-                    i18n.t("The upload could not be started. Please reload the page and upload the files again.")
+                    i18n.t(
+                        "The upload could not be started. Please reload the page and upload the files again. If an upload of these files was already saved, delete it from the list of uploads first."
+                    )
                 );
                 return;
             }
@@ -476,7 +489,8 @@ export const ConsistencyChecks: React.FC<ConsistencyChecksProps> = ({
                         currentOrgUnitAccess.orgUnitName,
                         currentOrgUnitAccess.orgUnitCode,
                         false,
-                        ""
+                        "",
+                        secondaryUploadId
                     ),
                 removeImportedValues: () =>
                     deleteFileValues(secondaryUploadId, secondaryFile, "secondary").mapError(logCleanupFailure),
@@ -514,8 +528,8 @@ export const ConsistencyChecks: React.FC<ConsistencyChecksProps> = ({
                     });
             }, showFailedImport);
         } else {
-            const primaryUploadId = primaryFile ? localStorage.getItem("primaryUploadId") : null;
-            const secondaryUploadId = secondaryFile ? localStorage.getItem("secondaryUploadId") : null;
+            const primaryUploadId = primaryFile ? pagePrimaryUploadId ?? null : null;
+            const secondaryUploadId = secondaryFile ? pageSecondaryUploadId ?? null : null;
             if (
                 moduleProperties.get(currentModuleAccess.moduleName)?.isCalculationRequired &&
                 (primaryUploadId || secondaryUploadId)

@@ -31,7 +31,14 @@ export type UploadContentState = {
     primaryFileTotalRows: Maybe<number>;
     setSecondaryFileTotalRows: React.Dispatch<React.SetStateAction<Maybe<number>>>;
     secondaryFileTotalRows: Maybe<number>;
+    primaryUploadId: Maybe<Id>;
+    setPrimaryUploadId: (uploadId: Maybe<Id>) => void;
+    secondaryUploadId: Maybe<Id>;
+    setSecondaryUploadId: (uploadId: Maybe<Id>) => void;
 };
+
+/** The ids of the files this page stored, and the country, module and period they were stored for. */
+type PageUploadIds = { key: string; primary?: Id; secondary?: Id };
 
 export function useUploadContent(): UploadContentState {
     const { compositionRoot, currentUser } = useAppContext();
@@ -55,6 +62,29 @@ export function useUploadContent(): UploadContentState {
     const [primaryFileTotalRows, setPrimaryFileTotalRows] = useState<number | undefined>(undefined);
     const [secondaryFileTotalRows, setSecondaryFileTotalRows] = useState<number | undefined>(undefined);
 
+    // The upload ids live in this page, never in browser storage: every tab shares that storage, so an id read from it
+    // may be another tab's upload. They are kept with the country, module and period they were stored for, so a
+    // switch on the same page never acts on the earlier selection's upload.
+    const uploadIdsKey = [orgUnitId, moduleId, currentPeriod].join("|");
+    const [uploadIds, setUploadIds] = useState<PageUploadIds>({ key: uploadIdsKey });
+    const pageUploadIds = uploadIds.key === uploadIdsKey ? uploadIds : undefined;
+    const primaryUploadId = pageUploadIds?.primary;
+    const secondaryUploadId = pageUploadIds?.secondary;
+
+    const setUploadId = useCallback(
+        (role: "primary" | "secondary", uploadId: Maybe<Id>) =>
+            setUploadIds(previous => ({
+                ...(previous.key === uploadIdsKey ? previous : { key: uploadIdsKey }),
+                [role]: uploadId,
+            })),
+        [uploadIdsKey]
+    );
+    const setPrimaryUploadId = useCallback((uploadId: Maybe<Id>) => setUploadId("primary", uploadId), [setUploadId]);
+    const setSecondaryUploadId = useCallback(
+        (uploadId: Maybe<Id>) => setUploadId("secondary", uploadId),
+        [setUploadId]
+    );
+
     const onSetSecondaryFile = useCallback((maybeFile: File | null) => {
         setSecondaryFile(maybeFile);
         setHasSecondaryFile(maybeFile ? true : false);
@@ -77,11 +107,10 @@ export function useUploadContent(): UploadContentState {
         (event: React.MouseEvent<HTMLButtonElement, MouseEvent>) => {
             event.preventDefault();
             setIsLoadingPrimary(true);
-            const primaryUploadId = localStorage.getItem("primaryUploadId");
             if (primaryUploadId) {
                 return deleteUpload(primaryUploadId).run(
                     () => {
-                        localStorage.removeItem("primaryUploadId");
+                        setPrimaryUploadId(undefined);
                         setPrimaryFile(null);
                         setIsLoadingPrimary(false);
                     },
@@ -96,18 +125,17 @@ export function useUploadContent(): UploadContentState {
                 setIsLoadingPrimary(false);
             }
         },
-        [deleteUpload]
+        [deleteUpload, primaryUploadId, setPrimaryUploadId]
     );
 
     const onRemoveSecondaryFile = useCallback(
         (event: React.MouseEvent<HTMLButtonElement, MouseEvent>) => {
             event.preventDefault();
             setIsLoadingSecondary(true);
-            const sampleUploadId = localStorage.getItem("secondaryUploadId");
-            if (sampleUploadId) {
-                return deleteUpload(sampleUploadId).run(
+            if (secondaryUploadId) {
+                return deleteUpload(secondaryUploadId).run(
                     () => {
-                        localStorage.removeItem("secondaryUploadId");
+                        setSecondaryUploadId(undefined);
                         onSetSecondaryFile(null);
                         setIsLoadingSecondary(false);
                     },
@@ -122,7 +150,7 @@ export function useUploadContent(): UploadContentState {
                 setIsLoadingSecondary(false);
             }
         },
-        [deleteUpload, onSetSecondaryFile]
+        [deleteUpload, onSetSecondaryFile, secondaryUploadId, setSecondaryUploadId]
     );
 
     const removePrimaryFile = useCallbackEffect(onRemovePrimaryFile);
@@ -149,5 +177,9 @@ export function useUploadContent(): UploadContentState {
         primaryFileTotalRows,
         setSecondaryFileTotalRows,
         secondaryFileTotalRows,
+        primaryUploadId,
+        setPrimaryUploadId,
+        secondaryUploadId,
+        setSecondaryUploadId,
     };
 }

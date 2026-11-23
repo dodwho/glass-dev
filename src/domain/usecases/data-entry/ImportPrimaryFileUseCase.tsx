@@ -22,6 +22,8 @@ import { GlassUploadsRepository } from "../../repositories/GlassUploadsRepositor
 import { InstanceRepository } from "../../repositories/InstanceRepository";
 import { GlassATCRepository } from "../../repositories/GlassATCRepository";
 import { EncryptionRepository } from "../../repositories/EncryptionRepository";
+import { Id } from "../../entities/Ref";
+import { Maybe } from "../../../utils/ts-utils";
 
 export class ImportPrimaryFileUseCase {
     constructor(
@@ -55,6 +57,8 @@ export class ImportPrimaryFileUseCase {
         countryCode: string,
         dryRun: boolean,
         eventListId: string | undefined,
+        // The upload this file belongs to, from the page that stored it (AMR aggregate files record no id list).
+        uploadId: Maybe<Id>,
         allCountries: Country[],
         calculatedEventListFileId?: string
     ): FutureData<ImportSummary> {
@@ -89,7 +93,8 @@ export class ImportPrimaryFileUseCase {
                     moduleName,
                     orgUnitId,
                     orgUnitName,
-                    period
+                    period,
+                    uploadId
                 );
             }
 
@@ -114,7 +119,8 @@ export class ImportPrimaryFileUseCase {
                         module.programs !== undefined ? module.programs.at(0) : undefined,
                         module.name,
                         module.customDataColumns ? module.customDataColumns : [],
-                        allCountries
+                        allCountries,
+                        uploadId
                     );
                 });
             }
@@ -141,6 +147,7 @@ export class ImportPrimaryFileUseCase {
                     orgUnitName,
                     moduleName,
                     period,
+                    uploadId,
                     allCountries,
                     calculatedEventListFileId
                 );

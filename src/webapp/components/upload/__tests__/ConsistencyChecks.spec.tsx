@@ -45,7 +45,14 @@ type Options = {
     isRunningCalculation?: boolean;
     /** AMR - Individual: a SAMPLE file alone, imported into the AMR aggregate SAMPLE data set. */
     sampleOnly?: { realImport: FutureData<ImportSummary>; withoutUploadId?: boolean };
+    /** The page has the RIS file but not its upload id. */
+    withoutRisUploadId?: boolean;
+    /** AMC: the step runs the consumption calculation on the product upload. */
+    amc?: boolean;
 };
+
+/** Another tab stored a file last: browser storage, shared by every tab, holds its id. */
+const OTHER_TAB_UPLOAD = "upload-other-tab";
 
 function renderStep(options: Options) {
     const {
@@ -57,6 +64,8 @@ function renderStep(options: Options) {
         recordBatchId = "DS1",
         isRunningCalculation = false,
         sampleOnly,
+        withoutRisUploadId = false,
+        amc = false,
     } = options;
     /** What happened, in order: "import-sample", "delete-sample", "save-errors" and "status:<upload>:<status>". */
     const events: string[] = [];
@@ -75,14 +84,17 @@ function renderStep(options: Options) {
         return Future.success<ImportSummary, string>(summary());
     });
     const changeStep = vi.fn();
+    const secondaryFile = vi.fn((..._args: unknown[]) => {
+        events.push("import-sample");
+        return sampleOnly ? sampleOnly.realImport : Future.success(secondaryRealImport);
+    });
+    const consumptionDataProductLevel = vi.fn((..._args: unknown[]) => Future.success(summary()));
     const context = {
         compositionRoot: {
+            calculations: { consumptionDataProductLevel },
             fileSubmission: {
                 primaryFile,
-                secondaryFile: () => {
-                    events.push("import-sample");
-                    return sampleOnly ? sampleOnly.realImport : Future.success(secondaryRealImport);
-                },
+                secondaryFile,
                 deletePrimaryFile,
                 deleteSecondaryFile,
             },
@@ -101,7 +113,7 @@ function renderStep(options: Options) {
         currentModuleAccess: {
             ...defaultModuleContextState.currentModuleAccess,
             moduleId: "AVnpk4xiXGG",
-            moduleName: sampleOnly ? "AMR - Individual" : "AMR",
+            moduleName: amc ? "AMC" : sampleOnly ? "AMR - Individual" : "AMR",
         },
     };
 
@@ -120,15 +132,16 @@ function renderStep(options: Options) {
                 setSecondaryFileImportSummary={setSecondarySummary}
                 isRunningCalculation={isRunningCalculation}
                 setIsRunningCalculation={() => {}}
+                primaryUploadId={sampleOnly || withoutRisUploadId ? undefined : "upload-1"}
+                secondaryUploadId={
+                    secondaryRealImport || (sampleOnly && !sampleOnly.withoutUploadId) ? "upload-2" : undefined
+                }
             />
         );
     };
 
-    if (sampleOnly) localStorage.removeItem("primaryUploadId");
-    else localStorage.setItem("primaryUploadId", "upload-1");
-    if (secondaryRealImport || (sampleOnly && !sampleOnly.withoutUploadId))
-        localStorage.setItem("secondaryUploadId", "upload-2");
-    else localStorage.removeItem("secondaryUploadId");
+    localStorage.setItem("primaryUploadId", OTHER_TAB_UPLOAD);
+    localStorage.setItem("secondaryUploadId", OTHER_TAB_UPLOAD);
     render(
         <AppContext.Provider value={context}>
             <CurrentModuleContext.Provider value={moduleContext}>
@@ -140,6 +153,8 @@ function renderStep(options: Options) {
     return {
         continueButton,
         primaryFile,
+        secondaryFile,
+        consumptionDataProductLevel,
         setStatus,
         saveImportSummaryErrorsOfFiles,
         deletePrimaryFile,
@@ -299,6 +314,62 @@ describe("ConsistencyChecks (consistency checks step)", () => {
  * applies as for the AMR aggregate import above: the upload must say IMPORTED before the first value is written, or a
  * stopped import leaves values that no delete removes (3A-04).
  */
+describe("ConsistencyChecks: only this page's uploads (B-05)", () => {
+    beforeEach(() => {
+        snackbar.error.mockReset();
+    });
+    afterEach(() => localStorage.clear());
+
+    it("imports, saves the errors and sets the status of this page's RIS and SAMPLE uploads, never another tab's", async () => {
+        const { continueButton, primaryFile, secondaryFile, saveImportSummaryErrorsOfFiles, changeStep, events } =
+            renderStep({ dryRunSummary: summary(), secondaryRealImport: summary() });
+
+        await userEvent.click(continueButton());
+
+        await waitFor(() => expect(changeStep).toHaveBeenCalledWith(3));
+        // Arguments: ..., dry run, event list id, upload id
+        expect(primaryFile.mock.calls[0]?.[10]).toBe("upload-1");
+        expect(secondaryFile.mock.calls[0]?.[10]).toBe("upload-2");
+        expect(saveImportSummaryErrorsOfFiles).toHaveBeenCalledWith(
+            expect.objectContaining({ primaryUploadId: "upload-1", secondaryUploadId: "upload-2" })
+        );
+        expect(events).toContain("status:upload-1:VALIDATED");
+        expect(events).toContain("status:upload-2:VALIDATED");
+        expect(events.filter(event => event.includes(OTHER_TAB_UPLOAD))).toEqual([]);
+    });
+
+    it("refuses, and writes nothing, when the page has no RIS upload id, even with another tab's id stored", async () => {
+        const { continueButton, primaryFile, setStatus, changeStep } = renderStep({
+            dryRunSummary: summary(),
+            withoutRisUploadId: true,
+        });
+
+        await userEvent.click(continueButton());
+
+        await waitFor(() =>
+            expect(snackbar.error).toHaveBeenCalledWith(
+                expect.stringMatching(/could not be started.*reload the page.*delete it from the list of uploads/)
+            )
+        );
+        expect(primaryFile).not.toHaveBeenCalled();
+        expect(setStatus).not.toHaveBeenCalled();
+        expect(changeStep).not.toHaveBeenCalled();
+    });
+
+    it("AMC: runs the consumption calculation on this page's product upload and sets its status", async () => {
+        const { continueButton, consumptionDataProductLevel, setStatus } = renderStep({
+            dryRunSummary: summary(),
+            amc: true,
+        });
+
+        await userEvent.click(continueButton());
+
+        await waitFor(() => expect(setStatus).toHaveBeenCalled());
+        expect(consumptionDataProductLevel.mock.calls[0]?.[3]).toBe("upload-1");
+        expect(setStatus.mock.calls).toEqual([[{ id: "upload-1", status: "VALIDATED" }]]);
+    });
+});
+
 describe("ConsistencyChecks (AMR - Individual SAMPLE file)", () => {
     beforeEach(() => {
         snackbar.error.mockReset();
@@ -426,7 +497,11 @@ describe("ConsistencyChecks (AMR - Individual SAMPLE file)", () => {
 
         await userEvent.click(continueButton());
 
-        await waitFor(() => expect(snackbar.error).toHaveBeenCalledWith(expect.stringMatching(/could not be started/)));
+        await waitFor(() =>
+            expect(snackbar.error).toHaveBeenCalledWith(
+                expect.stringMatching(/could not be started.*reload the page.*delete it from the list of uploads/)
+            )
+        );
         expect(events).toEqual([]);
         expect(changeStep).not.toHaveBeenCalled();
     });

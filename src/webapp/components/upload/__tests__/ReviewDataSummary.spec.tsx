@@ -44,6 +44,8 @@ function renderStep(options: {
     importSummary: ImportSummary;
     secondaryImportSummary?: ImportSummary;
     uploadStatus: GlassUploadsStatus;
+    /** The page has the file but not its upload id. */
+    withoutUploadId?: boolean;
 }) {
     const setStatus = vi.fn((_params: { id: string; status: GlassUploadsStatus }) => Future.success(undefined));
     const changeStep = vi.fn();
@@ -70,7 +72,9 @@ function renderStep(options: {
         },
     };
 
-    localStorage.setItem("primaryUploadId", "upload-1");
+    // Another tab stored a file last: browser storage, shared by every tab, holds its id.
+    localStorage.setItem("primaryUploadId", "upload-other-tab");
+    localStorage.setItem("secondaryUploadId", "upload-other-tab");
     render(
         <AppContext.Provider value={context}>
             <CurrentModuleContext.Provider value={moduleContext}>
@@ -80,6 +84,7 @@ function renderStep(options: {
                     secondaryFileImportSummary={options.secondaryImportSummary}
                     isRunningCalculation={false}
                     primaryFile={new File(["x"], "file.csv")}
+                    primaryUploadId={options.withoutUploadId ? undefined : "upload-1"}
                 />
             </CurrentModuleContext.Provider>
         </AppContext.Provider>
@@ -93,6 +98,23 @@ const blockingError = { error: "Validation rule 'R1' violated", count: 2, lines:
 describe("ReviewDataSummary (summary step)", () => {
     beforeEach(() => {
         snackbar.error.mockReset();
+    });
+    afterEach(() => localStorage.clear());
+
+    // B-05: the id came from browser storage, which every tab shares, so another tab's upload could be completed.
+    it("without this page's upload id, completes no upload, says so, and stays on the step", async () => {
+        const { continueButton, setStatus, changeStep } = renderStep({
+            importSummary: summary(),
+            uploadStatus: "VALIDATED",
+            withoutUploadId: true,
+        });
+
+        await userEvent.click(continueButton());
+
+        await waitFor(() => expect(snackbar.error).toHaveBeenCalled());
+        expect(snackbar.error.mock.calls[0]?.[0]).toMatch(/reload the page.*delete it from the list of uploads/);
+        expect(setStatus).not.toHaveBeenCalled();
+        expect(changeStep).not.toHaveBeenCalled();
     });
 
     it("shows the errors DHIS2 reported after saving, says the data was saved, and disables Continue", () => {

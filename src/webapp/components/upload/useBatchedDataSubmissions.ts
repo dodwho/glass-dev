@@ -18,11 +18,23 @@ type UsePreviousDataSubmissionsProps = {
     uploadFileType: Maybe<string>;
     currentPeriod: string;
     orgUnitId: string;
+    /** The uploads of this page's files: never read from browser storage, which every tab shares. */
+    primaryUploadId: Maybe<string>;
+    secondaryUploadId: Maybe<string>;
 };
 
 export function useBatchedDataSubmissions(props: UsePreviousDataSubmissionsProps) {
-    const { currentModuleProperties, batchId, setBatchId, uploadFileType, currentPeriod, orgUnitId, setLoading } =
-        props;
+    const {
+        currentModuleProperties,
+        batchId,
+        setBatchId,
+        uploadFileType,
+        currentPeriod,
+        orgUnitId,
+        setLoading,
+        primaryUploadId,
+        secondaryUploadId,
+    } = props;
 
     const { compositionRoot } = useAppContext();
     const snackbar = useSnackbar();
@@ -82,8 +94,6 @@ export function useBatchedDataSubmissions(props: UsePreviousDataSubmissionsProps
         async (event: React.ChangeEvent<{ value: unknown }>) => {
             const previousBatchId = batchId;
             const newBatchId = event.target.value as string;
-            const primaryUploadId = localStorage.getItem("primaryUploadId");
-            const secondaryUploadId = localStorage.getItem("secondaryUploadId");
             setBatchId(newBatchId);
 
             const upload = (id: string) => compositionRoot.glassUploads.setBatchId({ id, batchId: newBatchId });
@@ -107,7 +117,7 @@ export function useBatchedDataSubmissions(props: UsePreviousDataSubmissionsProps
                 upload(secondaryUploadId).run(() => setLoading(false), showError);
             }
         },
-        [batchId, compositionRoot.glassUploads, setLoading, setBatchId, snackbar]
+        [batchId, compositionRoot.glassUploads, primaryUploadId, secondaryUploadId, setLoading, setBatchId, snackbar]
     );
 
     useEffect(() => {

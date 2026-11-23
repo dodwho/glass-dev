@@ -1,4 +1,4 @@
-import React, { useEffect } from "react";
+import React from "react";
 import styled from "styled-components";
 import i18n from "@eyeseetea/d2-ui-components/locales";
 import { CompleteButtons } from "./CompleteButtons";
@@ -8,11 +8,6 @@ import { useCurrentPeriodContext } from "../../contexts/current-period-context";
 export const Completed: React.FC = () => {
     const { currentOrgUnitAccess } = useCurrentOrgUnitContext();
     const { currentPeriod } = useCurrentPeriodContext();
-    useEffect(() => {
-        localStorage.removeItem("primaryUploadId");
-        localStorage.removeItem("secondaryUploadId");
-    }, []);
-
     return (
         <ContentWrapper>
             <p className="intro">{i18n.t("Thank you! your data for now is uploaded in our system")}</p>

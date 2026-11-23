@@ -31,6 +31,8 @@ import { EGASP_PROGRAM_ID } from "../../entities/GlassMetadataReferences";
 import { getPatientIdEncryptor, PatientIdEncryptor } from "./egasp/patientIdEncryptor";
 import { EncryptionData } from "../../entities/EncryptionData";
 import { ATC_VERSION_DATA_ELEMENT_ID } from "../../entities/GlassMetadataReferences";
+import { Maybe } from "../../../utils/ts-utils";
+import { noUploadIdMessage, refuseImportWithoutUploadId } from "./utils/requireUploadId";
 
 export { ATC_VERSION_DATA_ELEMENT_ID };
 
@@ -55,10 +57,12 @@ export class ImportBLTemplateEventProgram {
         orgUnitName: string,
         period: string,
         programId: string,
-        uploadIdLocalStorageName: string,
+        uploadId: Maybe<Id>,
         calculatedEventListFileId?: string,
         encryptionData?: EncryptionData
     ): FutureData<ImportSummary> {
+        if (action === "CREATE_AND_UPDATE" && !uploadId) return Future.error(noUploadIdMessage());
+
         return this.excelRepository.loadTemplate(file, programId).flatMap(_templateId => {
             const template = _.values(templates)
                 .map(TemplateClass => new TemplateClass())
@@ -133,8 +137,8 @@ export class ImportBLTemplateEventProgram {
                                                             eventIdLineNoMap,
                                                         }
                                                     ).flatMap(summary => {
-                                                        return uploadIdListFileAndSave(
-                                                            uploadIdLocalStorageName,
+                                                        return uploadIdListFileAndSaveWithUploadId(
+                                                            uploadId,
                                                             summary,
                                                             moduleName,
                                                             this.glassDocumentsRepository,
@@ -161,9 +165,8 @@ export class ImportBLTemplateEventProgram {
         });
     }
 
-    // Node-friendly variant of import(): reads the template from an ArrayBuffer (no File object)
-    // and takes the upload id directly instead of a localStorage key. Behaviour is otherwise
-    // identical to import(); kept separate so the browser/UI path is completely unchanged.
+    // Node-friendly variant of import(): reads the template from an ArrayBuffer (no File object).
+    // Behaviour is otherwise identical to import(); kept separate so the browser/UI path is unchanged.
     // NOTICE: keep the import/validation logic in sync with import() above.
     public importAsBuffer(
         fileArrayBuffer: ArrayBuffer,
@@ -178,6 +181,9 @@ export class ImportBLTemplateEventProgram {
         calculatedEventListFileId?: string,
         encryptionData?: EncryptionData
     ): FutureData<ImportSummary> {
+        const refused = refuseImportWithoutUploadId("importAsBuffer", action, uploadId);
+        if (refused) return refused;
+
         return this.excelRepository.loadTemplateFromArrayBuffer(fileArrayBuffer, programId).flatMap(_templateId => {
             const template = _.values(templates)
                 .map(TemplateClass => new TemplateClass())
@@ -455,41 +461,15 @@ export class ImportBLTemplateEventProgram {
     }
 }
 
-// Node-friendly variant of uploadIdListFileAndSave that receives the upload id directly instead
-// of reading it from localStorage (which does not exist in Node). Behaviour is otherwise identical.
+// Saves the ids of the imported events or tracked entities on the given upload, so they can be found and deleted.
 export const uploadIdListFileAndSaveWithUploadId = (
-    uploadId: string,
+    uploadId: Maybe<Id>,
     summary: ImportSummaryWithEventIdList,
     moduleName: string,
     glassDocumentsRepository: GlassDocumentsRepository,
     glassUploadsRepository: GlassUploadsRepository
 ): FutureData<ImportSummary> => {
     if (summary.eventIdList.length > 0 && uploadId) {
-        const eventListBlob = new Blob([JSON.stringify(summary.eventIdList)], {
-            type: "text/plain",
-        });
-        const eventIdListFile = new File([eventListBlob], `${uploadId}_eventIdsFile`);
-        return glassDocumentsRepository.save(eventIdListFile, moduleName).flatMap(fileId => {
-            return glassUploadsRepository.setEventListFileId(uploadId, fileId).flatMap(() => {
-                return Future.success(summary.importSummary);
-            });
-        });
-    } else {
-        return Future.success(summary.importSummary);
-    }
-};
-
-export const uploadIdListFileAndSave = (
-    uploadIdLocalStorageName: string,
-    summary: ImportSummaryWithEventIdList,
-    moduleName: string,
-    glassDocumentsRepository: GlassDocumentsRepository,
-    glassUploadsRepository: GlassUploadsRepository
-): FutureData<ImportSummary> => {
-    const uploadId = localStorage.getItem(uploadIdLocalStorageName);
-    if (summary.eventIdList.length > 0 && uploadId) {
-        //Events were imported successfully, so create and uplaod a file with event ids
-        // and associate it with the upload datastore object
         const eventListBlob = new Blob([JSON.stringify(summary.eventIdList)], {
             type: "text/plain",
         });

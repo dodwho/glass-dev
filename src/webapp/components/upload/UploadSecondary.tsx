@@ -3,11 +3,10 @@ import { Button, CircularProgress } from "@material-ui/core";
 import styled from "styled-components";
 import i18n from "@eyeseetea/d2-ui-components/locales";
 import BackupIcon from "@material-ui/icons/Backup";
-import CloseIcon from "@material-ui/icons/Close";
 import { FileRejection } from "react-dropzone";
 import { Dropzone, DropzoneRef } from "../dropzone/Dropzone";
 import { useSnackbar } from "@eyeseetea/d2-ui-components";
-import { RemoveContainer, StyledRemoveButton } from "./UploadFiles";
+import { RemoveContainer, RemoveFileButton } from "./UploadFiles";
 import { useAppContext } from "../../contexts/app-context";
 import { useCurrentModuleContext } from "../../contexts/current-module-context";
 import { useCurrentOrgUnitContext } from "../../contexts/current-orgUnit-context";
@@ -15,6 +14,7 @@ import { EffectFn, useCallbackEffect } from "../../hooks/use-callback-effect";
 import { useCurrentPeriodContext } from "../../contexts/current-period-context";
 import { moduleProperties } from "../../../domain/utils/ModuleProperties";
 import { Maybe } from "../../../utils/ts-utils";
+import { Id } from "../../../domain/entities/Ref";
 import { useStoreUnlessAlreadyUploaded } from "./useStoreUnlessAlreadyUploaded";
 
 interface UploadSecondaryProps {
@@ -28,6 +28,7 @@ interface UploadSecondaryProps {
     isLoading: boolean;
     setIsLoading: React.Dispatch<React.SetStateAction<boolean>>;
     dataSubmissionId: string | undefined;
+    setSecondaryUploadId: (uploadId: Maybe<Id>) => void;
 }
 
 export const UploadSecondary: React.FC<UploadSecondaryProps> = ({
@@ -41,6 +42,7 @@ export const UploadSecondary: React.FC<UploadSecondaryProps> = ({
     isLoading,
     setIsLoading,
     dataSubmissionId,
+    setSecondaryUploadId,
 }) => {
     const { compositionRoot } = useAppContext();
 
@@ -104,7 +106,7 @@ export const UploadSecondary: React.FC<UploadSecondaryProps> = ({
                                     };
                                     return compositionRoot.glassDocuments.upload({ file: uploadedSample, data }).run(
                                         uploadId => {
-                                            localStorage.setItem("secondaryUploadId", uploadId);
+                                            setSecondaryUploadId(uploadId);
                                             setIsLoading(false);
                                             setHasSecondaryFile(true);
                                         },
@@ -154,6 +156,7 @@ export const UploadSecondary: React.FC<UploadSecondaryProps> = ({
             setIsLoading,
             setSecondaryFile,
             setSecondaryFileTotalRows,
+            setSecondaryUploadId,
             snackbar,
             storeUnlessAlreadyUploaded,
         ]
@@ -186,9 +189,7 @@ export const UploadSecondary: React.FC<UploadSecondaryProps> = ({
             {secondaryFile && (
                 <RemoveContainer>
                     {secondaryFile?.name} - {secondaryFile?.type}
-                    <StyledRemoveButton onClick={removeSecondaryFile}>
-                        <CloseIcon />
-                    </StyledRemoveButton>
+                    <RemoveFileButton fileName={secondaryFile.name} onRemove={removeSecondaryFile} />
                 </RemoveContainer>
             )}
         </ContentWrapper>

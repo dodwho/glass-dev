@@ -8,7 +8,7 @@ import { UploadFiles } from "./UploadFiles";
 import { ReviewDataSummary } from "./ReviewDataSummary";
 import { Completed } from "./Completed";
 import { ImportSummary } from "../../../domain/entities/data-entry/ImportSummary";
-import { useUploadContent } from "./useUploadContent";
+import { UploadContentState, useUploadContent } from "./useUploadContent";
 import { useSnackbar } from "@eyeseetea/d2-ui-components";
 import { EffectFn } from "../../hooks/use-callback-effect";
 import { Maybe } from "../../../utils/ts-utils";
@@ -40,6 +40,10 @@ export const UploadContent: React.FC<UploadContentProps> = ({ resetWizard, setRe
         primaryFileTotalRows,
         setSecondaryFileTotalRows,
         secondaryFileTotalRows,
+        primaryUploadId,
+        setPrimaryUploadId,
+        secondaryUploadId,
+        setSecondaryUploadId,
     } = useUploadContent();
     const snackbar = useSnackbar();
     // Here, not in ConsistencyChecks: the calculation goes on after that step unmounts (review D2).
@@ -67,11 +71,13 @@ export const UploadContent: React.FC<UploadContentProps> = ({ resetWizard, setRe
             setBatchId("");
             setPrimaryFile(null);
             setSecondaryFile(null);
+            setPrimaryUploadId(undefined);
+            setSecondaryUploadId(undefined);
             setPrimaryFileImportSummary(undefined);
             setSecondaryImportSummary(undefined);
             setResetWizard(false);
         }
-    }, [resetWizard, setPrimaryFile, setResetWizard, setSecondaryFile]);
+    }, [resetWizard, setPrimaryFile, setResetWizard, setSecondaryFile, setPrimaryUploadId, setSecondaryUploadId]);
 
     useEffect(() => {
         if (errorMessage) {
@@ -115,7 +121,8 @@ export const UploadContent: React.FC<UploadContentProps> = ({ resetWizard, setRe
                     setPrimaryFileTotalRows,
                     primaryFileTotalRows,
                     setSecondaryFileTotalRows,
-                    secondaryFileTotalRows
+                    secondaryFileTotalRows,
+                    { primaryUploadId, setPrimaryUploadId, secondaryUploadId, setSecondaryUploadId }
                 )}
         </ContentWrapper>
     );
@@ -148,7 +155,11 @@ const renderStep = (
     setPrimaryFileTotalRows: React.Dispatch<React.SetStateAction<Maybe<number>>>,
     primaryFileTotalRows: Maybe<number>,
     setSecondaryFileTotalRows: React.Dispatch<React.SetStateAction<Maybe<number>>>,
-    secondaryFileTotalRows: Maybe<number>
+    secondaryFileTotalRows: Maybe<number>,
+    uploadIds: Pick<
+        UploadContentState,
+        "primaryUploadId" | "setPrimaryUploadId" | "secondaryUploadId" | "setSecondaryUploadId"
+    >
 ) => {
     switch (step) {
         case 1:
@@ -176,6 +187,7 @@ const renderStep = (
                     primaryFileTotalRows={primaryFileTotalRows}
                     setSecondaryFileTotalRows={setSecondaryFileTotalRows}
                     secondaryFileTotalRows={secondaryFileTotalRows}
+                    {...uploadIds}
                 />
             );
         case 2:
@@ -192,6 +204,8 @@ const renderStep = (
                         setSecondaryFileImportSummary={setSecondaryFileImportSummary}
                         isRunningCalculation={isRunningCalculation}
                         setIsRunningCalculation={setIsRunningCalculation}
+                        primaryUploadId={uploadIds.primaryUploadId}
+                        secondaryUploadId={uploadIds.secondaryUploadId}
                     />
                 </>
             );
@@ -204,6 +218,8 @@ const renderStep = (
                     isRunningCalculation={isRunningCalculation}
                     primaryFile={primaryFile}
                     secondaryFile={secondaryFile}
+                    primaryUploadId={uploadIds.primaryUploadId}
+                    secondaryUploadId={uploadIds.secondaryUploadId}
                 />
             );
         case 4:

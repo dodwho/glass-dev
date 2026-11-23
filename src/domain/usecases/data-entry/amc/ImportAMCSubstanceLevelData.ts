@@ -14,6 +14,8 @@ import {
     AMC_CALCULATED_CONSUMPTION_DATA_PROGRAM_ID as AMC_SUBSTANCE_CALCULATED_CONSUMPTION_PROGRAM_ID,
     AMC_RAW_SUBSTANCE_CONSUMPTION_PROGRAM_ID,
 } from "../../../entities/data-entry/amc/amcProgramIds";
+import { Id } from "../../../entities/Ref";
+import { Maybe } from "../../../../utils/ts-utils";
 
 // Re-exported for existing importers; the values live in amcProgramIds.
 export { AMC_RAW_SUBSTANCE_CONSUMPTION_PROGRAM_ID, AMC_SUBSTANCE_CALCULATED_CONSUMPTION_PROGRAM_ID };
@@ -38,6 +40,7 @@ export class ImportAMCSubstanceLevelData {
         orgUnitId: string,
         orgUnitName: string,
         period: string,
+        uploadId: Maybe<Id>,
         calculatedEventListFileId?: string
     ): FutureData<ImportSummary> {
         const importBLTemplateEventProgram = new ImportBLTemplateEventProgram(
@@ -60,13 +63,13 @@ export class ImportAMCSubstanceLevelData {
             orgUnitName,
             period,
             AMC_RAW_SUBSTANCE_CONSUMPTION_PROGRAM_ID,
-            "secondaryUploadId",
+            uploadId,
             calculatedEventListFileId
         );
     }
 
-    // Node-friendly variant of import(): reads the file from an ArrayBuffer and takes the upload id
-    // directly (no File object, no localStorage). Mirrors ImportAMCProductLevelData's AsBuffer method.
+    // Node-friendly variant of import(): reads the file from an ArrayBuffer (no File object).
+    // Mirrors ImportAMCProductLevelData's AsBuffer method.
     public importAsBuffer(
         fileArrayBuffer: ArrayBuffer,
         action: ImportStrategy,

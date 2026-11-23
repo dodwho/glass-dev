@@ -87,7 +87,8 @@ function setup(rows: CustomDataColumns[], lines: number[], rejectImport = false)
                 undefined,
                 "AMR - Individual",
                 [],
-                []
+                [],
+                "upload0001"
             )
             .runAsync();
 
