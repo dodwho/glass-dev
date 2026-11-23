@@ -69,6 +69,8 @@ type Setup = {
     toCreate?: RawSubstanceConsumptionCalculated[];
     importStatus?: TrackerImportResult["status"];
     program?: ProductRegisterProgramMetadata;
+    /** Raw substance-level rows (a substance file) stored for the same org unit and period. */
+    rawSubstances?: unknown[];
 };
 
 function setup(options: Setup = {}) {
@@ -79,6 +81,7 @@ function setup(options: Setup = {}) {
         toCreate = [],
         importStatus = "OK",
         program = metadata,
+        rawSubstances = [],
     } = options;
 
     vi.mocked(getConsumptionDataProductLevel).mockReset();
@@ -111,6 +114,7 @@ function setup(options: Setup = {}) {
         } as unknown as AMCProductDataRepository,
         {
             getAllCalculatedSubstanceConsumptionDataByByPeriod: getCalculatedSubstances,
+            getAllRawSubstanceConsumptionDataByByPeriod: () => Future.success(rawSubstances),
         } as unknown as AMCSubstanceDataRepository
     );
     const run = (allowCreationIfNotExist: boolean) =>
@@ -257,6 +261,33 @@ describe("RecalculateConsumptionDataProductLevelForAllUseCase.calculateByOrgUnit
             await run(true);
 
             expect(vi.mocked(updateRecalculatedConsumptionData)).not.toHaveBeenCalled();
+        });
+    });
+
+    // W4 (B-06): both levels write into the same calculated consumption program. The product pass runs first and
+    // treated a substance file's calculated rows as its own stale rows, deleting them.
+    describe("for a country-year that also holds a substance file", () => {
+        it.each([
+            ["with --calculate", true],
+            ["without --calculate", false],
+        ])(
+            "asks the substance-level update to keep the events it did not match (%s)",
+            async (_label, allowCreation) => {
+                const { run } = setup({ rawSubstances: [{ atc_manual: "J01CA04" }] });
+
+                await run(allowCreation);
+
+                expect(vi.mocked(updateRecalculatedConsumptionData)).toHaveBeenCalledTimes(1);
+                expect(vi.mocked(updateRecalculatedConsumptionData).mock.calls[0]?.[8]).toBe(true);
+            }
+        );
+
+        it("lets it delete them, as before, when there is no substance file", async () => {
+            const { run } = setup({ rawSubstances: [] });
+
+            await run(true);
+
+            expect(vi.mocked(updateRecalculatedConsumptionData).mock.calls[0]?.[8]).toBeFalsy();
         });
     });
 
