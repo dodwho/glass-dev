@@ -1,3 +1,4 @@
+import { AmcRecalculationRequestState } from "../entities/data-entry/amc/AmcRecalculationRequest";
 import { FutureData } from "../entities/Future";
 import {
     ATCVersionKey,
@@ -14,7 +15,8 @@ export interface GlassATCRepository {
     getCurrentAtcVersion(): FutureData<GlassAtcVersionData>;
     getListOfAtcVersionsByKeys(atcVersionKeys: string[]): FutureData<ListGlassATCVersions>;
     getRecalculateDataInfo(): FutureData<GlassATCRecalculateDataInfo | undefined>;
-    disableRecalculations(): FutureData<void>;
+    /** Closes the given request only if it is still the stored one (read-then-write: no compare-and-set). */
+    closeRecalculationRequest(startedFrom: GlassATCRecalculateDataInfo): FutureData<AmcRecalculationRequestState>;
     getLastAtcVersionKeyYear(year: string): FutureData<ATCVersionKey>;
     getListOfLastAtcVersionsKeysByYears(years: string[]): FutureData<ListGlassATCLastVersionKeysByYear>;
     getCurrentAtcVersionKey(): FutureData<ATCVersionKey>;

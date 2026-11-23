@@ -81,7 +81,15 @@ $ yarn start-amc-recalculate --url "http[s]://HOST:PORT" --auth USERNAME:PASSWOR
 ```
 
 `cliAMC.ts` is the scheduled entry point: it only does work when the DataStore key
-`glass/amc-recalculation` has `recalculate: true`, and clears the flag when it finishes.
+`glass/amc-recalculation` has `recalculate: true`, and clears the flag when it finishes. Between
+pairs it re-reads the key: if the request was cancelled, or a new one was saved, it stops and leaves
+the stored request alone (a new request is picked up by the next run). With `--state-dir DIR` it
+keeps a checkpoint per request in `DIR`, so a run that was killed or had failed pairs resumes that
+request instead of starting over.
+
+Run one `cliAMC` at a time (for example `flock -n` in the cron line): the DataStore has no
+compare-and-set, so the code cannot stop two overlapping runs. Clearing the flag is still a read
+followed by a write: a request saved in the moment between the two is overwritten.
 
 ### Running a recalculation from a local machine
 
@@ -121,7 +129,8 @@ Flags:
   hold data, while omitting Kosovo (`NEPywTBN52g`), which has ~20k product register entities.
   Combine with `--from-year` / `--to-year` (defaults: 2016, the AMC module's `startPeriod`, to the
   current year). The probe is count-only, ~2-3 minutes for 265 countries at `--concurrency 6`.
-- `--orgUnits ID,ID` / `--periods 2023,2024` — override the scope explicitly.
+- `--orgUnits ID,ID` / `--periods 2023,2024` — override the scope explicitly. A run with its own
+  scope (this, or `--all`) never clears the DataStore flag: it did not do the requested work.
 - `--checkpoint FILE` — record completed org unit/period pairs. Rerunning with the same file skips
   what already succeeded, so an interrupted run resumes and a partly-failed run retries only the
   failures.

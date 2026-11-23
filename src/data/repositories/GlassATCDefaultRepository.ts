@@ -10,6 +10,10 @@ import {
     ListGlassATCVersions,
     validateAtcVersion,
 } from "../../domain/entities/GlassAtcVersionData";
+import {
+    AmcRecalculationRequestState,
+    compareAmcRecalculationRequest,
+} from "../../domain/entities/data-entry/amc/AmcRecalculationRequest";
 import { GlassATCRepository } from "../../domain/repositories/GlassATCRepository";
 import { cache } from "../../utils/cache";
 import { logger } from "../../utils/logger";
@@ -105,15 +109,21 @@ export class GlassATCDefaultRepository implements GlassATCRepository {
         return this.dataStoreClient.getObject(DataStoreKeys.AMC_RECALCULATION);
     }
 
-    disableRecalculations(): FutureData<void> {
-        return this.getRecalculateDataInfo().flatMap(recalculateDataInfo => {
-            if (!recalculateDataInfo) return Future.success(undefined);
-            const newRecalculateDataInfo = {
-                ...recalculateDataInfo,
-                recalculate: false,
-                date: new Date().toISOString(),
-            };
-            return this.dataStoreClient.saveObject(DataStoreKeys.AMC_RECALCULATION, newRecalculateDataInfo);
+    /**
+     * Marks the request a run started from as done, and leaves any other request alone: a request saved while
+     * the run was working stays armed for the next run.
+     *
+     * Concurrency limit: this is still read-then-write. The DataStore has no compare-and-set, so a request saved
+     * between the read below and the write is overwritten. That window is one round trip at the end of a run,
+     * not the whole run; only immutable request keys or a store with a conditional write would close it.
+     */
+    closeRecalculationRequest(startedFrom: GlassATCRecalculateDataInfo): FutureData<AmcRecalculationRequestState> {
+        return this.getRecalculateDataInfo().flatMap(stored => {
+            const state = compareAmcRecalculationRequest(startedFrom, stored);
+            if (state !== "unchanged" || !stored) return Future.success(state);
+
+            const closed = { ...stored, recalculate: false, date: new Date().toISOString() };
+            return this.dataStoreClient.saveObject(DataStoreKeys.AMC_RECALCULATION, closed).map(() => state);
         });
     }
 

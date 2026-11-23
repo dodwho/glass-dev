@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -11,7 +12,12 @@ import { GlassModuleRepository } from "../../domain/repositories/GlassModuleRepo
 import { AMCProductDataRepository } from "../../domain/repositories/data-entry/AMCProductDataRepository";
 import { AMCSubstanceDataRepository } from "../../domain/repositories/data-entry/AMCSubstanceDataRepository";
 import { GetRecalculateDataInfoUseCase } from "../../domain/usecases/data-entry/amc/GetRecalculateDataInfoUseCase";
-import { DisableAMCRecalculationsUseCase } from "../../domain/usecases/data-entry/amc/DisableAMCRecalculationsUseCase";
+import { CloseAMCRecalculationRequestUseCase } from "../../domain/usecases/data-entry/amc/CloseAMCRecalculationRequestUseCase";
+import {
+    AmcRecalculationRequestState,
+    compareAmcRecalculationRequest,
+    getAmcRecalculationRequestId,
+} from "../../domain/entities/data-entry/amc/AmcRecalculationRequest";
 import { GetCurrentATCVersionData } from "../../domain/usecases/data-entry/amc/GetCurrentATCVersionData";
 import { GetGlassModuleByIdUseCase } from "../../domain/usecases/GetGlassModuleByIdUseCase";
 import { RecalculateConsumptionDataProductLevelForAllUseCase } from "../../domain/usecases/data-entry/amc/RecalculateConsumptionDataProductLevelForAllUseCase";
@@ -54,6 +60,13 @@ export type AmcRecalculateOptions = {
     delayMs: number;
     /** File recording completed pairs so an interrupted run can resume. */
     checkpointPath?: string;
+    /**
+     * For runs started from the DataStore request: folder for a checkpoint file named after that request, so
+     * a run that was killed or had failed pairs resumes the same request instead of redoing it all. The file is
+     * removed once the request is closed, cancelled or replaced. Ignored when `checkpointPath` is given.
+     * One process per folder: nothing here stops two runs sharing it (the host must, e.g. flock).
+     */
+    checkpointDir?: string;
     /** Resolve and report the scope, then stop without reading or writing any tracker data. */
     dryRun: boolean;
     /** Where to write the per-pair audit CSV. Defaults to the working directory. */
@@ -85,6 +98,12 @@ export type AmcRecalculateSummary = {
     reportLines: string[];
     /** Pairs holding both product-level and substance-level data — see the warning at the call site. */
     bothLevels: Array<{ orgUnitId: Id; period: string }>;
+    /**
+     * Runs started from the DataStore request only: what became of that request. "unchanged": this run closed
+     * it. "cancelled" or "replaced": the run stopped early or left the stored request alone. Undefined for other
+     * runs, and when failed pairs kept the request open.
+     */
+    request?: AmcRecalculationRequestState;
 };
 
 type Pair = { orgUnitId: Id; period: string };
@@ -97,8 +116,30 @@ export function getRecalculateDataInfo(
     return new GetRecalculateDataInfoUseCase(atcRepository).execute().toPromise();
 }
 
-export function disableRecalculations(atcRepository: GlassATCRepository): Promise<void> {
-    return new DisableAMCRecalculationsUseCase(atcRepository).execute().toPromise();
+function closeRecalculationRequest(
+    atcRepository: GlassATCRepository,
+    startedFrom: GlassATCRecalculateDataInfo
+): Promise<AmcRecalculationRequestState> {
+    return new CloseAMCRecalculationRequestUseCase(atcRepository).execute(startedFrom).toPromise();
+}
+
+/** Undefined when the key could not be read: a passing network error is no reason to stop hours of work. */
+async function readRequestState(
+    atcRepository: GlassATCRepository,
+    startedFrom: GlassATCRecalculateDataInfo
+): Promise<AmcRecalculationRequestState | undefined> {
+    try {
+        return compareAmcRecalculationRequest(startedFrom, await getRecalculateDataInfo(atcRepository));
+    } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        consoleLogger.warn(`[${new Date().toISOString()}] Could not re-read the recalculation request: ${reason}`);
+        return undefined;
+    }
+}
+
+function requestCheckpointPath(checkpointDir: string, request: GlassATCRecalculateDataInfo): string {
+    const id = createHash("sha256").update(getAmcRecalculationRequestId(request)).digest("hex").slice(0, 16);
+    return path.join(checkpointDir, `amc-recalculation-${id}.checkpoint`);
 }
 
 function readCheckpoint(checkpointPath: Maybe<string>): Set<string> {
@@ -138,7 +179,6 @@ export async function runAmcRecalculation(
         allowCreationIfNotExist,
         force,
         delayMs,
-        checkpointPath,
         dryRun,
         plan = false,
         retryAttempts = 3,
@@ -177,6 +217,13 @@ export async function runAmcRecalculation(
         return emptySummary(0, 0);
     }
 
+    // Only a run that works on the stored request may close it. A forced run, a run with its own scope or a
+    // rehearsal leaves the request alone: closing it would mark work as done that this run never did.
+    const startedFrom = !force && !hasExplicitScope && !plan ? recalculateDataInfo : undefined;
+    const checkpointPath =
+        options.checkpointPath ??
+        (startedFrom && options.checkpointDir ? requestCheckpointPath(options.checkpointDir, startedFrom) : undefined);
+
     const resolvedOrgUnitsIds = options.resolveOrgUnitsFromData
         ? await options.resolveOrgUnitsFromData()
         : options.orgUnitsIds?.length
@@ -210,6 +257,12 @@ export async function runAmcRecalculation(
     if (dryRun) {
         consoleLogger.info(`[${new Date().toISOString()}] --dry-run: scope resolved, no data read or written.`);
         return emptySummary(allPairs.length, pairs.length);
+    }
+
+    // An unwritable checkpoint must stop the run here, not fail every pair after its data was written.
+    if (checkpointPath) {
+        fs.mkdirSync(path.dirname(path.resolve(checkpointPath)), { recursive: true });
+        fs.appendFileSync(checkpointPath, "", "utf8");
     }
 
     // Everything below is fetched once for the whole run: the ATC version, its change table and the
@@ -287,6 +340,19 @@ export async function runAmcRecalculation(
     for (const [index, pair] of pairs.entries()) {
         const { orgUnitId, period } = pair;
         if (delayMs > 0) await sleep(delayMs);
+
+        // The admin page can cancel the request or save a new one while this run works. Stop at the next pair
+        // rather than spend hours on a scope nobody is asking for; a new request is picked up by the next run.
+        if (startedFrom && index > 0) {
+            const state = await readRequestState(atcRepository, startedFrom);
+            if (state && state !== "unchanged") {
+                summary.request = state;
+                const message = `The recalculation request was ${state} during the run: stopping after ${index} of ${pairs.length} pairs`;
+                logger.info(`[${new Date().toISOString()}] ${message}`);
+                consoleLogger.info(`[${new Date().toISOString()}] ${message}`);
+                break;
+            }
+        }
 
         consoleLogger.info(
             `[${new Date().toISOString()}] (${index + 1}/${pairs.length}) orgUnit=${orgUnitId} period=${period}`
@@ -395,20 +461,34 @@ export async function runAmcRecalculation(
         }
     }
 
-    // A rehearsal must not consume the DataStore flag either, and neither may a run with failed pairs: the flag
-    // stays on so the next scheduled run tries again (until then the countries keep their old figures).
-    if (!force && !plan) {
-        if (summary.failures.length === 0) await disableRecalculations(atcRepository);
-        else
+    // A run with failed pairs must not close the request: the flag stays on so the next scheduled run tries again
+    // (until then the countries keep their old figures). Closing touches only the request this run started from.
+    if (startedFrom && !summary.request) {
+        if (summary.failures.length === 0) {
+            summary.request = await closeRecalculationRequest(atcRepository, startedFrom);
+            if (summary.request !== "unchanged")
+                consoleLogger.info(
+                    `[${new Date().toISOString()}] The recalculation request was ${
+                        summary.request
+                    } during the run: left as stored`
+                );
+        } else {
             consoleLogger.error(
                 `[${new Date().toISOString()}] ${summary.failures.length} of ${
                     pairs.length
                 } pairs failed: the recalculation flag stays on, so the next run tries again`
             );
+        }
     }
 
+    // A request that is closed, cancelled or replaced is never resumed, so its checkpoint goes.
+    if (summary.request && checkpointPath && !options.checkpointPath) fs.rmSync(checkpointPath, { force: true });
+
     // A run with failed pairs is not a success: the closing line says so (and cliAMC exits with code 1).
-    const closing = `processed=${summary.processed}, failed=${summary.failures.length} of ${pairs.length}`;
+    const stoppedEarly = summary.processed + summary.failures.length < pairs.length;
+    const closing =
+        `processed=${summary.processed}, failed=${summary.failures.length} of ${pairs.length}` +
+        (stoppedEarly ? ` (request ${summary.request}; the rest was not processed)` : "");
     if (summary.failures.length === 0)
         logger.success(`[${new Date().toISOString()}] END - AMC recalculations finished: ${closing}`);
     else logger.error(`[${new Date().toISOString()}] END - AMC recalculations FINISHED WITH FAILURES: ${closing}`);
