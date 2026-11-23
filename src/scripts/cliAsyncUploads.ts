@@ -108,6 +108,7 @@ async function main() {
                         return recoverInterruptedImports({
                             asyncUploadProgressRepository,
                             trackerRepository,
+                            glassUploadsRepository,
                             glassAsyncUploadsRepository,
                         })
                             .flatMap(() =>
@@ -245,6 +246,7 @@ async function main() {
 function recoverInterruptedImports(repositories: {
     asyncUploadProgressRepository: AsyncUploadProgressRepository;
     trackerRepository: TrackerRepository;
+    glassUploadsRepository: GlassUploadsRepository;
     glassAsyncUploadsRepository: GlassAsyncUploadsRepository;
 }): FutureData<void> {
     const { glassAsyncUploadsRepository } = repositories;

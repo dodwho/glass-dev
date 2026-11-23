@@ -62,11 +62,11 @@ describe("collectReferenceIds", () => {
         );
     });
 
-    it("finds every id in GlassMetadataReferences, including the 4 module ids", () => {
+    it("finds every id in GlassMetadataReferences, including the 5 module ids", () => {
         const { metadataIds, moduleIds } = collectReferenceIds(references);
 
         expect(moduleIds.map(({ id }) => id).sort()).toEqual(
-            ["AVnpk4xiXGG", "BVnik5xiXGJ", "CVVp44xiXGJ", "IVnpk5xiXGG"].sort()
+            ["AVnpk4xiXGG", "BVnik5xiXGJ", "CVVp44xiXGJ", "FVnpk6xiXGG", "IVnpk5xiXGG"].sort()
         );
         expect(metadataIds.map(({ id }) => id)).toEqual(
             expect.arrayContaining(["oo0bqS0AqMI", "mMAj6Gofe49", "OyEpE54Ni9M"])
