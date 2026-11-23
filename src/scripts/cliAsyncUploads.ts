@@ -45,11 +45,12 @@ import { SampleDataCSVDeafultRepository } from "../data/repositories/data-entry/
 import { MetadataRepository } from "../domain/repositories/MetadataRepository";
 import { TrackerRepository } from "../domain/repositories/TrackerRepository";
 import { AsyncUploadProgressRepository } from "../domain/repositories/AsyncUploadProgressRepository";
+import { StoredAsyncUploadProgress } from "../domain/entities/AsyncUploadProgress";
 import { TrackerDefaultRepository } from "../data/repositories/TrackerDefaultRepository";
 import { AsyncUploadProgressDataStoreRepository } from "../data/repositories/AsyncUploadProgressDataStoreRepository";
 import {
     findStuckAsyncUploads,
-    mayHaveCompletedImport,
+    importProgressOf,
     recoverInterruptedAsyncUploads,
     removeCompletedProgress,
     COMPLETED_RETRY_FACTOR,
@@ -119,6 +120,7 @@ async function main() {
                             )
                             .run(
                                 ({ asyncUploads, progresses }) => {
+                                    reportUnknownProgress(progresses);
                                     if (asyncUploads && asyncUploads.length > 0) {
                                         // An upload whose import finished is never marked failed (see splitByMaxAttempts).
                                         const {
@@ -152,9 +154,9 @@ async function main() {
                                                         failRun(
                                                             `ERROR - Uploads ${uploadIdsToDrop.join(
                                                                 ", "
-                                                            )} finished importing but their final status could not be saved after ${
+                                                            )} finished importing, or have a progress record that cannot be used, and their final status could not be saved after ${
                                                                 maxAttemptsForAsyncUploads * COMPLETED_RETRY_FACTOR
-                                                            } attempts (upload deleted or summary unreadable): removed from async-uploads, not marked as failed, progress record kept. Check them by hand.`
+                                                            } attempts (upload deleted, summary unreadable or record UNKNOWN): removed from async-uploads, not marked as failed, progress record kept. Check them by hand.`
                                                         );
                                                     }
                                                     if (uploadIdsToSetAsyncUploadErrorStatus.length > 0) {
@@ -237,6 +239,16 @@ async function main() {
     });
 
     run(cmd, process.argv.slice(2));
+}
+
+/** Every run that finds an UNKNOWN progress record fails, naming it, until an operator has looked at it. */
+function reportUnknownProgress(progresses: StoredAsyncUploadProgress[]): void {
+    progresses.forEach(progress => {
+        if (progress.state !== "UNKNOWN") return;
+        failRun(
+            `ERROR - Progress of upload ${progress.uploadId} is UNKNOWN: ${progress.problem}. Nothing is undone, imported or marked failed from it; check the key in the glass-async-upload-progress namespace by hand.`
+        );
+    });
 }
 
 /**
@@ -432,31 +444,35 @@ function incrementAsyncUploadsOrDeleteIfMaxAttemptAndSetErrorStatus(
 
     if (asyncUpload.attempts + 1 < maxAttemptsForAsyncDeletions) return retry();
 
-    return mayHaveCompletedImport(repositories.asyncUploadProgressRepository, asyncUpload.uploadId).flatMap(
-        mayHaveCompleted => {
-            if (mayHaveCompleted) {
-                consoleLogger.error(
-                    `Upload ${asyncUpload.uploadId} has used its attempts but its import finished: it is not marked as failed and is tried again to save its final status`
-                );
-                return retry();
-            }
-
-            consoleLogger.debug(
-                `Upload ${asyncUpload.uploadId} has reached the maximum number of attempts (${maxAttemptsForAsyncDeletions}). Setting errorAsyncUploading in upload and removing from async-uploads in Datastore.`
+    return importProgressOf(repositories.asyncUploadProgressRepository, asyncUpload.uploadId).flatMap(progress => {
+        if (progress.state === "COMPLETED") {
+            consoleLogger.error(
+                `Upload ${asyncUpload.uploadId} has used its attempts but its import finished: it is not marked as failed and is tried again to save its final status`
             );
-            return removeAsyncUploadByIdFromDatastore(
-                glassAsyncUploadsRepository,
-                glassUploadsRepository,
-                asyncUpload.uploadId
-            ).flatMap(() => {
-                return setUploadStatus(glassUploadsRepository, asyncUpload.uploadId, "UPLOADED").flatMap(() => {
-                    return new SetMultipleUploadErrorAsyncUploadingUseCase(glassUploadsRepository).execute([
-                        asyncUpload.uploadId,
-                    ]);
-                });
-            });
+            return retry();
         }
-    );
+        if (progress.state === "UNKNOWN") {
+            failRun(
+                `ERROR - Upload ${asyncUpload.uploadId} has used its attempts and its progress is UNKNOWN (${progress.problem}): it is not marked as failed, because its import may have stored data, and is tried again (the retry imports nothing).`
+            );
+            return retry();
+        }
+
+        consoleLogger.debug(
+            `Upload ${asyncUpload.uploadId} has reached the maximum number of attempts (${maxAttemptsForAsyncDeletions}). Setting errorAsyncUploading in upload and removing from async-uploads in Datastore.`
+        );
+        return removeAsyncUploadByIdFromDatastore(
+            glassAsyncUploadsRepository,
+            glassUploadsRepository,
+            asyncUpload.uploadId
+        ).flatMap(() => {
+            return setUploadStatus(glassUploadsRepository, asyncUpload.uploadId, "UPLOADED").flatMap(() => {
+                return new SetMultipleUploadErrorAsyncUploadingUseCase(glassUploadsRepository).execute([
+                    asyncUpload.uploadId,
+                ]);
+            });
+        });
+    });
 }
 
 function setFinalStatus(

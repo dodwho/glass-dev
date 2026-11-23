@@ -164,4 +164,54 @@ describe("AsyncUploadProgressDataStoreRepository", () => {
             expect(data?.[1]).toEqual({ createdBy: undefined, lastUpdatedBy: undefined });
         });
     });
+
+    describe("reading records (B-17)", () => {
+        function withStored(values: Record<string, unknown>) {
+            const built = setup();
+            built.dataStore.getKeys.mockImplementation(() => response(Object.keys(values)) as never);
+            built.dataStore.get.mockImplementation(((key: string) =>
+                key in values && values[key] instanceof Error
+                    ? { getData: () => Promise.reject(values[key]), cancel: () => undefined }
+                    : response(values[key])) as never);
+            return built;
+        }
+
+        it("get returns a valid record and undefined for a missing key", async () => {
+            const { repository } = withStored({ [progress.uploadId]: progress });
+
+            await expect(repository.get(progress.uploadId).toPromise()).resolves.toEqual(progress);
+            await expect(repository.get("missingUp01").toPromise()).resolves.toBeUndefined();
+        });
+
+        it("get fails, never answers 'no record', for a stored value that is not a valid record", async () => {
+            const { repository } = withStored({ [progress.uploadId]: { ...progress, state: "DONE" } });
+
+            const { error } = await repository.get(progress.uploadId).runAsync();
+
+            expect(error).toBe('The progress record of upload upload00001 cannot be used: unknown state "DONE"');
+        });
+
+        it("getAll returns a bad or unreadable key as UNKNOWN beside the good ones, instead of failing them all", async () => {
+            const good = { ...progress, uploadId: "goodUpload1" };
+            const { repository } = withStored({
+                goodUpload1: good,
+                "goodUpload1-ids-0": ["te1"],
+                badUpload01: { ...good, uploadId: "badUpload01", heartbeatAt: "yesterday" },
+                downUpload1: new Error("HTTP 500"),
+            });
+
+            const all = await repository.getAll().toPromise();
+
+            expect(all).toEqual([
+                good,
+                {
+                    uploadId: "badUpload01",
+                    state: "UNKNOWN",
+                    problem:
+                        'The progress record of upload badUpload01 cannot be used: heartbeatAt "yesterday" is not a date',
+                },
+                { uploadId: "downUpload1", state: "UNKNOWN", problem: expect.stringContaining("HTTP 500") },
+            ]);
+        });
+    });
 });

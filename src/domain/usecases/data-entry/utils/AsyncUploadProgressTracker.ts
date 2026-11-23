@@ -1,4 +1,9 @@
-import { AsyncUploadProgress, ASYNC_UPLOAD_STALE_AFTER_MS, isInterrupted } from "../../../entities/AsyncUploadProgress";
+import {
+    AsyncUploadProgress,
+    ASYNC_UPLOAD_STALE_AFTER_MS,
+    isInterrupted,
+    StoredAsyncUploadProgress,
+} from "../../../entities/AsyncUploadProgress";
 import { Future, FutureData } from "../../../entities/Future";
 import { GlassAsyncUpload } from "../../../entities/GlassAsyncUploads";
 import { generateId, Id } from "../../../entities/Ref";
@@ -123,23 +128,26 @@ export function removeCompletedProgress(
  * An upload whose import has finished (its progress record is COMPLETED) must never be marked as failed, however
  * many attempts it has used: its data is in DHIS2, and a failed mark invites the country to upload the file again,
  * which would store every patient twice. Such an upload goes on being retried; the retry imports nothing, it only
- * reads the saved summaries and saves the final status.
- * A retry that can never succeed (upload deleted meanwhile, summary unreadable) must not run for ever: after
- * COMPLETED_RETRY_FACTOR times the attempts, the upload leaves the queue without a failed mark (toDrop); its
- * COMPLETED record is kept as evidence.
+ * reads the saved summaries and saves the final status. An UNKNOWN record is treated the same way: the import may
+ * have finished, and its retry imports nothing either (the import refuses to start while the record is unusable).
+ * A retry that can never succeed (upload deleted meanwhile, summary unreadable, record unusable) must not run for
+ * ever: after COMPLETED_RETRY_FACTOR times the attempts, the upload leaves the queue without a failed mark (toDrop);
+ * its record is kept as evidence.
  */
 export const COMPLETED_RETRY_FACTOR = 3;
 
 export function splitByMaxAttempts(
     asyncUploads: GlassAsyncUpload[],
-    progresses: AsyncUploadProgress[],
+    progresses: StoredAsyncUploadProgress[],
     maxAttempts: number
 ): { toFail: Id[]; toDrop: Id[]; toContinue: GlassAsyncUpload[] } {
-    const completed = new Set(
-        progresses.filter(progress => progress.state === "COMPLETED").map(progress => progress.uploadId)
+    const mayHaveFinished = new Set(
+        progresses
+            .filter(progress => progress.state === "COMPLETED" || progress.state === "UNKNOWN")
+            .map(progress => progress.uploadId)
     );
     const outcome = (upload: GlassAsyncUpload) => {
-        if (!completed.has(upload.uploadId)) return upload.attempts >= maxAttempts ? "fail" : "continue";
+        if (!mayHaveFinished.has(upload.uploadId)) return upload.attempts >= maxAttempts ? "fail" : "continue";
         return upload.attempts >= maxAttempts * COMPLETED_RETRY_FACTOR ? "drop" : "continue";
     };
     const idsWith = (wanted: string) =>
@@ -152,20 +160,19 @@ export function splitByMaxAttempts(
     };
 }
 
-/** Same rule for one upload. If the record cannot be read, it is not certain the import did not finish: true. */
-export function mayHaveCompletedImport(
+export type ImportProgress = { state: "COMPLETED" | "NOT_COMPLETED" } | { state: "UNKNOWN"; problem: string };
+
+/** Same rule for one upload: only NOT_COMPLETED may be marked failed. A record that cannot be used is UNKNOWN. */
+export function importProgressOf(
     asyncUploadProgressRepository: AsyncUploadProgressRepository,
     uploadId: Id
-): FutureData<boolean> {
+): FutureData<ImportProgress> {
     return asyncUploadProgressRepository
         .get(uploadId)
-        .map(progress => progress?.state === "COMPLETED")
-        .flatMapError(error => {
-            consoleLogger.error(
-                `Could not read the progress of upload ${uploadId}, so it is not marked as failed: ${error}`
-            );
-            return Future.success<boolean, string>(true);
-        });
+        .map((progress): ImportProgress => ({ state: progress?.state === "COMPLETED" ? "COMPLETED" : "NOT_COMPLETED" }))
+        .flatMapError(problem =>
+            Future.success<ImportProgress, string>({ state: "UNKNOWN", problem: String(problem) })
+        );
 }
 
 /**
@@ -176,7 +183,7 @@ export function recoverInterruptedAsyncUploads(repositories: Repositories): Futu
     return repositories.asyncUploadProgressRepository.getAll().flatMap(progresses =>
         Future.sequential(
             progresses
-                .filter(progress => isInterrupted(progress))
+                .filter((progress): progress is AsyncUploadProgress => isInterrupted(progress))
                 .map(progress =>
                     undoWithFallback(progress, repositories)
                         .map(() => [progress.uploadId])
@@ -197,11 +204,12 @@ export type StuckAsyncUploads = {
 
 /**
  * Finds the queue items left UPLOADING by a run that stopped outside the reach of recoverInterruptedAsyncUploads.
- * An item with a live or interrupted IN_PROGRESS record, or an UNDO_REQUIRED one, is left to that recovery.
+ * An item with a live or interrupted IN_PROGRESS record, or an UNDO_REQUIRED one, is left to that recovery; one with
+ * an UNKNOWN record is left alone (it has a record, so it is not "stopped while it had no progress record").
  */
 export function findStuckAsyncUploads(
     asyncUploads: GlassAsyncUpload[],
-    progresses: AsyncUploadProgress[],
+    progresses: StoredAsyncUploadProgress[],
     now = new Date()
 ): StuckAsyncUploads {
     const isOlderThanStaleWindow = (timestamp: string) =>

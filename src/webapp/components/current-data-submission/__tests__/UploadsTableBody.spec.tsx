@@ -7,6 +7,7 @@ import muiThemeLegacy from "../../../pages/app/themes/dhis2-legacy.theme";
 import { Future } from "../../../../domain/entities/Future";
 import { GlassUploadsStatus } from "../../../../domain/entities/GlassUploads";
 import { ImportSummary } from "../../../../domain/entities/data-entry/ImportSummary";
+import { UploadDeleted } from "../../../../domain/usecases/DeleteDocumentInfoByUploadIdUseCase";
 import { UploadsDataItem } from "../../../entities/uploads";
 import { AppContext, AppContextState } from "../../../contexts/app-context";
 import { CurrentModuleContext, defaultModuleContextState } from "../../../contexts/current-module-context";
@@ -78,13 +79,15 @@ function renderList(options: {
     failingRecordDelete?: string;
     /** The file download that starts a delete waits until release() is called. */
     pauseDownload?: boolean;
+    /** Upload id to the statusWarning its record delete returns (deleted, status not reset). */
+    statusWarnings?: Record<string, string>;
 }) {
-    const { moduleName, rows, failingRecordDelete, pauseDownload } = options;
+    const { moduleName, rows, failingRecordDelete, pauseDownload, statusWarnings = {} } = options;
     let release: () => void = () => {};
     const deleteByUploadId = vi.fn((id: string) =>
         id === failingRecordDelete
-            ? Future.error<string, void>("record is locked")
-            : Future.success<void, string>(undefined)
+            ? Future.error<string, UploadDeleted>("record is locked")
+            : Future.success<UploadDeleted, string>({ statusWarning: statusWarnings[id] })
     );
     const download = vi.fn((_fileId: string) => Future.success<Blob, string>(new Blob(["raw file"])));
     const compositionRoot = {
@@ -305,4 +308,56 @@ describe("UploadsTableBody raw file download", { timeout: 20_000 }, () => {
             expect(download).not.toHaveBeenCalled();
         }
     );
+});
+
+/*
+ * B-18: the file was deleted but its data submission status was not reset. The snackbar holds one message and each call
+ * replaces it (d2-ui-components SnackbarProvider), so what the user sees is the last call: it must be the warning.
+ */
+describe("UploadsTableBody delete with a status that was not reset (B-18)", { timeout: 20_000 }, () => {
+    beforeEach(() => vi.clearAllMocks());
+
+    const notReset = (id: string) =>
+        `Upload ${id} was deleted, but the status of its data submission (module module1, org unit ou, period 2024) was not reset to NOT_COMPLETED: network down. If no completed upload is left, set it to NOT_COMPLETED by hand.`;
+
+    /** The last message shown, over every snackbar level. */
+    function lastSnackbar() {
+        const calls = Object.entries(snackbar).flatMap(([level, fn]) =>
+            fn.mock.calls.map((args, index) => ({ level, message: args[0], order: fn.mock.invocationCallOrder[index] }))
+        );
+        return calls.sort((a, b) => (a.order ?? 0) - (b.order ?? 0)).pop();
+    }
+
+    it.each([
+        { path: "primary file (EGASP)", moduleName: "EGASP", fileType: "EGASP" },
+        { path: "secondary file only (AMC substances)", moduleName: "AMC", fileType: "Substance Level Data" },
+    ])("ends on the warning, not on success, after deleting the $path", async ({ moduleName, fileType }) => {
+        const { refreshUploads } = renderList({
+            moduleName,
+            rows: [row("up-1", fileType, "COMPLETED")],
+            statusWarnings: { "up-1": notReset("up-1") },
+        });
+
+        await deleteUpload("up-1.csv");
+
+        await waitFor(() => expect(snackbar.warning).toHaveBeenCalledTimes(1));
+        expect(lastSnackbar()).toEqual(expect.objectContaining({ level: "warning", message: notReset("up-1") }));
+        expect(snackbar.success).not.toHaveBeenCalled();
+        expect(snackbar.error).not.toHaveBeenCalled();
+        expect(snackbar.warning.mock.calls[0]?.[0]).not.toMatch(/again|retry|re-?delete/i);
+        expect(refreshUploads).toHaveBeenCalled();
+        expect(isLoadingScreenShown()).toBe(false);
+    });
+
+    it("shows the usual success message, and no warning, when the status needed no fix", async () => {
+        const { refreshUploads } = renderList({ moduleName: "EGASP", rows: [row("up-1", "EGASP", "COMPLETED")] });
+
+        await deleteUpload("up-1.csv");
+
+        await waitFor(() => expect(refreshUploads).toHaveBeenCalled());
+        expect(snackbar.warning).not.toHaveBeenCalled();
+        expect(lastSnackbar()).toEqual(
+            expect.objectContaining({ level: "info", message: "5 rows deleted for EGASP file" })
+        );
+    });
 });

@@ -219,8 +219,11 @@ function main() {
                             tokenOwner: tokenOwner,
                             reason: args.reason,
                         });
-                        await deleteDocumentInfoByUploadIdUseCase.execute(upload.id).toPromise();
+                        const { statusWarning } = await deleteDocumentInfoByUploadIdUseCase
+                            .execute(upload.id)
+                            .toPromise();
                         console.log(`Deleted upload ${upload.id} (file: ${upload.fileName})`);
+                        if (statusWarning) console.error(`STATUS NOT RESET - ${statusWarning}`);
                     } catch (error) {
                         failed.push(upload.id);
                         console.error(`Error deleting upload ${upload.id}: ${error}`);

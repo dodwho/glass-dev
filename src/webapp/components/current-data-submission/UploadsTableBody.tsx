@@ -41,6 +41,7 @@ import { useQuestionnaires } from "./Questionnaires";
 import { DataSubmissionStatusTypes, EDIT_MODE_STATUSES } from "../../../domain/entities/GlassDataSubmission";
 import { GlassUploads, secondaryUploadMayHoldValues } from "../../../domain/entities/GlassUploads";
 import { GlassAsyncUpload } from "../../../domain/entities/GlassAsyncUploads";
+import { UploadDeleted } from "../../../domain/usecases/DeleteDocumentInfoByUploadIdUseCase";
 
 export interface UploadsTableBodyProps {
     rows?: UploadsDataItem[];
@@ -203,6 +204,12 @@ export const UploadsTableBody: React.FC<UploadsTableBodyProps> = ({
     const deleteDataset = useCallback(() => {
         if (!rowToDelete || asyncDeletionsState.kind !== "loaded" || currentModule.kind !== "loaded") return;
 
+        // The file is deleted either way; a status reset that failed or was not checked must not pass for success.
+        const warnIfStatusNotReset = (...results: UploadDeleted[]) => {
+            const warnings = results.flatMap(({ statusWarning }) => (statusWarning ? [statusWarning] : []));
+            if (warnings.length > 0) snackbar.warning(warnings.join(" "));
+        };
+
         const isDryRunReq = !!moduleProperties.get(currentModuleAccess.moduleName)?.isDryRunReq;
 
         if (
@@ -304,16 +311,17 @@ export const UploadsTableBody: React.FC<UploadsTableBodyProps> = ({
 
                                     if (primaryFileToDelete) {
                                         compositionRoot.glassDocuments.deleteByUploadId(primaryFileToDelete.id).run(
-                                            () => {
+                                            primaryDeleted => {
                                                 if (secondaryFileToDelete) {
                                                     compositionRoot.glassDocuments
                                                         .deleteByUploadId(secondaryFileToDelete.id)
                                                         .run(
-                                                            () => {
+                                                            secondaryDeleted => {
                                                                 refreshUploads({}); //Trigger re-render of parent
                                                                 refreshAsyncUploads({});
                                                                 setLoading(false);
                                                                 hideDeleteConfirmationDialog();
+                                                                warnIfStatusNotReset(primaryDeleted, secondaryDeleted);
                                                             },
                                                             error => {
                                                                 snackbar.error(
@@ -328,6 +336,7 @@ export const UploadsTableBody: React.FC<UploadsTableBodyProps> = ({
                                                     refreshAsyncUploads({});
                                                     setLoading(false);
                                                     hideDeleteConfirmationDialog();
+                                                    warnIfStatusNotReset(primaryDeleted);
                                                 }
                                             },
                                             error => {
@@ -399,12 +408,13 @@ export const UploadsTableBody: React.FC<UploadsTableBodyProps> = ({
                                             compositionRoot.glassDocuments
                                                 .deleteByUploadId(secondaryFileToDelete.id)
                                                 .run(
-                                                    () => {
+                                                    deleted => {
                                                         refreshUploads({}); //Trigger re-render of parent
                                                         refreshAsyncUploads({});
                                                         setLoading(false);
                                                         hideDeleteConfirmationDialog();
                                                         snackbar.info(message);
+                                                        warnIfStatusNotReset(deleted);
                                                     },
                                                     error => {
                                                         snackbar.error(`Error deleting file, error : ${error} `);
@@ -423,12 +433,13 @@ export const UploadsTableBody: React.FC<UploadsTableBodyProps> = ({
                         } else {
                             if (secondaryFileToDelete)
                                 compositionRoot.glassDocuments.deleteByUploadId(secondaryFileToDelete.id).run(
-                                    () => {
+                                    deleted => {
                                         refreshUploads({}); //Trigger re-render of parent
                                         refreshAsyncUploads({});
                                         setLoading(false);
                                         hideDeleteConfirmationDialog();
                                         snackbar.info("Upload deleted successfully");
+                                        warnIfStatusNotReset(deleted);
                                     },
                                     error => {
                                         snackbar.error(`Error deleting file, error : ${error} `);

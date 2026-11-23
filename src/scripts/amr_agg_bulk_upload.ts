@@ -318,7 +318,8 @@ function batchOperations(context: Context, batch: BatchToLoad): BatchOperations 
                     .toPromise()
             );
         },
-        removeUpload: uploadId => withDataStoreLock(() => app.glassDocuments.deleteByUploadId(uploadId).toPromise()),
+        removeUpload: uploadId =>
+            withDataStoreLock(() => app.glassDocuments.deleteByUploadId(uploadId).toVoid().toPromise()),
         linkSampleToRis: (sampleUploadId, risUploadId) =>
             app.glassDocuments.updateSecondaryFileWithPrimaryId(sampleUploadId, risUploadId).toPromise(),
         saveErrors: ({ RIS, SAMPLE }, summaries) =>

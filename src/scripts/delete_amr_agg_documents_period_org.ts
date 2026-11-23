@@ -161,7 +161,8 @@ function main() {
                         tokenOwner: changedBy,
                         reason: args.reason,
                     });
-                    await deleteDocumentInfoByUploadIdUseCase.execute(upload.id).toPromise();
+                    const { statusWarning } = await deleteDocumentInfoByUploadIdUseCase.execute(upload.id).toPromise();
+                    if (statusWarning) console.error(`STATUS NOT RESET - ${statusWarning}`);
                 }
 
                 await setSubmissionStatus

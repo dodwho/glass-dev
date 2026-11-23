@@ -83,6 +83,16 @@ describe("findStuckAsyncUploads", () => {
         expect(result).toEqual({ retry: [], finish: [], stamp: ["up1"] });
     });
 
+    it("leaves alone an upload whose progress record is UNKNOWN: it has a record, so it is not retried as stopped", () => {
+        const result = findStuckAsyncUploads(
+            [queueItem("up1", { uploadingStartedAt: OLD })],
+            [{ uploadId: "up1", state: "UNKNOWN", problem: 'heartbeatAt "yesterday" is not a date' }],
+            NOW
+        );
+
+        expect(result).toEqual({ retry: [], finish: [], stamp: [] });
+    });
+
     it("ignores pending uploads and the progress records of other uploads", () => {
         const result = findStuckAsyncUploads(
             [queueItem("up1", { status: "PENDING" }), queueItem("up2", { type: "secondary", uploadingStartedAt: OLD })],

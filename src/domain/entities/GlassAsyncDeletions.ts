@@ -1,4 +1,5 @@
 import { ASYNC_UPLOAD_STALE_AFTER_MS } from "./AsyncUploadProgress";
+import { EDIT_MODE_STATUSES, GlassDataSubmission } from "./GlassDataSubmission";
 import { GlassModuleName, isGlassModuleName } from "./GlassModule";
 import { DeletionRequest } from "./GlassUploads";
 import { Id } from "./Ref";
@@ -76,4 +77,20 @@ export function splitByKnownModule<Upload extends { module: Id }>(
     });
 
     return { known, unknownModule };
+}
+
+export type SubmissionCheck = { kind: "allowed" } | { kind: "refused" | "unknown"; reason: string };
+
+/**
+ * A deletion requested while the data submission was editable runs later, on the server: by then the submission may
+ * have been submitted or approved. It may go on only while every stored entry for the module, country and period is
+ * in edit mode, the statuses in which the app offers Delete. A locked status refuses it for good (kept for later, the
+ * request would run whenever the submission reopens, with nobody deciding again); no entry at all is unknown.
+ */
+export function checkSubmissionAllowsDeletion(submissions: GlassDataSubmission[]): SubmissionCheck {
+    if (submissions.length === 0) return { kind: "unknown", reason: "no data submission found" };
+    const locked = submissions.find(submission => !EDIT_MODE_STATUSES.includes(submission.status));
+    return locked
+        ? { kind: "refused", reason: `the data submission ${locked.id} is now ${locked.status}` }
+        : { kind: "allowed" };
 }

@@ -1,4 +1,8 @@
-import { AsyncUploadProgress } from "../../domain/entities/AsyncUploadProgress";
+import {
+    AsyncUploadProgress,
+    progressRecordProblem,
+    StoredAsyncUploadProgress,
+} from "../../domain/entities/AsyncUploadProgress";
 import { Future, FutureData } from "../../domain/entities/Future";
 import { Id } from "../../domain/entities/Ref";
 import { AsyncUploadProgressRepository, KeyWriters } from "../../domain/repositories/AsyncUploadProgressRepository";
@@ -25,15 +29,34 @@ export class AsyncUploadProgressDataStoreRepository implements AsyncUploadProgre
     }
 
     get(uploadId: Id): FutureData<Maybe<AsyncUploadProgress>> {
-        return apiToFuture(this.dataStore.get<AsyncUploadProgress>(uploadId));
+        return apiToFuture(this.dataStore.get<unknown>(uploadId)).flatMap(value => {
+            if (value === undefined || value === null) return Future.success(undefined);
+            const problem = progressRecordProblem(uploadId, value);
+            return problem
+                ? Future.error(`The progress record of upload ${uploadId} cannot be used: ${problem}`)
+                : Future.success(value as AsyncUploadProgress);
+        });
     }
 
-    getAll(): FutureData<AsyncUploadProgress[]> {
+    // A key that cannot be read or used is returned as UNKNOWN, so it does not stop the uploads of every other country.
+    getAll(): FutureData<StoredAsyncUploadProgress[]> {
         return apiToFuture(this.dataStore.getKeys())
             .flatMap(keys =>
-                Future.sequential(keys.filter(key => !key.includes(ID_CHUNK_SEPARATOR)).map(key => this.get(key)))
+                Future.sequential(
+                    keys
+                        .filter(key => !key.includes(ID_CHUNK_SEPARATOR))
+                        .map(key =>
+                            this.get(key)
+                                .map((progress): StoredAsyncUploadProgress[] => (progress ? [progress] : []))
+                                .flatMapError(problem =>
+                                    Future.success<StoredAsyncUploadProgress[], string>([
+                                        { uploadId: key, state: "UNKNOWN", problem: String(problem) },
+                                    ])
+                                )
+                        )
+                )
             )
-            .map(progresses => progresses.flatMap(progress => (progress ? [progress] : [])));
+            .map(progresses => progresses.flat());
     }
 
     save(progress: AsyncUploadProgress): FutureData<void> {

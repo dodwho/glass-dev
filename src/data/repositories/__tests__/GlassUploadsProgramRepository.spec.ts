@@ -264,6 +264,26 @@ describe("GlassUploadsProgramRepository without summary downloads", () => {
     });
 });
 
+describe("GlassUploadsProgramRepository.getByCorrespondingRisUploadId", () => {
+    it("answers undefined, not an error, when no SAMPLE upload is linked to the RIS upload", async () => {
+        const { repository } = buildRepository([]);
+
+        await expect(repository.getByCorrespondingRisUploadId("risUpload01").toPromise()).resolves.toBeUndefined();
+    });
+
+    it("fails when DHIS2 cannot be read, so a failed read is never taken for no partner", async () => {
+        const { repository, get } = buildRepository([]);
+        get.mockReturnValueOnce({
+            getData: () => Promise.reject(new Error("socket hang up")),
+            cancel: () => undefined,
+        } as never);
+
+        const { error } = await repository.getByCorrespondingRisUploadId("risUpload01").runAsync();
+
+        expect(error).toBeDefined();
+    });
+});
+
 describe("GlassUploadsProgramRepository.getByIdIncludingDeleted", () => {
     it("finds an upload whose event was soft-deleted, by asking for deleted events", async () => {
         const { repository, get } = buildRepository([buildEvent({ event: "deleted0001", deleted: true })]);

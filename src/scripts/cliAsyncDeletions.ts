@@ -8,11 +8,11 @@ import { Id } from "../domain/entities/Ref";
 import { GlassUploadsRepository } from "../domain/repositories/GlassUploadsRepository";
 import { GlassUploadsProgramRepository } from "../data/repositories/GlassUploadsProgramRepository";
 import { Future, FutureData } from "../domain/entities/Future";
-import { GlassModule, GlassModuleName } from "../domain/entities/GlassModule";
+import { GlassModule } from "../domain/entities/GlassModule";
 import { GlassModuleRepository } from "../domain/repositories/GlassModuleRepository";
 import { GlassUploads, secondaryUploadMayHoldValues } from "../domain/entities/GlassUploads";
 import { GlassModuleDefaultRepository } from "../data/repositories/GlassModuleDefaultRepository";
-import { ModuleDetails, moduleProperties } from "../domain/utils/ModuleProperties";
+import { moduleProperties } from "../domain/utils/ModuleProperties";
 import { GlassDocumentsRepository } from "../domain/repositories/GlassDocumentsRepository";
 import { GlassDocumentsDefaultRepository } from "../data/repositories/GlassDocumentsDefaultRepository";
 import { ImportSummary } from "../domain/entities/data-entry/ImportSummary";
@@ -43,8 +43,10 @@ import { ExcelPopulateDefaultRepository } from "../data/repositories/ExcelPopula
 import { MetadataDefaultRepository } from "../data/repositories/MetadataDefaultRepository";
 import { ProgramRulesMetadataDefaultRepository } from "../data/repositories/program-rule/ProgramRulesMetadataDefaultRepository";
 import { TrackerDefaultRepository } from "../data/repositories/TrackerDefaultRepository";
-import { DeleteDocumentInfoByUploadIdUseCase } from "../domain/usecases/DeleteDocumentInfoByUploadIdUseCase";
-import { RemoveAsyncDeletionByIdUseCase } from "../domain/usecases/RemoveAsyncDeletionByIdUseCase";
+import {
+    DeleteDocumentInfoByUploadIdUseCase,
+    UploadDeleted,
+} from "../domain/usecases/DeleteDocumentInfoByUploadIdUseCase";
 import {
     DeletePrimaryFileDataUseCase,
     primaryDeleteReadsFile,
@@ -56,7 +58,6 @@ import { GlassAsyncDeletionsRepository } from "../domain/repositories/GlassAsync
 import {
     GlassAsyncDeletion,
     GlassAsyncDeletionStatus,
-    isPartnerToDelete,
     isStaleDeletion,
     splitByKnownModule,
 } from "../domain/entities/GlassAsyncDeletions";
@@ -72,12 +73,14 @@ import { GlassGeneralInfo } from "../domain/entities/GlassGeneralInfo";
 import { GetGeneralInformationUseCase } from "../domain/usecases/GetGeneralInformationUseCase";
 import { SetMultipleUploadErrorAsyncDeletingUseCase } from "../domain/usecases/SetMultipleUploadErrorAsyncDeletingUseCase";
 import { IncrementAsyncDeletionAttemptsAndResetStatusUseCase } from "../domain/usecases/IncrementAsyncDeletionAttemptsAndResetStatusUseCase";
-import { SetAsyncDeletionsStatusUseCase } from "../domain/usecases/SetAsyncDeletionsStatusUseCase";
-import { GetAsyncDeletionByIdUseCase } from "../domain/usecases/GetAsyncDeletionByIdUseCase";
 import { RemoveAsyncDeletionsUseCase } from "../domain/usecases/RemoveAsyncDeletionsUseCase";
 import consoleLogger from "../utils/consoleLogger";
-import { GetGlassUploadsByCorrespondingRisUploadIdUseCase } from "../domain/usecases/GetGlassUploadsByCorrespondingRisUploadIdUseCase";
-import { GetGlassUploadByIdUseCase } from "../domain/usecases/GetGlassUploadByIdUseCase";
+import {
+    AsyncDeletionResult,
+    ProcessAsyncDeletionUseCase,
+    QueuedDeletion,
+    UploadPair,
+} from "../domain/usecases/ProcessAsyncDeletionUseCase";
 import { getUploadsFormDataBuilder } from "../utils/getUploadsFormDataBuilder";
 
 const IMPORT_SUMMARY_STATUS_ERROR = "ERROR";
@@ -273,15 +276,14 @@ async function main() {
                                                 )
                                             )
                                             .flatMap(() => {
-                                                const uploadsToDelete: GlassUploadsWithModuleNameAndAttemps[] =
-                                                    known.map(upload => ({
-                                                        ...upload,
-                                                        attempts:
-                                                            uploadsToContinueAsyncDeletion.find(
-                                                                uploadAsyncDeletions =>
-                                                                    uploadAsyncDeletions.uploadId === upload.id
-                                                            )?.attempts || 0,
-                                                    }));
+                                                const uploadsToDelete: QueuedDeletion[] = known.map(upload => ({
+                                                    ...upload,
+                                                    attempts:
+                                                        uploadsToContinueAsyncDeletion.find(
+                                                            uploadAsyncDeletions =>
+                                                                uploadAsyncDeletions.uploadId === upload.id
+                                                        )?.attempts || 0,
+                                                }));
 
                                                 if (uploadsToDelete.length === 0) {
                                                     consoleLogger.debug(`END - No remaining uploads to delete.`);
@@ -323,13 +325,14 @@ async function main() {
                     })
                     .run(
                         () => {
-                            if (deletionRun.failed === 0) {
+                            const { tried, failed, statusWarnings, queueNotRemoved } = deletionRun;
+                            if (failed === 0 && statusWarnings === 0 && queueNotRemoved === 0) {
                                 consoleLogger.debug(
-                                    `SUCCESS - Deleted all uploaded datasets marked for deletion with status PENDING (${deletionRun.tried} tried).`
+                                    `SUCCESS - Deleted all uploaded datasets marked for deletion with status PENDING (${tried} tried).`
                                 );
                             } else {
                                 failRun(
-                                    `FINISHED WITH FAILURES - ${deletionRun.failed} of ${deletionRun.tried} deletions tried did not complete (each is retried on the next run, or marked as an error after the maximum attempts).`
+                                    `FINISHED WITH PROBLEMS - ${failed} of ${tried} deletions tried did not complete (each is retried on the next run, or closed with an error: see the ERROR lines); ${statusWarnings} deleted upload(s) left a data submission status to fix by hand (see the STATUS NOT RESET lines); ${queueNotRemoved} deletion(s) left their queue entries (see the QUEUE ENTRY NOT REMOVED lines).`
                                 );
                             }
                         },
@@ -346,9 +349,7 @@ async function main() {
 }
 
 /** What this run did, for its closing message and exit code. */
-const deletionRun = { tried: 0, failed: 0 };
-
-type GlassUploadsWithModuleNameAndAttemps = GlassUploads & { moduleName: GlassModuleName; attempts: number };
+const deletionRun = { tried: 0, failed: 0, statusWarnings: 0, queueNotRemoved: 0 };
 
 function getMaxAttemptsForAsyncDeletionsFromDatastore(
     glassGeneralInfoRepository: GeneralInfoRepository
@@ -369,16 +370,12 @@ function deleteFromDatastoreAndSetDeletionErrorStatusToUploads(
                 ", "
             )} and removing from async-deletions in Datastore`
         );
-        return removeAsyncDeletionsFromDatastore(
-            uploadIdsToSetAsyncDeletionErrorStatus,
-            glassAsyncDeletionsRepository
-        ).flatMap(() => {
-            return new SetMultipleUploadErrorAsyncDeletingUseCase(glassUploadsRepository)
-                .execute(uploadIdsToSetAsyncDeletionErrorStatus)
-                .flatMap(() => {
-                    return Future.success(undefined);
-                });
-        });
+        // Flag first: if removing the entries then fails, the queue reader still drops them (closedUploads).
+        return new SetMultipleUploadErrorAsyncDeletingUseCase(glassUploadsRepository)
+            .execute(uploadIdsToSetAsyncDeletionErrorStatus)
+            .flatMap(() =>
+                removeAsyncDeletionsFromDatastore(uploadIdsToSetAsyncDeletionErrorStatus, glassAsyncDeletionsRepository)
+            );
     }
 }
 
@@ -402,20 +399,13 @@ function getRequestedAsyncDeletions(
                     `Upload ${upload.id} (org unit ${upload.orgUnit}, module ${upload.module}, period ${upload.period}, file ${upload.fileName}) has no recorded deletion request: removed from the deletion queue, nothing deleted`
                 )
             );
+            result.closedUploads.forEach(upload =>
+                consoleLogger.error(
+                    `Upload ${upload.id} (org unit ${upload.orgUnit}, module ${upload.module}, period ${upload.period}, file ${upload.fileName}) was queued again but its deletion was already closed with an error: removed from the deletion queue, nothing deleted`
+                )
+            );
             return result;
         });
-}
-
-function removeAsyncDeletionByIdFromDatastore(
-    uploadIdToRemove: Id,
-    glassAsyncDeletionsRepository: GlassAsyncDeletionsRepository
-): FutureData<void> {
-    return new RemoveAsyncDeletionByIdUseCase(glassAsyncDeletionsRepository).execute(uploadIdToRemove);
-}
-
-/** The queued id and every upload deleted with it: the queued row may be the SAMPLE of a RIS/SAMPLE pair. */
-function queueIdsOf(queued: GlassUploads, ...deleted: Array<GlassUploads | undefined>): Id[] {
-    return [...new Set([queued.id, ...deleted.flatMap(upload => (upload ? [upload.id] : []))])];
 }
 
 function removeAsyncDeletionsFromDatastore(
@@ -423,33 +413,6 @@ function removeAsyncDeletionsFromDatastore(
     glassAsyncDeletionsRepository: GlassAsyncDeletionsRepository
 ): FutureData<void> {
     return new RemoveAsyncDeletionsUseCase(glassAsyncDeletionsRepository).execute(uploadIdsToRemove);
-}
-
-function setAsyncDeletionsStatus(
-    glassAsyncDeletionsRepository: GlassAsyncDeletionsRepository,
-    uploadIds: Id[],
-    status: GlassAsyncDeletionStatus
-): FutureData<void> {
-    return new SetAsyncDeletionsStatusUseCase(glassAsyncDeletionsRepository).execute(uploadIds, status);
-}
-
-function incrementAsyncDeletionOrDeleteIfMaxAttemptAndSetErrorStatus(
-    glassAsyncDeletionsRepository: GlassAsyncDeletionsRepository,
-    glassUploadsRepository: GlassUploadsRepository,
-    upload: GlassUploadsWithModuleNameAndAttemps,
-    maxAttemptsForAsyncDeletions: number
-): FutureData<void> {
-    deletionRun.failed++;
-    const nextAttempt = upload.attempts + 1;
-    if (nextAttempt >= maxAttemptsForAsyncDeletions) {
-        return removeAsyncDeletionByIdFromDatastore(upload.id, glassAsyncDeletionsRepository).flatMap(() => {
-            return new SetMultipleUploadErrorAsyncDeletingUseCase(glassUploadsRepository).execute([upload.id]);
-        });
-    } else {
-        return new IncrementAsyncDeletionAttemptsAndResetStatusUseCase(glassAsyncDeletionsRepository).execute(
-            upload.id
-        );
-    }
 }
 
 /**
@@ -483,43 +446,10 @@ function withSignsOfLife<Data>(
     });
 }
 
-function isPendingDeletion(
-    glassAsyncDeletionsRepository: GlassAsyncDeletionsRepository,
-    uploadId: Id
-): FutureData<boolean> {
-    return new GetAsyncDeletionByIdUseCase(glassAsyncDeletionsRepository).execute(uploadId).flatMap(upload => {
-        return Future.success(upload?.status === "PENDING");
-    });
-}
-
 // TODO: send notification to users
-
-function requirePartnerToDelete(queued: GlassUploads, partner: GlassUploads): FutureData<GlassUploads> {
-    if (isPartnerToDelete(queued, partner)) return Future.success(partner);
-    consoleLogger.warn(
-        `Upload ${partner.id} is linked to ${queued.id} but has no deletion request, or another country, period or module: left untouched`
-    );
-    return Future.error(`Partner ${partner.id} not requested for deletion`);
-}
 
 function getGlassModulesFromDatastore(glassModuleRepository: GlassModuleRepository): FutureData<GlassModule[]> {
     return glassModuleRepository.getAll();
-}
-
-function getGlassUploadByIdUseCase(
-    uploadId: Id,
-    glassUploadsRepository: GlassUploadsRepository
-): FutureData<GlassUploads> {
-    return new GetGlassUploadByIdUseCase(glassUploadsRepository).execute(uploadId);
-}
-
-function getGlassUploadByCorrespondingRisUploadId(
-    correspondingRisUploadId: Id,
-    glassUploadsRepository: GlassUploadsRepository
-): FutureData<GlassUploads> {
-    return new GetGlassUploadsByCorrespondingRisUploadIdUseCase(glassUploadsRepository).execute(
-        correspondingRisUploadId
-    );
 }
 
 function getArrayBufferOfFile(
@@ -538,7 +468,7 @@ function deleteUploadAndDocumentFromDatasoreAndDHIS2(
         glassModuleRepository: GlassModuleRepository;
         instanceRepository: InstanceRepository;
     }
-): FutureData<void> {
+): FutureData<UploadDeleted> {
     return new DeleteDocumentInfoByUploadIdUseCase(
         repositories.glassDocumentsRepository,
         repositories.glassUploadsRepository,
@@ -547,9 +477,9 @@ function deleteUploadAndDocumentFromDatasoreAndDHIS2(
         repositories.instanceRepository
     )
         .execute(upload.id)
-        .flatMap(() => {
+        .map(deleted => {
             consoleLogger.debug(`Upload and document ${upload.fileName} deleted in Datastore and from DHIS2 documents`);
-            return Future.success(undefined);
+            return deleted;
         });
 }
 
@@ -602,25 +532,7 @@ function deleteDatasetValuesOrEvents(
     primaryArrayBuffer: ArrayBuffer | undefined,
     secondaryArrayBuffer: ArrayBuffer | undefined,
     currentModule: GlassModule,
-    repositories: {
-        sampleDataRepository: SampleDataRepository;
-        metadataRepository: MetadataRepository;
-        dataValuesRepository: DataValuesRepository;
-        excelRepository: ExcelRepository;
-        instanceRepository: InstanceRepository;
-        glassDocumentsRepository: GlassDocumentsRepository;
-        glassUploadsRepository: GlassUploadsRepository;
-        dhis2EventsDefaultRepository: Dhis2EventsDefaultRepository;
-        programRulesMetadataRepository: ProgramRulesMetadataRepository;
-        glassAtcRepository: GlassATCRepository;
-        risDataRepository: RISDataRepository;
-        risIndividualFungalRepository: RISIndividualFungalDataRepository;
-        trackerRepository: TrackerRepository;
-        glassModuleRepository: GlassModuleRepository;
-        atcRepository: GlassATCRepository;
-        amcProductRepository: AMCProductDataRepository;
-        amcSubstanceDataRepository: AMCSubstanceDataRepository;
-    }
+    repositories: DeletionRepositories
 ): FutureData<{
     deletePrimaryFileSummary: ImportSummary | undefined;
     deleteSecondaryFileSummary: ImportSummary | undefined;
@@ -649,381 +561,190 @@ function deleteDatasetValuesOrEvents(
     });
 }
 
-function getPrimaryAndSecondaryUploadsToDelete(
-    rowToDelete: GlassUploadsWithModuleNameAndAttemps,
-    moduleProperties: Map<string, ModuleDetails>,
-    currentModuleName: GlassModuleName,
-    glassUploadsRepository: GlassUploadsRepository
-): FutureData<{ primaryUploadToDelete: GlassUploads | undefined; secondaryUploadToDelete: GlassUploads | undefined }> {
-    const module = moduleProperties.get(currentModuleName);
+type DeletionRepositories = {
+    sampleDataRepository: SampleDataRepository;
+    metadataRepository: MetadataRepository;
+    dataValuesRepository: DataValuesRepository;
+    excelRepository: ExcelRepository;
+    instanceRepository: InstanceRepository;
+    glassDocumentsRepository: GlassDocumentsRepository;
+    glassUploadsRepository: GlassUploadsRepository;
+    dhis2EventsDefaultRepository: Dhis2EventsDefaultRepository;
+    programRulesMetadataRepository: ProgramRulesMetadataRepository;
+    glassAtcRepository: GlassATCRepository;
+    risDataRepository: RISDataRepository;
+    risIndividualFungalRepository: RISIndividualFungalDataRepository;
+    trackerRepository: TrackerRepository;
+    glassModuleRepository: GlassModuleRepository;
+    atcRepository: GlassATCRepository;
+    amcProductRepository: AMCProductDataRepository;
+    amcSubstanceDataRepository: AMCSubstanceDataRepository;
+    glassAsyncDeletionsRepository: GlassAsyncDeletionsRepository;
+    glassDataSubmissionRepository: GlassDataSubmissionsRepository;
+};
 
-    if (!module) {
-        return Future.error(`Module "${currentModuleName}" is not defined in moduleProperties`);
-    }
+/**
+ * Downloads the files the deletion reads (see primaryDeleteReadsFile) and deletes the values or events of each file
+ * that may hold any (secondaryUploadMayHoldValues). False when DHIS2 reported an error or a needed file is missing.
+ */
+function deleteDataOfPair(
+    queued: QueuedDeletion,
+    { primary, secondary }: UploadPair,
+    glassModules: GlassModule[],
+    repositories: DeletionRepositories
+): FutureData<boolean> {
+    const currentModule = glassModules.find(module => module.name === queued.moduleName);
+    if (!currentModule) return Future.error(`Module ${queued.moduleName} not found`);
 
-    const { isSecondaryFileApplicable, isSecondaryRelated, primaryFileType } = module;
+    const primaryFileToDownload = primary && primaryDeleteReadsFile(currentModule.name) ? primary : undefined;
+    consoleLogger.debug(`Downloading files to delete: ${primaryFileToDownload?.fileId}, ${secondary?.fileId}`);
 
-    const fileTypeLower = rowToDelete.fileType.toLowerCase();
-    const primaryFileTypeLower = primaryFileType.toLowerCase();
-    const isPrimaryFile = fileTypeLower === primaryFileTypeLower;
+    return Future.joinObj({
+        primaryArrayBuffer: primaryFileToDownload
+            ? getArrayBufferOfFile(primaryFileToDownload.fileId, repositories)
+            : Future.success(undefined),
+        secondaryArrayBuffer: secondary
+            ? getArrayBufferOfFile(secondary.fileId, repositories)
+            : Future.success(undefined),
+    }).flatMap(({ primaryArrayBuffer, secondaryArrayBuffer }) => {
+        const { glassAsyncDeletionsRepository } = repositories;
 
-    // Case 1: Secondary file applicable and related (AMR: RIS + Sample)
-    if (isSecondaryFileApplicable && isSecondaryRelated) {
-        type UploadPair = {
-            primaryUploadToDelete: GlassUploads | undefined;
-            secondaryUploadToDelete: GlassUploads | undefined;
-        };
-        if (isPrimaryFile) {
-            return getGlassUploadByCorrespondingRisUploadId(rowToDelete.id, glassUploadsRepository)
-                .flatMap(partner => requirePartnerToDelete(rowToDelete, partner))
-                .flatMap(secondaryUploadToDelete =>
-                    Future.success<UploadPair, string>({ primaryUploadToDelete: rowToDelete, secondaryUploadToDelete })
+        if (primary) {
+            return withSignsOfLife(glassAsyncDeletionsRepository, queued.id, () =>
+                deleteDatasetValuesOrEvents(
+                    primary,
+                    secondary,
+                    primaryArrayBuffer,
+                    secondaryArrayBuffer,
+                    currentModule,
+                    repositories
                 )
-                .flatMapError(_error => {
+            ).map(({ deletePrimaryFileSummary, deleteSecondaryFileSummary }) => {
+                if (deletePrimaryFileSummary) {
                     consoleLogger.debug(
-                        `Secondary upload for primary ${rowToDelete.id} not found in DHIS2, proceeding with primary-only deletion`
+                        `Delete data from primary file summary: ${JSON.stringify(deletePrimaryFileSummary)}`
                     );
-                    return Future.success<UploadPair, string>({
-                        primaryUploadToDelete: rowToDelete,
-                        secondaryUploadToDelete: undefined,
-                    });
-                });
-        } else {
-            return getGlassUploadByIdUseCase(rowToDelete.correspondingRisUploadId, glassUploadsRepository)
-                .flatMap(partner => requirePartnerToDelete(rowToDelete, partner))
-                .flatMap(primaryUploadToDelete =>
-                    Future.success<UploadPair, string>({ primaryUploadToDelete, secondaryUploadToDelete: rowToDelete })
-                )
-                .flatMapError(_error => {
+                }
+                if (deleteSecondaryFileSummary) {
                     consoleLogger.debug(
-                        `Primary upload ${rowToDelete.correspondingRisUploadId} not found in DHIS2, proceeding with secondary-only deletion`
+                        `Delete data from secondary file summary: ${JSON.stringify(deleteSecondaryFileSummary)}`
                     );
-                    return Future.success<UploadPair, string>({
-                        primaryUploadToDelete: undefined,
-                        secondaryUploadToDelete: rowToDelete,
-                    });
-                });
+                }
+                if (
+                    deletePrimaryFileSummary?.status === IMPORT_SUMMARY_STATUS_ERROR ||
+                    deleteSecondaryFileSummary?.status === IMPORT_SUMMARY_STATUS_ERROR
+                ) {
+                    consoleLogger.error(
+                        `An error occured while deleting the data. Primary file: ${primary.fileName}, secondary file: ${secondary?.fileName}`
+                    );
+                    return false;
+                }
+                if (deletePrimaryFileSummary) consoleLogger.debug(`Data from primary file ${primary.fileName} deleted`);
+                if (secondary && deleteSecondaryFileSummary) {
+                    consoleLogger.debug(`Data from secondary file ${secondary.fileName} deleted`);
+                }
+                return true;
+            });
         }
-    }
 
-    // Case 2: Secondary file NOT related
-    if (!isSecondaryRelated) {
-        return isPrimaryFile
-            ? Future.success({
-                  primaryUploadToDelete: rowToDelete,
-                  secondaryUploadToDelete: undefined,
-              })
-            : Future.success({
-                  primaryUploadToDelete: undefined,
-                  secondaryUploadToDelete: rowToDelete,
-              });
-    }
+        if (secondary && secondaryArrayBuffer) {
+            const isDryRunReq = !!moduleProperties.get(currentModule.name)?.isDryRunReq;
+            if (!secondaryUploadMayHoldValues(secondary.status, isDryRunReq)) return Future.success(true);
 
-    // Case 3: Secondary file not applicable
-    return Future.success({
-        primaryUploadToDelete: rowToDelete,
-        secondaryUploadToDelete: undefined,
+            consoleLogger.debug(`Delete only secondary uploaded dataset`);
+            return withSignsOfLife(glassAsyncDeletionsRepository, queued.id, () =>
+                deleteDatasetValuesOrEventsFromSecondaryUploaded(
+                    currentModule,
+                    secondary,
+                    secondaryArrayBuffer,
+                    repositories
+                )
+            ).map(deleteSecondaryFileSummary => {
+                if (deleteSecondaryFileSummary) {
+                    consoleLogger.debug(
+                        `Delete data from secondary file summary: ${JSON.stringify(deleteSecondaryFileSummary)}`
+                    );
+                }
+                if (deleteSecondaryFileSummary && deleteSecondaryFileSummary.status !== IMPORT_SUMMARY_STATUS_ERROR) {
+                    consoleLogger.debug(`Data from secondary file ${secondary.fileName} deleted`);
+                    return true;
+                }
+                consoleLogger.error(`An error occured while deleting the data. Secondary file: ${secondary.fileName}`);
+                return false;
+            });
+        }
+
+        consoleLogger.error(
+            `An error occured while deleting file, file not found. Upload selected to delete: ${queued.id}`
+        );
+        return Future.success(false);
     });
 }
 
-// Deleting a uploaded dataset completely has the following steps:
-// 0. Check if the upload is pending deletion and set status to "DELETING"
-// 1. Delete corresponsding datasetValue/event for each row in the file if it may hold any (secondaryUploadMayHoldValues)
-// 2. Delete corresponding 'upload' and 'document' from Datastore, and delete corresponding document from DHIS2
-// 3. If some error occurs while deleting the data, increment the attempts and set errorAsyncDeleting in upload if max attempts reached
-// 4. Remove the async-deletion from Datastore
+// Each queue entry goes through ProcessAsyncDeletionUseCase, which re-reads it, decides and records the outcome;
+// the steps that delete data and records are the server's own (deleteDataOfPair, the shared record delete).
 function deleteUploadedDatasets(
-    uploadsToDelete: GlassUploadsWithModuleNameAndAttemps[],
+    uploadsToDelete: QueuedDeletion[],
     maxAttemptsForAsyncDeletions: number,
     glassModules: GlassModule[],
-    repositories: {
-        sampleDataRepository: SampleDataRepository;
-        metadataRepository: MetadataRepository;
-        dataValuesRepository: DataValuesRepository;
-        excelRepository: ExcelRepository;
-        instanceRepository: InstanceRepository;
-        glassDocumentsRepository: GlassDocumentsRepository;
-        glassUploadsRepository: GlassUploadsRepository;
-        dhis2EventsDefaultRepository: Dhis2EventsDefaultRepository;
-        programRulesMetadataRepository: ProgramRulesMetadataRepository;
-        glassAtcRepository: GlassATCRepository;
-        risDataRepository: RISDataRepository;
-        risIndividualFungalRepository: RISIndividualFungalDataRepository;
-        trackerRepository: TrackerRepository;
-        glassModuleRepository: GlassModuleRepository;
-        atcRepository: GlassATCRepository;
-        amcProductRepository: AMCProductDataRepository;
-        amcSubstanceDataRepository: AMCSubstanceDataRepository;
-        glassAsyncDeletionsRepository: GlassAsyncDeletionsRepository;
-        glassDataSubmissionRepository: GlassDataSubmissionsRepository;
-    }
+    repositories: DeletionRepositories
 ): FutureData<void> {
     return Future.sequential(
-        uploadsToDelete.map(uploadToDelete => {
-            return Future.fromPromise(new Promise(resolve => setTimeout(resolve, 500))).flatMap(() => {
-                return isPendingDeletion(repositories.glassAsyncDeletionsRepository, uploadToDelete.id).flatMap(
-                    isPending => {
-                        if (!isPending) {
-                            consoleLogger.debug(`Upload ${uploadToDelete.id} is not pending deletion`);
-                            return Future.success(undefined);
-                        } else {
-                            consoleLogger.debug(
-                                `Deleting upload ${uploadToDelete.id} from module ${uploadToDelete.moduleName}, org unit ${uploadToDelete.orgUnit} and period ${uploadToDelete.period}, requested by ${uploadToDelete.deletionRequest?.requestedBy} at ${uploadToDelete.deletionRequest?.requestedAt} (reason: ${uploadToDelete.deletionRequest?.reason})`
-                            );
-                            deletionRun.tried++;
-                            return setAsyncDeletionsStatus(
-                                repositories.glassAsyncDeletionsRepository,
-                                [uploadToDelete.id],
-                                "DELETING"
-                            )
-                                .flatMap(() => {
-                                    return getPrimaryAndSecondaryUploadsToDelete(
-                                        uploadToDelete,
-                                        moduleProperties,
-                                        uploadToDelete.moduleName,
-                                        repositories.glassUploadsRepository
-                                    ).flatMap(({ primaryUploadToDelete, secondaryUploadToDelete }) => {
-                                        const currentModule = glassModules.find(
-                                            module => module.name === uploadToDelete.moduleName
-                                        );
-                                        if (!currentModule) {
-                                            consoleLogger.error(`Module ${uploadToDelete.moduleName} not found`);
-                                            return incrementAsyncDeletionOrDeleteIfMaxAttemptAndSetErrorStatus(
-                                                repositories.glassAsyncDeletionsRepository,
-                                                repositories.glassUploadsRepository,
-                                                uploadToDelete,
-                                                maxAttemptsForAsyncDeletions
-                                            );
-                                        }
-
-                                        // Only the files the deletion reads are downloaded (see primaryDeleteReadsFile).
-                                        const primaryFileToDownload = primaryDeleteReadsFile(currentModule.name)
-                                            ? primaryUploadToDelete
-                                            : undefined;
-                                        consoleLogger.debug(
-                                            `Downloading files to delete: ${primaryFileToDownload?.fileId}, ${secondaryUploadToDelete?.fileId}`
-                                        );
-
-                                        return Future.joinObj({
-                                            primaryArrayBuffer: primaryFileToDownload
-                                                ? getArrayBufferOfFile(primaryFileToDownload.fileId, repositories)
-                                                : Future.success(undefined),
-                                            secondaryArrayBuffer: secondaryUploadToDelete
-                                                ? getArrayBufferOfFile(secondaryUploadToDelete.fileId, repositories)
-                                                : Future.success(undefined),
-                                        }).flatMap(({ primaryArrayBuffer, secondaryArrayBuffer }) => {
-                                            if (primaryUploadToDelete) {
-                                                return withSignsOfLife(
-                                                    repositories.glassAsyncDeletionsRepository,
-                                                    uploadToDelete.id,
-                                                    () =>
-                                                        deleteDatasetValuesOrEvents(
-                                                            primaryUploadToDelete,
-                                                            secondaryUploadToDelete,
-                                                            primaryArrayBuffer,
-                                                            secondaryArrayBuffer,
-                                                            currentModule,
-                                                            repositories
-                                                        )
-                                                ).flatMap(
-                                                    ({ deletePrimaryFileSummary, deleteSecondaryFileSummary }) => {
-                                                        if (deletePrimaryFileSummary) {
-                                                            consoleLogger.debug(
-                                                                `Delete data from primary file summary: ${JSON.stringify(
-                                                                    deletePrimaryFileSummary
-                                                                )}`
-                                                            );
-                                                        }
-
-                                                        if (deleteSecondaryFileSummary) {
-                                                            consoleLogger.debug(
-                                                                `Delete data from secondary file summary: ${JSON.stringify(
-                                                                    deleteSecondaryFileSummary
-                                                                )}`
-                                                            );
-                                                        }
-
-                                                        if (
-                                                            deletePrimaryFileSummary?.status ===
-                                                                IMPORT_SUMMARY_STATUS_ERROR ||
-                                                            deleteSecondaryFileSummary?.status ===
-                                                                IMPORT_SUMMARY_STATUS_ERROR
-                                                        ) {
-                                                            consoleLogger.error(
-                                                                `An error occured while deleting the data. Primary file: ${primaryUploadToDelete.fileName}, secondary file: ${secondaryUploadToDelete?.fileName}`
-                                                            );
-                                                            return incrementAsyncDeletionOrDeleteIfMaxAttemptAndSetErrorStatus(
-                                                                repositories.glassAsyncDeletionsRepository,
-                                                                repositories.glassUploadsRepository,
-                                                                uploadToDelete,
-                                                                maxAttemptsForAsyncDeletions
-                                                            );
-                                                        }
-
-                                                        if (deletePrimaryFileSummary) {
-                                                            consoleLogger.debug(
-                                                                `Data from primary file ${primaryUploadToDelete.fileName} deleted`
-                                                            );
-                                                        }
-
-                                                        if (secondaryUploadToDelete && deleteSecondaryFileSummary) {
-                                                            consoleLogger.debug(
-                                                                `Data from secondary file ${secondaryUploadToDelete.fileName} deleted`
-                                                            );
-                                                        }
-
-                                                        return deleteUploadAndDocumentFromDatasoreAndDHIS2(
-                                                            primaryUploadToDelete,
-                                                            repositories
-                                                        ).flatMap(() => {
-                                                            if (secondaryUploadToDelete) {
-                                                                return deleteUploadAndDocumentFromDatasoreAndDHIS2(
-                                                                    secondaryUploadToDelete,
-                                                                    repositories
-                                                                ).flatMap(() => {
-                                                                    return removeAsyncDeletionsFromDatastore(
-                                                                        queueIdsOf(
-                                                                            uploadToDelete,
-                                                                            primaryUploadToDelete,
-                                                                            secondaryUploadToDelete
-                                                                        ),
-                                                                        repositories.glassAsyncDeletionsRepository
-                                                                    ).flatMap(() => {
-                                                                        consoleLogger.debug(
-                                                                            `SUCCESS - Deleted async-deletions id from Datastore ${uploadToDelete.id}`
-                                                                        );
-                                                                        return Future.success(undefined);
-                                                                    });
-                                                                });
-                                                            } else {
-                                                                return removeAsyncDeletionsFromDatastore(
-                                                                    queueIdsOf(
-                                                                        uploadToDelete,
-                                                                        primaryUploadToDelete,
-                                                                        secondaryUploadToDelete
-                                                                    ),
-                                                                    repositories.glassAsyncDeletionsRepository
-                                                                ).flatMap(() => {
-                                                                    consoleLogger.debug(
-                                                                        `SUCCESS - Deleted async-deletions id from Datastore ${uploadToDelete.id}`
-                                                                    );
-                                                                    return Future.success(undefined);
-                                                                });
-                                                            }
-                                                        });
-                                                    }
-                                                );
-                                            } else if (secondaryUploadToDelete && secondaryArrayBuffer) {
-                                                if (
-                                                    secondaryUploadMayHoldValues(
-                                                        secondaryUploadToDelete.status,
-                                                        !!moduleProperties.get(currentModule.name)?.isDryRunReq
-                                                    )
-                                                ) {
-                                                    consoleLogger.debug(`Delete only secondary uploaded dataset`);
-                                                    return withSignsOfLife(
-                                                        repositories.glassAsyncDeletionsRepository,
-                                                        uploadToDelete.id,
-                                                        () =>
-                                                            deleteDatasetValuesOrEventsFromSecondaryUploaded(
-                                                                currentModule,
-                                                                secondaryUploadToDelete,
-                                                                secondaryArrayBuffer,
-                                                                repositories
-                                                            )
-                                                    ).flatMap(deleteSecondaryFileSummary => {
-                                                        if (deleteSecondaryFileSummary) {
-                                                            consoleLogger.debug(
-                                                                `Delete data from secondary file summary: ${JSON.stringify(
-                                                                    deleteSecondaryFileSummary
-                                                                )}`
-                                                            );
-                                                        }
-                                                        if (
-                                                            deleteSecondaryFileSummary &&
-                                                            deleteSecondaryFileSummary.status !==
-                                                                IMPORT_SUMMARY_STATUS_ERROR
-                                                        ) {
-                                                            consoleLogger.debug(
-                                                                `Data from secondary file ${secondaryUploadToDelete.fileName} deleted`
-                                                            );
-                                                            return deleteUploadAndDocumentFromDatasoreAndDHIS2(
-                                                                secondaryUploadToDelete,
-                                                                repositories
-                                                            ).flatMap(() => {
-                                                                return removeAsyncDeletionByIdFromDatastore(
-                                                                    secondaryUploadToDelete.id,
-                                                                    repositories.glassAsyncDeletionsRepository
-                                                                ).flatMap(() => {
-                                                                    consoleLogger.debug(
-                                                                        `SUCCESS - Deleted async-deletions id from Datastore ${uploadToDelete.id}`
-                                                                    );
-                                                                    return Future.success(undefined);
-                                                                });
-                                                            });
-                                                        } else {
-                                                            consoleLogger.error(
-                                                                `An error occured while deleting the data. Secondary file: ${secondaryUploadToDelete?.fileName}`
-                                                            );
-                                                            return incrementAsyncDeletionOrDeleteIfMaxAttemptAndSetErrorStatus(
-                                                                repositories.glassAsyncDeletionsRepository,
-                                                                repositories.glassUploadsRepository,
-                                                                uploadToDelete,
-                                                                maxAttemptsForAsyncDeletions
-                                                            );
-                                                        }
-                                                    });
-                                                } else {
-                                                    return deleteUploadAndDocumentFromDatasoreAndDHIS2(
-                                                        secondaryUploadToDelete,
-                                                        repositories
-                                                    ).flatMap(() => {
-                                                        return removeAsyncDeletionByIdFromDatastore(
-                                                            secondaryUploadToDelete.id,
-                                                            repositories.glassAsyncDeletionsRepository
-                                                        ).flatMap(() => {
-                                                            consoleLogger.debug(
-                                                                `SUCCESS - Deleted async-deletions id from Datastore ${uploadToDelete.id}`
-                                                            );
-                                                            return Future.success(undefined);
-                                                        });
-                                                    });
-                                                }
-                                            } else {
-                                                consoleLogger.error(
-                                                    `An error occured while deleting file, file not found. Upload selected to delete: ${uploadToDelete.id}`
-                                                );
-                                                return incrementAsyncDeletionOrDeleteIfMaxAttemptAndSetErrorStatus(
-                                                    repositories.glassAsyncDeletionsRepository,
-                                                    repositories.glassUploadsRepository,
-                                                    uploadToDelete,
-                                                    maxAttemptsForAsyncDeletions
-                                                );
-                                            }
-                                        });
-                                    });
-                                })
-                                .flatMapError(error => {
-                                    // Safety net: catches any error that escaped the explicit handlers above
-                                    // after DELETING status was already set. Resets to PENDING for retry
-                                    // (or marks as error if max attempts reached) so the upload never stays
-                                    // permanently stuck in DELETING.
-                                    consoleLogger.error(
-                                        `Unexpected error during deletion of upload ${uploadToDelete.id}, resetting for retry: ${error}`
-                                    );
-                                    return incrementAsyncDeletionOrDeleteIfMaxAttemptAndSetErrorStatus(
-                                        repositories.glassAsyncDeletionsRepository,
-                                        repositories.glassUploadsRepository,
-                                        uploadToDelete,
-                                        maxAttemptsForAsyncDeletions
-                                    );
-                                });
-                        }
-                    }
-                );
-            });
-        })
+        uploadsToDelete.map(uploadToDelete =>
+            Future.fromPromise(new Promise(resolve => setTimeout(resolve, 500))).flatMap(() =>
+                new ProcessAsyncDeletionUseCase(repositories, {
+                    deleteData: pair => deleteDataOfPair(uploadToDelete, pair, glassModules, repositories),
+                    deleteUploadRecord: upload => deleteUploadAndDocumentFromDatasoreAndDHIS2(upload, repositories),
+                })
+                    .execute(uploadToDelete, maxAttemptsForAsyncDeletions)
+                    .map(result => reportDeletion(uploadToDelete, result))
+            )
+        )
     ).toVoid();
+}
+
+/** Deletion and status reset are reported on separate lines: a reset that failed never hides behind the deletion. */
+function reportDeletion(queued: QueuedDeletion, result: AsyncDeletionResult): void {
+    switch (result.kind) {
+        case "skipped":
+            return;
+        case "deleted":
+            deletionRun.tried++;
+            consoleLogger.debug(`SUCCESS - Deleted uploads ${result.uploadIds.join(", ")} (queued ${queued.id})`);
+            result.statusWarnings.forEach(warning => {
+                deletionRun.statusWarnings++;
+                failRun(`STATUS NOT RESET - ${warning}`);
+            });
+            if (result.queueNotRemoved) {
+                deletionRun.queueNotRemoved++;
+                failRun(
+                    `QUEUE ENTRY NOT REMOVED - ${
+                        result.queueNotRemoved
+                    }. The uploads are deleted: do not delete them again; the entries are dropped after the stale reset (${
+                        ASYNC_UPLOAD_STALE_AFTER_MS / 3600000
+                    }h).`
+                );
+            }
+            return;
+        case "retry":
+            deletionRun.tried++;
+            deletionRun.failed++;
+            consoleLogger.error(
+                `Deletion of upload ${queued.id} did not complete and will be retried (attempt ${
+                    queued.attempts + 1
+                }): ${result.reason}`
+            );
+            return;
+        case "closed":
+            deletionRun.tried++;
+            deletionRun.failed++;
+            failRun(
+                `ERROR - Deletion of uploads ${result.uploadIds.join(", ")} closed, ${
+                    result.reason
+                }. errorAsyncDeleting set, deletion request kept: an admin must check them.`
+            );
+            return;
+    }
 }
 
 main();

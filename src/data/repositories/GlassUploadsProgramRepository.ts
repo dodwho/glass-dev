@@ -219,16 +219,12 @@ export class GlassUploadsProgramRepository implements GlassUploadsRepository {
         return this.getEventsWithFilters(filters).map(d2Events => d2Events.map(event => this.mapEventToUpload(event)));
     }
 
-    getByCorrespondingRisUploadId(correspondingRisUploadId: Id): FutureData<GlassUploads> {
+    getByCorrespondingRisUploadId(correspondingRisUploadId: Id): FutureData<Maybe<GlassUploads>> {
         return this.getEventsWithFilters({
             filter: `${uploadsDHIS2Ids.correspondingRisUploadId}:eq:${correspondingRisUploadId}`,
-        }).flatMap(d2Events => {
+        }).map(d2Events => {
             const event = d2Events[0];
-            if (event) {
-                return Future.success(this.mapEventToUpload(event));
-            } else {
-                return Future.error("No event found");
-            }
+            return event ? this.mapEventToUpload(event) : undefined;
         });
     }
 

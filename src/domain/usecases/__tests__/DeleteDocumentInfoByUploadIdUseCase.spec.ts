@@ -117,21 +117,33 @@ describe("DeleteDocumentInfoByUploadIdUseCase: status after deleting the last co
         expect(changeStatus).not.toHaveBeenCalled();
     });
 
-    it("still reports the delete as done when the status reset fails", async () => {
-        const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
-        const { run, deleteUpload } = setup({ deleted: upload("u1", "COMPLETED"), changeStatusFails: true });
-
-        expect((await run()).error).toBeUndefined();
-        expect(deleteUpload).toHaveBeenCalledWith("u1");
-        expect(consoleError).toHaveBeenCalledWith(expect.stringContaining("network down"));
-        consoleError.mockRestore();
+    it("returns no warning when the reset is done or not needed", async () => {
+        for (const options of [{ deleted: upload("u1", "COMPLETED") }, { deleted: upload("u1", "VALIDATED") }]) {
+            const { run } = setup(options);
+            expect(await run()).toEqual({ data: { statusWarning: undefined } });
+        }
     });
 
-    it("still deletes when the upload cannot be read first", async () => {
+    it("deletes, and warns with what identifies the submission, when the status reset fails (B-18)", async () => {
+        const { run, deleteUpload } = setup({ deleted: upload("u1", "COMPLETED"), changeStatusFails: true });
+
+        const { data, error } = await run();
+
+        expect(error).toBeUndefined();
+        expect(deleteUpload).toHaveBeenCalledWith("u1");
+        expect(data?.statusWarning).toBe(
+            "Upload u1 was deleted, but the status of its data submission (module amcModuleId, org unit ou1, period 2024) was not reset to NOT_COMPLETED: network down. If no completed upload is left, set it to NOT_COMPLETED by hand."
+        );
+    });
+
+    it("still deletes when the upload cannot be read first, and warns that the status was not checked", async () => {
         const { run, deleteUpload, changeStatus } = setup({ deleted: upload("u1", "COMPLETED"), getByIdFails: true });
 
-        expect((await run()).error).toBeUndefined();
+        const { data, error } = await run();
+
+        expect(error).toBeUndefined();
         expect(deleteUpload).toHaveBeenCalledWith("u1");
         expect(changeStatus).not.toHaveBeenCalled();
+        expect(data?.statusWarning).toContain("Upload u1 was deleted, but it could not be read first (not found)");
     });
 });

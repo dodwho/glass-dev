@@ -1,9 +1,9 @@
 import { vi } from "vitest";
-import { AsyncUploadProgress } from "../../../../entities/AsyncUploadProgress";
+import { AsyncUploadProgress, UnknownAsyncUploadProgress } from "../../../../entities/AsyncUploadProgress";
 import { Future } from "../../../../entities/Future";
 import { GlassAsyncUpload } from "../../../../entities/GlassAsyncUploads";
 import { AsyncUploadProgressRepository } from "../../../../repositories/AsyncUploadProgressRepository";
-import { COMPLETED_RETRY_FACTOR, mayHaveCompletedImport, splitByMaxAttempts } from "../AsyncUploadProgressTracker";
+import { COMPLETED_RETRY_FACTOR, importProgressOf, splitByMaxAttempts } from "../AsyncUploadProgressTracker";
 
 /*
  * An Individual/Fungal upload that used up its attempts is marked failed and the country is told to upload it
@@ -74,23 +74,48 @@ describe("splitByMaxAttempts", () => {
     });
 });
 
-describe("mayHaveCompletedImport", () => {
+describe("splitByMaxAttempts with an UNKNOWN progress record (B-17)", () => {
+    const unknown = (uploadId: string): UnknownAsyncUploadProgress => ({
+        uploadId,
+        state: "UNKNOWN",
+        problem: 'unknown state "DONE"',
+    });
+
+    it("never marks it failed: the import may have stored data, and a failed mark invites a re-upload", () => {
+        const result = splitByMaxAttempts([queueItem("odd", MAX_ATTEMPTS + 1)], [unknown("odd")], MAX_ATTEMPTS);
+
+        expect(result.toFail).toEqual([]);
+        expect(result.toContinue.map(upload => upload.uploadId)).toEqual(["odd"]);
+    });
+
+    it("is bounded: it leaves the queue without a failed mark after the same limit as a COMPLETED one", () => {
+        const limit = MAX_ATTEMPTS * COMPLETED_RETRY_FACTOR;
+        const result = splitByMaxAttempts([queueItem("odd", limit)], [unknown("odd")], MAX_ATTEMPTS);
+
+        expect(result).toEqual({ toFail: [], toDrop: ["odd"], toContinue: [] });
+    });
+});
+
+describe("importProgressOf", () => {
     const repositoryReturning = (result: ReturnType<AsyncUploadProgressRepository["get"]>) =>
         ({ get: vi.fn(() => result) } as unknown as AsyncUploadProgressRepository);
 
-    it("is true for a COMPLETED record and false for no record or another state", async () => {
+    it("is COMPLETED for a COMPLETED record and NOT_COMPLETED for no record or another state", async () => {
         const completed = repositoryReturning(Future.success(progress("up1", "COMPLETED")));
         const running = repositoryReturning(Future.success(progress("up1", "IN_PROGRESS")));
         const none = repositoryReturning(Future.success(undefined));
 
-        await expect(mayHaveCompletedImport(completed, "up1").toPromise()).resolves.toBe(true);
-        await expect(mayHaveCompletedImport(running, "up1").toPromise()).resolves.toBe(false);
-        await expect(mayHaveCompletedImport(none, "up1").toPromise()).resolves.toBe(false);
+        await expect(importProgressOf(completed, "up1").toPromise()).resolves.toEqual({ state: "COMPLETED" });
+        await expect(importProgressOf(running, "up1").toPromise()).resolves.toEqual({ state: "NOT_COMPLETED" });
+        await expect(importProgressOf(none, "up1").toPromise()).resolves.toEqual({ state: "NOT_COMPLETED" });
     });
 
-    it("is true when the record cannot be read: the upload is then not marked as failed", async () => {
+    it("is UNKNOWN, never COMPLETED, when the record cannot be read or used", async () => {
         const unreadable = repositoryReturning(Future.error("DHIS2 is down"));
 
-        await expect(mayHaveCompletedImport(unreadable, "up1").toPromise()).resolves.toBe(true);
+        await expect(importProgressOf(unreadable, "up1").toPromise()).resolves.toEqual({
+            state: "UNKNOWN",
+            problem: "DHIS2 is down",
+        });
     });
 });
