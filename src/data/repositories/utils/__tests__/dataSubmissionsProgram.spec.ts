@@ -6,6 +6,7 @@ import {
     historyFromEvents,
     nextChangedAt,
     problemInEvents,
+    problemInKey,
     stageOfStatusChange,
     toTrackedEntity,
 } from "../dataSubmissionsProgram";
@@ -207,5 +208,54 @@ describe("nextChangedAt", () => {
 
     it("stays after the latest change when the clock is behind it", () => {
         expect(nextChangedAt([{ changedAt: "2026-11-12T10:05:00.000Z" }], now)).toBe("2026-11-12T10:05:00.001Z");
+    });
+});
+
+describe("problemInKey: a key a country can edit is checked against what it cannot", () => {
+    const written = toTrackedEntity(submission());
+    const key = dataSubmissionKey(submission());
+    const events = written.enrollments?.[0]?.events ?? [];
+    const whoEvent = events.find(event => event.programStage === ids.whoStage);
+    const countryEvent = events.find(event => event.programStage === ids.countryStage);
+    const withValue = (event: typeof countryEvent, dataElement: string, value?: string) => ({
+        ...event,
+        dataValues: (event?.dataValues ?? [])
+            .filter(dataValue => dataValue.dataElement !== dataElement)
+            .concat(value === undefined ? [] : [{ dataElement, value }]),
+    });
+
+    it("finds nothing in a submission as the app and the migration write it", () => {
+        expect(problemInKey(key, written.orgUnit, events)).toBeUndefined();
+    });
+
+    it("names a key that points at another org unit than the one the entity is registered in", () => {
+        expect(problemInKey(key, "otherOrgUnit", events)).toMatch(
+            /names org unit VPesUmegQpP.*registered in otherOrgUnit/
+        );
+        expect(problemInKey(key, undefined, events)).toMatch(/registered in \(none\)/);
+    });
+
+    it("names a WHO decision made on another key, or on none", () => {
+        const edited = `${AMR}|VPesUmegQpP|2023`;
+        expect(problemInKey(edited, written.orgUnit, events)).toContain(
+            `WHO decision of 2023-11-01T08:00:00.000 was made on ${AMR}|VPesUmegQpP|2022, not on its key ${edited}`
+        );
+        const withoutKey = events.map(event => (event === whoEvent ? withValue(event, ids.decidedKey) : event));
+        expect(problemInKey(key, written.orgUnit, withoutKey)).toMatch(/was made on no key/);
+    });
+
+    it("names a country-stage change to a status only WHO can set", () => {
+        const approvedByCountry = {
+            ...withValue(countryEvent, ids.countryStatus, "APPROVED"),
+            occurredAt: "2026-01-01T00:00:00.000",
+        };
+        expect(problemInKey(key, written.orgUnit, [...events, approvedByCountry])).toMatch(
+            /country-stage change of 2026-01-01T00:00:00.000 sets APPROVED/
+        );
+    });
+
+    it("leaves out events that are not status changes (not COMPLETED)", () => {
+        const scheduled = { ...withValue(whoEvent, ids.decidedKey, "another|key|2000"), status: "SCHEDULE" };
+        expect(problemInKey(key, written.orgUnit, [...events, scheduled])).toBeUndefined();
     });
 });

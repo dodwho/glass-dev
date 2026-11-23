@@ -3,6 +3,13 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 
 const scriptsDir = path.resolve(__dirname, "..");
+const srcDir = path.resolve(__dirname, "../..");
+
+/** Every non-test source file under `src`, as a path relative to `src` with forward slashes. */
+const sourceFiles = readdirSync(srcDir, { recursive: true, encoding: "utf8" })
+    .map(file => file.replace(/\\/g, "/"))
+    .filter(file => /\.tsx?$/.test(file) && !file.includes("__tests__") && !file.includes("locales/"));
+const read = (file: string) => readFileSync(path.join(srcDir, file), "utf8");
 
 describe("scripts and the data submissions store", () => {
     it("no script builds the DataStore repository itself, so all follow the dataSubmissionsStore setting", () => {
@@ -16,5 +23,37 @@ describe("scripts and the data submissions store", () => {
 
         expect(files.length).toBeGreaterThan(10);
         expect(offenders.map(file => path.basename(file))).toEqual([]);
+    });
+
+    it("every file that builds a submissions use case gets its repository from the selector", () => {
+        const useCases =
+            /new (GetSpecificDataSubmission|SetDataSubmissionStatus|SaveDataSubmissions|GetOpenDataSubmissionsByOU|GetDataSubmissionsByModuleAndOU|DeleteDocumentInfoByUploadId|GetGlassUploadsByDataSubmission|GetUploadsByDataSubmission)UseCase\(/;
+        const builders = sourceFiles.filter(file => useCases.test(read(file)));
+
+        expect(builders).toEqual(expect.arrayContaining(["CompositionRoot.ts", "scripts/cliAsyncDeletions.ts"]));
+        expect(builders.filter(file => !read(file).includes("getGlassDataSubmissionRepository"))).toEqual([]);
+    });
+});
+
+describe("the app and the stores", () => {
+    const adapters = /GlassDataSubmissions?(Default|Program)Repository/;
+
+    it("only the selector and the two adapters name an adapter: the webapp, the domain and the scripts never do", () => {
+        const namers = sourceFiles.filter(file => adapters.test(read(file)));
+
+        expect(namers.sort()).toEqual([
+            "data/repositories/GlassDataSubmissionDefaultRepository.ts",
+            "data/repositories/GlassDataSubmissionProgramRepository.ts",
+            "data/repositories/GlassDataSubmissionSelectedRepository.ts",
+        ]);
+    });
+
+    it("the DataStore key of the old store is read only by its adapter and by the migration, which reads it by design", () => {
+        const readers = sourceFiles.filter(file => read(file).includes("DataStoreKeys.DATA_SUBMISSIONS"));
+
+        expect(readers.sort()).toEqual([
+            "data/repositories/GlassDataSubmissionDefaultRepository.ts",
+            "scripts/submissions_datastore_to_program_migration.ts",
+        ]);
     });
 });

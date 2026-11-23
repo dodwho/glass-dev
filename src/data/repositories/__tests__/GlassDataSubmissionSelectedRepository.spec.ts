@@ -71,6 +71,36 @@ describe("GlassDataSubmissionSelectedRepository", () => {
         expect(program.getOpenDataSubmissionsByOU).toHaveBeenCalledTimes(1);
     });
 
+    it("goes back to the DataStore on the next call when the setting is switched back", async () => {
+        const { repository, dataStore, program, settings } = setup({ dataSubmissionsStore: "program" });
+        const changedBy = { id: "u", username: "n" };
+        const change = { from: ["COMPLETE" as const], to: "PENDING_APPROVAL" as const };
+
+        await repository.changeStatus("id1", change, changedBy).toPromise();
+        settings.general = { dataSubmissionsStore: "datastore" };
+        await repository.changeStatus("id1", change, changedBy).toPromise();
+        settings.general = {};
+        await repository.changeStatus("id1", change, changedBy).toPromise();
+
+        expect(program.changeStatus).toHaveBeenCalledTimes(1);
+        expect(dataStore.changeStatus).toHaveBeenCalledTimes(2);
+    });
+
+    it("fails when the general settings cannot be read, and uses neither store", async () => {
+        const dataStoreClient = {
+            getObject: () => Future.error("Request failed with status code 403"),
+        } as unknown as DataStoreClient;
+        const dataStore = stubRepository();
+        const program = stubRepository();
+        const repository = new GlassDataSubmissionSelectedRepository(dataStoreClient, dataStore, program);
+
+        const result = await repository.getDataSubmissionsByModuleAndOU("AMC", "ou1").runAsync();
+
+        expect(result.error).toBe("Request failed with status code 403");
+        expect(dataStore.getDataSubmissionsByModuleAndOU).not.toHaveBeenCalled();
+        expect(program.getDataSubmissionsByModuleAndOU).not.toHaveBeenCalled();
+    });
+
     it("fails on an unknown value and uses neither store", async () => {
         const { repository, dataStore, program } = setup({ dataSubmissionsStore: "Program" as "program" });
 

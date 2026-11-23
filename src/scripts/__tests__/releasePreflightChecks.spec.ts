@@ -1,7 +1,14 @@
 import * as references from "../../domain/entities/GlassMetadataReferences";
 import { uploadsDHIS2Ids } from "../../data/repositories/GlassUploadsProgramRepository";
 import { EGASP_FIELDS, getEgaspReliedOptionCodes } from "../../domain/usecases/data-entry/egasp/egaspChecks";
-import { collectReferenceIds, findMissing, findOptionDrift } from "../utils/releasePreflightChecks";
+import {
+    collectReferenceIds,
+    findMissing,
+    findOptionDrift,
+    submissionsProgramVerdict,
+    submissionsStageReliance,
+} from "../utils/releasePreflightChecks";
+import { dataSubmissionsProgramIds } from "../../data/repositories/utils/dataSubmissionsProgram";
 
 describe("findOptionDrift", () => {
     const element = (id: string, codes?: string[]) => ({
@@ -93,5 +100,59 @@ describe("uploads program data elements", () => {
             deletionRequestedAt: "EQ8KdQ0aaic",
             deletionReason: "m870FaDlihh",
         });
+    });
+});
+
+describe("submissionsStageReliance", () => {
+    const ids = dataSubmissionsProgramIds;
+
+    it("lists what each stage must hold: the status elements and the codes the apps write", () => {
+        const [country, who] = submissionsStageReliance();
+
+        expect(country?.stage).toBe(ids.countryStage);
+        expect(country?.dataElements).toEqual([ids.countryStatus, ids.previousStatus, ids.originalChangedBy]);
+        expect(country?.codes[ids.countryStatus]).toEqual([
+            "NOT_COMPLETED",
+            "COMPLETE",
+            "PENDING_APPROVAL",
+            "PENDING_UPDATE_APPROVAL",
+        ]);
+        expect(who?.stage).toBe(ids.whoStage);
+        expect(who?.dataElements).toEqual([ids.whoDecision, ids.decidedKey, ids.previousStatus, ids.originalChangedBy]);
+        expect(who?.codes[ids.whoDecision]).toEqual([
+            "APPROVED",
+            "REJECTED",
+            "UPDATE_REQUEST_ACCEPTED",
+            "NOT_COMPLETED",
+        ]);
+        expect(who?.codes[ids.previousStatus]).toHaveLength(7);
+    });
+});
+
+describe("submissionsProgramVerdict", () => {
+    it("passes a complete program whatever the switch says", () => {
+        expect(submissionsProgramVerdict(undefined, [])).toEqual({
+            ok: true,
+            lines: [expect.stringMatching(/^OK .*switch: datastore/)],
+        });
+        expect(submissionsProgramVerdict("program", [])).toEqual({
+            ok: true,
+            lines: [expect.stringMatching(/^OK .*switch: program/)],
+        });
+    });
+
+    it("only warns about a missing program while the app still uses the DataStore", () => {
+        const verdict = submissionsProgramVerdict("datastore", ["program tYrldPT7GdM is not on this instance"]);
+
+        expect(verdict.ok).toBe(true);
+        expect(verdict.lines[0]).toMatch(/^WARN .*must not be set to "program"/);
+        expect(verdict.lines[1]).toContain("tYrldPT7GdM is not on this instance");
+    });
+
+    it("fails a missing program when the app already reads it, and an unknown switch value", () => {
+        expect(submissionsProgramVerdict("program", ["x"]).ok).toBe(false);
+        expect(submissionsProgramVerdict("program", ["x"]).lines[0]).toMatch(/^FAIL .*switch: program/);
+        expect(submissionsProgramVerdict("tracker", []).ok).toBe(false);
+        expect(submissionsProgramVerdict("tracker", []).lines[0]).toMatch(/^FAIL .*"tracker"/);
     });
 });

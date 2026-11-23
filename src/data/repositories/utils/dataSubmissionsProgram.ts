@@ -219,6 +219,36 @@ export function problemInEvents(events: StoredStageEvent[]): string | undefined 
         : undefined;
 }
 
+/** The statuses a country sets, on the country stage; WHO decisions go to the WHO stage. */
+export const COUNTRY_STATUSES = DATA_SUBMISSION_STATUSES.filter(status => !WHO_ONLY_STATUSES.includes(status));
+
+/**
+ * Why a submission's key cannot be believed, or undefined. DHIS2 lets a country account edit the key of its own entity
+ * and register one in its own org unit keyed to another country (DEV, 6 Nov 2026), so the key must agree with what that
+ * account cannot set: the org unit the entity is registered in, and the key each WHO decision stored when it was made.
+ * A country-stage change to a status that is not a country status is named too: on the server only the stage's option
+ * set stops it, which was never tested. Only COMPLETED events count, as in `historyFromEvents`.
+ */
+export function problemInKey(key: string, orgUnit: string | undefined, events: StoredStageEvent[]): string | undefined {
+    const ids = dataSubmissionsProgramIds;
+    const keyOrgUnit = parseDataSubmissionKey(key)?.orgUnit;
+    if (keyOrgUnit !== orgUnit)
+        return `its key ${key} names org unit ${keyOrgUnit ?? "(none)"} but it is registered in ${orgUnit ?? "(none)"}`;
+
+    for (const event of events.filter(event => event.status === "COMPLETED")) {
+        const value = (dataElement: string) =>
+            event.dataValues?.find(dataValue => dataValue.dataElement === dataElement)?.value;
+        if (event.programStage === ids.whoStage && value(ids.decidedKey) !== key)
+            return `the WHO decision of ${event.occurredAt} was made on ${
+                value(ids.decidedKey) ?? "no key"
+            }, not on its key ${key}`;
+        const countryStatus = value(ids.countryStatus) as DataSubmissionStatusTypes;
+        if (event.programStage === ids.countryStage && !COUNTRY_STATUSES.includes(countryStatus))
+            return `the country-stage change of ${event.occurredAt} sets ${countryStatus}, which is not a country status`;
+    }
+    return undefined;
+}
+
 /**
  * The status history stored in a submission's events, oldest first (DHIS2 keeps no other order). Only COMPLETED
  * events are changes: the adapter writes every change COMPLETED, so a scheduled or open event is not one.
