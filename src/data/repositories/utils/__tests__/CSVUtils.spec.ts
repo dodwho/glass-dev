@@ -1,4 +1,6 @@
 import { Blob as NodeBlob } from "node:buffer";
+import _ from "lodash";
+import Papa from "papaparse";
 import {
     findFieldCountMismatches,
     getDateValue,
@@ -327,6 +329,70 @@ describe("getRowCountAndSelectDistinctFromCsv (upload-time check)", () => {
 function row(value: unknown): Row<string> {
     return { SAMPLE_DATE: value } as unknown as Row<string>;
 }
+
+// Node has no Web Worker, so PapaParse ignores `worker: true` here; in the browser the same call posts its options to a
+// worker. These tests copy PapaParse 5.5.3's hand-off (papaparse.js 204-224, 1848-1856): step, chunk, complete and error
+// stay on the page, every other option is cloned into the worker (a function cannot be), and pause/resume throw.
+describe("CSV reads as the browser runs them", () => {
+    const pageCallbacks = ["step", "chunk", "complete", "error"] as const;
+
+    type LocalConfig = Papa.ParseLocalConfig<unknown, Papa.LocalFile>;
+
+    function emulatePapaWorker() {
+        const parse = Papa.parse.bind(Papa) as (input: unknown, config: LocalConfig) => unknown;
+        return vi.spyOn(Papa, "parse").mockImplementation(((input: unknown, config: LocalConfig) => {
+            if (!config?.worker) return parse(input, config);
+            const posted = _.omit(config, ["worker", ...pageCallbacks]);
+            structuredClone(posted); // the browser's postMessage: throws DataCloneError on a function
+            const notImplemented = () => {
+                throw new Error("Not implemented.");
+            };
+            const userChunk = config.chunk;
+            return parse(input, {
+                ...config,
+                chunk:
+                    userChunk &&
+                    ((results, parser) => {
+                        // The worker's handle: abort works, pause and resume do not.
+                        parser.pause = notImplemented;
+                        parser.resume = notImplemented;
+                        userChunk(results, parser);
+                    }),
+            });
+        }) as typeof Papa.parse);
+    }
+
+    afterEach(() => vi.restoreAllMocks());
+
+    // Blank lines above the header and more rows than one batch: the 19 Nov DEV run failed on both.
+    const csv =
+        "\n\nA,B\n" +
+        _.range(1, 8)
+            .map(n => `${n},x`)
+            .join("\n") +
+        "\n";
+    const toBlob = (text: string) => new NodeBlob([text]) as unknown as Blob;
+
+    it("scans a file at upload time", async () => {
+        emulatePapaWorker();
+
+        const result = await getRowCountAndSelectDistinctFromCsv(toBlob(csv), ["A"]);
+
+        expect(result.rows).toBe(7);
+    });
+
+    it("reads a file in batches of rows, with their real file lines", async () => {
+        emulatePapaWorker();
+        const lines: number[] = [];
+
+        await parseCsvBlobInChunks([{ key: "A", type: "string" }], toBlob(csv), 2, async (_rows, chunkLines) => {
+            lines.push(...chunkLines);
+            return true;
+        });
+
+        expect(lines).toEqual(_.range(4, 11));
+    });
+});
 
 describe("getDateValue", () => {
     it("converts an Excel date serial (from a .xlsx date cell) to ISO YYYY-MM-DD", () => {
