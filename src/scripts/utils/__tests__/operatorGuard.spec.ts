@@ -225,7 +225,7 @@ describe("runGuardedOperation", () => {
                 actualUrl: PROD_URL,
                 buildPlan,
                 policy: policy(),
-                apply: vi.fn(),
+                apply: vi.fn(async (_item: Item) => undefined),
                 confirm: neverAsked,
                 secrets: [],
                 log: () => undefined,
@@ -357,7 +357,7 @@ describe("runGuardedOperation", () => {
             actualUrl: PREPROD_URL,
             buildPlan,
             policy: policy({ maxConcurrency: 2 }),
-            apply: vi.fn(),
+            apply: vi.fn(async (_item: Item) => undefined),
             confirm: neverAsked,
             secrets: [],
             log: () => undefined,
@@ -716,5 +716,177 @@ describe("exitCodeFor", () => {
         expect(exitCodeFor(new OperatorGuardError("refused"))).toBe(2);
         expect(exitCodeFor(new Error("network"))).toBe(1);
         expect(exitCodeFor("odd")).toBe(1);
+    });
+});
+
+describe("batched changes", () => {
+    const preprodRun: OperatorRun = { target: "preprod", host: PREPROD_HOST, mode: "execute" };
+    const permitFor = (count: number, concurrency = 1) =>
+        authorizeExecution(
+            preprodRun,
+            plan(items(count), { concurrency }),
+            policy({ maxObjects: 50, maxConcurrency: 3 }),
+            neverAsked
+        );
+
+    it("hands the objects over in batches of the given size, in plan order, the last one smaller", async () => {
+        const batches: string[][] = [];
+        const audit = await executePlan(
+            await permitFor(7),
+            {
+                batchSize: 3,
+                applyBatch: async group => {
+                    batches.push(group.map(item => item.id));
+                },
+            },
+            { secrets: [] }
+        );
+        expect(batches).toEqual([["obj1", "obj2", "obj3"], ["obj4", "obj5", "obj6"], ["obj7"]]);
+        expect(audit).toMatchObject({ outcome: "SUCCEEDED", plannedCount: 7, attemptedCount: 7, succeededCount: 7 });
+    });
+
+    it("counts every object of a failed batch as failed, names the batch once, and skips the rest", async () => {
+        const audit = await executePlan(
+            await permitFor(7),
+            {
+                batchSize: 3,
+                applyBatch: async group => {
+                    if (group[0]?.id === "obj4") throw new Error("job rejected");
+                },
+            },
+            { secrets: [] }
+        );
+        expect(audit).toMatchObject({
+            outcome: "FAILED",
+            attemptedCount: 6,
+            succeededCount: 3,
+            failedCount: 3,
+            skippedCount: 1,
+        });
+        expect(audit.failures).toEqual([{ item: "obj4 (+2 more in the batch)", error: "job rejected" }]);
+    });
+
+    it("never runs more batches at once than the plan's concurrency", async () => {
+        let inFlight = 0;
+        let peak = 0;
+        await executePlan(
+            await permitFor(12, 2),
+            {
+                batchSize: 2,
+                applyBatch: async () => {
+                    inFlight++;
+                    peak = Math.max(peak, inFlight);
+                    await new Promise(resolve => setTimeout(resolve, 5));
+                    inFlight--;
+                },
+            },
+            { secrets: [] }
+        );
+        expect(peak).toBe(2);
+    });
+
+    it.each([0, -1, 1.5, Number.NaN])("refuses batch size %s before any change is made", async batchSize => {
+        const applyBatch = vi.fn();
+        await expect(executePlan(await permitFor(3), { batchSize, applyBatch }, { secrets: [] })).rejects.toThrow(
+            OperatorGuardError
+        );
+        expect(applyBatch).not.toHaveBeenCalled();
+    });
+
+    it("keeps the one-by-one form working", async () => {
+        const apply = vi.fn(async () => undefined);
+        const audit = await executePlan(await permitFor(3), apply, { secrets: [] });
+        expect(apply).toHaveBeenCalledTimes(3);
+        expect(audit.succeededCount).toBe(3);
+    });
+});
+
+describe("read-back (verify)", () => {
+    const guarded = (
+        request: OperatorRunRequest,
+        verify: (plan: OperatorPlan<Item>) => Promise<string | undefined>,
+        options: { apply?: (item: Item) => Promise<void>; expectedCount?: number } = {}
+    ) =>
+        runGuardedOperation<Item>({
+            request,
+            actualUrl: PREPROD_URL,
+            buildPlan: async () => plan(items(3)),
+            policy: policy({ expectedCount: options.expectedCount ?? 3 }),
+            apply: options.apply ?? (async () => undefined),
+            verify,
+            confirm: neverAsked,
+            secrets: ["s3cret"],
+            log: () => undefined,
+        });
+    const execute: OperatorRunRequest = { target: "preprod", expectedHost: PREPROD_HOST, execute: true };
+
+    it("is asked once, with the applied plan, after every change succeeded; no problem keeps SUCCEEDED", async () => {
+        const verify = vi.fn(async (_plan: OperatorPlan<Item>) => undefined);
+        const { audit } = await guarded(execute, verify);
+        expect(verify).toHaveBeenCalledTimes(1);
+        expect(verify.mock.calls[0]?.[0].items).toHaveLength(3);
+        expect(audit).toMatchObject({ outcome: "SUCCEEDED", succeededCount: 3 });
+        expect(audit.reason).toBeUndefined();
+    });
+
+    it("turns SUCCEEDED into FAILED with the problem as the reason, keeping the counts", async () => {
+        const { audit } = await guarded(execute, async () => "2 objects still there");
+        expect(audit).toMatchObject({
+            outcome: "FAILED",
+            reason: "read-back: 2 objects still there",
+            succeededCount: 3,
+            failedCount: 0,
+        });
+        expect(exitCodeFor(audit)).toBe(1);
+    });
+
+    it("counts a read-back that throws as FAILED, with secrets removed and the message bounded", async () => {
+        const { audit } = await guarded(execute, async () => {
+            throw new Error(`token s3cret ${"x".repeat(1000)}`);
+        });
+        expect(audit.outcome).toBe("FAILED");
+        expect(audit.reason).toMatch(/^read-back: could not be done: token \[redacted\] x+/);
+        expect((audit.reason as string).length).toBeLessThanOrEqual(500);
+    });
+
+    it("is not asked in a dry run, a refused run or a failed run", async () => {
+        const verify = vi.fn(async () => "must not be asked");
+        const dry = await guarded({ ...execute, execute: false }, verify);
+        const refused = await guarded(execute, verify, { expectedCount: 2 });
+        const failed = await guarded(execute, verify, {
+            apply: async () => {
+                throw new Error("write failed");
+            },
+        });
+        expect([dry.audit.outcome, refused.audit.outcome, failed.audit.outcome]).toEqual([
+            "DRY_RUN",
+            "REFUSED",
+            "FAILED",
+        ]);
+        expect(failed.audit.reason).toBeUndefined();
+        expect(verify).not.toHaveBeenCalled();
+    });
+});
+
+describe("failure messages are cut only after secrets are removed", () => {
+    it("removes a secret that straddles the 500-character cut instead of leaving its first characters", async () => {
+        const secret = "Pa55wordLongEnough";
+        const permit = await authorizeExecution(
+            { target: "preprod", host: PREPROD_HOST, mode: "execute" },
+            plan(items(1)),
+            policy(),
+            neverAsked
+        );
+        const audit = await executePlan(
+            permit,
+            async () => {
+                throw new Error(`${"x".repeat(495)}${secret} tail`);
+            },
+            { secrets: [secret] }
+        );
+        const error = audit.failures[0]?.error as string;
+        expect(error).not.toContain("Pa55w");
+        expect(error).toBe(`${"x".repeat(495)}[reda`);
+        expect(error.length).toBe(500);
     });
 });

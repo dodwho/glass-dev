@@ -16,7 +16,8 @@ import { getInstanceKey, PREPROD_INSTANCE, PROD_INSTANCE } from "../common";
  *      every object must have passed its ownership test; on PROD the operator must also type a phrase naming the
  *      target, the operation and the count, at a real terminal.
  *   4. Only then is a permit issued, and executePlan runs only with a permit issued here.
- *   5. Every run ends with a machine-readable audit record without secrets, and a non-zero exit when refused or failed.
+ *   5. A script may give a read-back that must confirm the end state; if it does not, the run counts as failed.
+ *   6. Every run ends with a machine-readable audit record without secrets, and a non-zero exit when refused or failed.
  */
 
 export const DEV_INSTANCE = "extranet.who.int/dhis2-dev";
@@ -313,6 +314,11 @@ export function redactSecrets(text: string, secrets: string[]): string {
         .replace(/\b(ApiToken|Bearer|Basic)\s+[^\s"',]+/g, "$1 [redacted]");
 }
 
+/** Secrets are removed before the cut: a secret cut in two would no longer be recognised. */
+function boundedMessage(text: string, secrets: string[]): string {
+    return redactSecrets(text, secrets).slice(0, MAX_ERROR_LENGTH);
+}
+
 function redactDeep<V>(value: V, secrets: string[]): V {
     if (typeof value === "string") return redactSecrets(value, secrets) as unknown as V;
     if (Array.isArray(value)) return value.map(entry => redactDeep(entry, secrets)) as unknown as V;
@@ -356,13 +362,28 @@ function makeAudit<T>(params: {
     );
 }
 
+/** One change per object, or one change per group of up to batchSize objects (bulk DHIS2 writes are chunked). */
+export type ApplyChange<T> =
+    | ((item: T) => Promise<void>)
+    | { batchSize: number; applyBatch: (items: T[]) => Promise<void> };
+
+function batchesOf<T>(items: PlannedItem<T>[], apply: ApplyChange<T>): PlannedItem<T>[][] {
+    if (typeof apply === "function") return items.map(planned => [planned]);
+    if (!Number.isInteger(apply.batchSize) || apply.batchSize < 1)
+        throw new OperatorGuardError(`batchSize must be a positive whole number, got ${apply.batchSize}`);
+    const batches: PlannedItem<T>[][] = [];
+    for (let start = 0; start < items.length; start += apply.batchSize)
+        batches.push(items.slice(start, start + apply.batchSize));
+    return batches;
+}
+
 /**
- * Applies the plan, at most plan.concurrency operations at once. With stopOnFailure (the default) no new operation
- * starts after a failure; the rest are counted as skipped.
+ * Applies the plan, at most plan.concurrency changes (or batches) at once. With stopOnFailure (the default) no new
+ * change starts after a failure; the rest are counted as skipped. A failed batch counts every object in it as failed.
  */
 export async function executePlan<T>(
     permit: ExecutionPermit<T>,
-    apply: (item: T) => Promise<void>,
+    apply: ApplyChange<T>,
     options: { secrets: string[]; stopOnFailure?: boolean; now?: () => Date }
 ): Promise<OperatorAudit> {
     if (!issuedPermits.has(permit))
@@ -371,28 +392,33 @@ export async function executePlan<T>(
     const { run, plan } = permit;
     const stopOnFailure = options.stopOnFailure ?? true;
     const counts: Counts = { attempted: 0, succeeded: 0, failed: 0, failures: [] };
+    const batches = batchesOf(plan.items, apply);
     let next = 0;
     let stopped = false;
 
     const worker = async () => {
-        while (!stopped && next < plan.items.length) {
-            const planned = plan.items[next++] as PlannedItem<T>;
-            counts.attempted++;
+        while (!stopped && next < batches.length) {
+            const batch = batches[next++] as PlannedItem<T>[];
+            counts.attempted += batch.length;
             try {
-                await apply(planned.item);
-                counts.succeeded++;
+                if (typeof apply === "function") await apply((batch[0] as PlannedItem<T>).item);
+                else await apply.applyBatch(batch.map(planned => planned.item));
+                counts.succeeded += batch.length;
             } catch (error) {
-                counts.failed++;
+                counts.failed += batch.length;
                 if (counts.failures.length < MAX_LISTED_FAILURES)
                     counts.failures.push({
-                        item: planned.label,
-                        error: (error instanceof Error ? error.message : String(error)).slice(0, MAX_ERROR_LENGTH),
+                        item:
+                            batch.length > 1
+                                ? `${(batch[0] as PlannedItem<T>).label} (+${batch.length - 1} more in the batch)`
+                                : (batch[0] as PlannedItem<T>).label,
+                        error: boundedMessage(error instanceof Error ? error.message : String(error), options.secrets),
                     });
                 if (stopOnFailure) stopped = true;
             }
         }
     };
-    await Promise.all(Array.from({ length: Math.min(plan.concurrency, plan.items.length) }, worker));
+    await Promise.all(Array.from({ length: Math.min(plan.concurrency, batches.length) }, worker));
 
     return makeAudit({
         run,
@@ -439,7 +465,12 @@ export interface GuardedOperation<T> {
     /** Reads only. Called after the target and host are checked. */
     buildPlan: (run: OperatorRun) => Promise<OperatorPlan<T>>;
     policy: OperatorPolicy;
-    apply: (item: T) => Promise<void>;
+    apply: ApplyChange<T>;
+    /**
+     * Reads only. Called after a fully applied plan to check the end state; returns a problem in words, or undefined
+     * when the change is confirmed. A problem (or an error while checking) makes the outcome FAILED in the audit.
+     */
+    verify?: (plan: OperatorPlan<T>) => Promise<string | undefined>;
     confirm: ConfirmationReader;
     /** Values that must never reach the output or the audit record (tokens, passwords). */
     secrets: string[];
@@ -477,6 +508,17 @@ export async function runGuardedOperation<T>(
         try {
             const permit = await authorizeExecution(run, plan, policy, confirm);
             audit = await executePlan(permit, apply, { secrets, stopOnFailure: operation.stopOnFailure, now });
+            if (audit.outcome === "SUCCEEDED" && operation.verify) {
+                const problem = await operation
+                    .verify(plan)
+                    .catch(error => `could not be done: ${error instanceof Error ? error.message : String(error)}`);
+                if (problem)
+                    audit = {
+                        ...audit,
+                        outcome: "FAILED",
+                        reason: boundedMessage(`read-back: ${problem}`, secrets),
+                    };
+            }
         } catch (error) {
             if (!(error instanceof OperatorGuardError)) throw error;
             audit = makeAudit({

@@ -77,3 +77,4 @@ snyk-results.json
 /e2e/.report/
 /e2e/.results/
 /e2e/.snapshots/
+operator-audit/
