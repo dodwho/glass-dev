@@ -4,7 +4,7 @@ import { FutureData, Future } from "../../domain/entities/Future";
 import { D2Api } from "@eyeseetea/d2-api/2.41";
 import { apiToFuture } from "../../utils/futures";
 import { EventVisualizationAnalyticsRepository } from "../../domain/repositories/EventVisualizationAnalyticsRepository";
-import { Id, Ref } from "../../domain/entities/Ref";
+import { Id, isValidId, Ref } from "../../domain/entities/Ref";
 import { LineListDetails } from "../../domain/entities/GlassModule";
 
 interface EventVisualization {
@@ -41,7 +41,11 @@ export class EventVisualizationAnalyticsDefaultRepository implements EventVisual
         });
     }
 
-    downloadAllData(lineListDetails: LineListDetails): FutureData<Blob> {
+    downloadAllData(lineListDetails: LineListDetails, orgUnitId: Id): FutureData<Blob> {
+        // The file is named after the selected country, so it must hold that country's rows only. An id that is
+        // not a uid could also break out of the query string below.
+        if (!isValidId(orgUnitId)) return Future.error("No valid country is selected for the download");
+
         return apiToFuture(
             this.api.request<EventVisualization>({
                 // `headers` was previously requested here but never declared on EventVisualization nor
@@ -52,7 +56,7 @@ export class EventVisualizationAnalyticsDefaultRepository implements EventVisual
                 method: "get",
             })
         ).flatMap(response => {
-            const eventDownloadQuery = this.parseLinelistMetadataToEventsQuery(response, lineListDetails);
+            const eventDownloadQuery = this.parseLinelistMetadataToEventsQuery(response, lineListDetails, orgUnitId);
 
             if (!eventDownloadQuery)
                 return Future.error("No program data for given line listing and corresponding module");
@@ -96,7 +100,8 @@ export class EventVisualizationAnalyticsDefaultRepository implements EventVisual
 
     parseLinelistMetadataToEventsQuery = (
         lineListMetadata: EventVisualization,
-        lineListDetails: LineListDetails
+        lineListDetails: LineListDetails,
+        orgUnitId: Id
     ): string | undefined => {
         if (!lineListDetails) return undefined;
 
@@ -104,7 +109,8 @@ export class EventVisualizationAnalyticsDefaultRepository implements EventVisual
         const dimensionStr = _(
             lineListMetadata.columnDimensions.map(colDimension => {
                 if (colDimension === "ou") {
-                    return "dimension=ou:USER_ORGUNIT";
+                    // Never USER_ORGUNIT: for a WHO or multi-country user that is every country they can read.
+                    return `dimension=ou:${orgUnitId}`;
                 } else {
                     const curDEDimension = lineListMetadata.dataElementDimensions.find(
                         deDimension => deDimension.dataElement.id === colDimension
@@ -140,7 +146,9 @@ export class EventVisualizationAnalyticsDefaultRepository implements EventVisual
             .compact()
             .join("&");
 
-        const outputTypeStr = `&outputType=${lineListMetadata.outputType}&`;
+        // A line list without an org unit column is still limited to the selected country.
+        const orgUnitFilterStr = lineListMetadata.columnDimensions.includes("ou") ? "" : `&filter=ou:${orgUnitId}`;
+        const outputTypeStr = `${orgUnitFilterStr}&outputType=${lineListMetadata.outputType}&`;
         const paging = `paging=false&`;
         const stageStr = programStageId ? `stage=${programStageId}` : "";
 
