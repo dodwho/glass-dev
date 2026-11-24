@@ -17,11 +17,21 @@ function withoutCopySuffix(fileName: string): string {
 }
 
 /**
+ * The id list is saved before any record is posted (B-15), so an upload still UPLOADED with an undeleted list started
+ * an import whose outcome its status does not record: rejected, partly stored, or still saving after the page gave up.
+ */
+export function isStartedImport(upload: GlassUploads): boolean {
+    return upload.status === "UPLOADED" && Boolean(upload.eventListFileId) && !upload.eventListDataDeleted;
+}
+
+/**
  * An earlier upload for the same module, org unit and period whose data is in DHIS2 or is queued to be imported.
  * With rule "same-file" it must be the same file (same name, type and row count), because uploading it again would
  * import the same records twice; a browser copy suffix such as "file (1).csv" is ignored in the name.
  * With rule "one-per-period" any such upload counts, whatever its file.
- * Deleted uploads and failed uploads that are not queued do not count, so a file can still be replaced or retried.
+ * A started import counts as well (`isStartedImport`): its data may be in DHIS2 although its status does not say so.
+ * Deleted uploads and failed uploads that are not queued and never started an import do not count, so a file can
+ * still be replaced or retried. Not a lock: two tabs checking at the same moment can both pass.
  */
 export function findAlreadyImportedUpload(
     uploads: GlassUploads[],
@@ -40,7 +50,8 @@ export function findAlreadyImportedUpload(
                 // AMC deletes the raw events first and the calculated ones after: stopped in between, the upload
                 // is still live with only its calculated events left.
                 (!upload.eventListDataDeleted || hasCalculatedData(upload))) ||
-                (upload.status === "UPLOADED" && queuedUploadIds.has(upload.id)))
+                (upload.status === "UPLOADED" && queuedUploadIds.has(upload.id)) ||
+                isStartedImport(upload))
     );
 }
 

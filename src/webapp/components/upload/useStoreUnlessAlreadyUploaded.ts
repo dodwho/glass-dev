@@ -1,7 +1,7 @@
 import React, { useCallback } from "react";
 import { useSnackbar } from "@eyeseetea/d2-ui-components";
 import i18n from "@eyeseetea/d2-ui-components/locales";
-import { FileToUpload } from "../../../domain/usecases/GetAlreadyImportedUploadUseCase";
+import { FileToUpload, isStartedImport } from "../../../domain/usecases/GetAlreadyImportedUploadUseCase";
 import { getDuplicateUploadRule } from "../../../domain/utils/ModuleProperties";
 import { useAppContext } from "../../contexts/app-context";
 import { useCurrentModuleContext } from "../../contexts/current-module-context";
@@ -48,7 +48,13 @@ export function useStoreUnlessAlreadyUploaded(props: {
                             nsSeparator: false,
                         };
                         snackbar.error(
-                            rule === "one-per-period"
+                            // Its outcome may be unknown, so deleting it may not be safe yet: never say "delete first".
+                            isStartedImport(existingUpload)
+                                ? i18n.t(
+                                      'An import was started for {{period}} on {{date}} ("{{fileName}}", {{rows}} rows) and its result was not recorded, so this file cannot be uploaded yet: the same data could be saved twice. If that import showed its result, delete that upload in the list of uploads (this also deletes any data it saved), then upload the file again. If you were told its outcome could not be confirmed, do not delete it: contact the GLASS team with the file name and upload date.',
+                                      details
+                                  )
+                                : rule === "one-per-period"
                                 ? i18n.t(
                                       'Only one file can be uploaded per country and year for {{moduleName}}, and a file was already uploaded for {{period}} on {{date}} ("{{fileName}}", {{rows}} rows). To upload a different file, delete the earlier upload first.',
                                       { ...details, moduleName }

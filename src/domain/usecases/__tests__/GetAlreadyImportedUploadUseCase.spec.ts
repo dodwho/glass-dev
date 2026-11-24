@@ -1,5 +1,5 @@
 import { GlassUploads } from "../../entities/GlassUploads";
-import { findAlreadyImportedUpload } from "../GetAlreadyImportedUploadUseCase";
+import { findAlreadyImportedUpload, isStartedImport } from "../GetAlreadyImportedUploadUseCase";
 
 const file = { fileName: "ris_2024.csv", fileType: "RIS", rows: 1500 };
 
@@ -75,6 +75,38 @@ describe("findAlreadyImportedUpload", () => {
             upload({ rows: 1499 }),
         ];
         expect(findAlreadyImportedUpload(uploads, noneQueued, file)).toBeUndefined();
+    });
+
+    // B-15: the id list is saved before the post, so a reload after a lost answer must not let the same file in again.
+    describe("an upload whose import was started (id list saved, status still UPLOADED)", () => {
+        const started = upload({ status: "UPLOADED", eventListFileId: "id-list" });
+
+        it("refuses the same file after a reload, although the upload is not queued", () => {
+            expect(findAlreadyImportedUpload([started], noneQueued, file)).toBe(started);
+            expect(isStartedImport(started)).toBe(true);
+        });
+
+        it("lets the file in again once the rejected upload is deleted", () => {
+            // Delete marks the list's data deleted, then removes the upload, which no longer comes back from DHIS2.
+            const dataDeleted = { ...started, eventListDataDeleted: true };
+            expect(findAlreadyImportedUpload([dataDeleted], noneQueued, file)).toBeUndefined();
+            expect(findAlreadyImportedUpload([], noneQueued, file)).toBeUndefined();
+        });
+
+        it("does not affect an ordinary new file, or an upload that never started an import", () => {
+            expect(findAlreadyImportedUpload([started], noneQueued, { ...file, fileName: "ris_2025.csv" })).toBe(
+                undefined
+            );
+            expect(findAlreadyImportedUpload([started], noneQueued, { ...file, rows: 1499 })).toBeUndefined();
+            expect(isStartedImport(upload({ status: "UPLOADED" }))).toBe(false);
+            expect(isStartedImport(upload({ status: "IMPORTED", eventListFileId: "id-list" }))).toBe(false);
+        });
+
+        it("blocks any file for the period under the one-per-period rule", () => {
+            expect(
+                findAlreadyImportedUpload([started], noneQueued, { ...file, fileName: "other.xlsx" }, "one-per-period")
+            ).toBe(started);
+        });
     });
 
     describe("with the one-per-period rule", () => {
