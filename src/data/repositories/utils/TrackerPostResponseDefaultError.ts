@@ -1,11 +1,13 @@
 import { TrackerPostResponse } from "@eyeseetea/d2-api/api/tracker";
+import { JOB_SUMMARY_MISSING_MESSAGE } from "../../../domain/entities/data-entry/TrackerImportResult";
 
+// Stands in for the summary of a job DHIS2 reported as completed without one (see isMissingJobSummary).
 export const trackerPostResponseDefaultError: TrackerPostResponse = {
     status: "ERROR",
     validationReport: {
         errorReports: [
             {
-                message: "An unexpected error occured when importing tracker",
+                message: JOB_SUMMARY_MISSING_MESSAGE,
                 errorCode: "",
                 trackerType: "",
                 uid: "",

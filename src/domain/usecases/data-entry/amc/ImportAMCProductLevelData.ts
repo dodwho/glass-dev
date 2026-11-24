@@ -327,18 +327,15 @@ export class ImportAMCProductLevelData {
                                         moduleName,
                                         glassDocumentsRepository: this.glassDocumentsRepository,
                                         glassUploadsRepository: this.glassUploadsRepository,
-                                        importRecords: () =>
-                                            this.trackerRepository
-                                                .import({ trackedEntities }, { action: action, async: true })
-                                                .flatMap(response =>
-                                                    mapToImportSummary(
-                                                        response,
-                                                        "trackedEntity",
-                                                        this.metadataRepository,
-                                                        { nonBlockingErrors: validationResults.nonBlockingErrors }
-                                                    )
-                                                )
-                                                .map(({ importSummary }) => importSummary),
+                                        postRecords: () =>
+                                            this.trackerRepository.import(
+                                                { trackedEntities },
+                                                { action: action, async: true }
+                                            ),
+                                        summarise: response =>
+                                            mapToImportSummary(response, "trackedEntity", this.metadataRepository, {
+                                                nonBlockingErrors: validationResults.nonBlockingErrors,
+                                            }).map(({ importSummary }) => importSummary),
                                     });
                                 });
                             });

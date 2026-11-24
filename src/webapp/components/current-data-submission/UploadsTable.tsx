@@ -66,7 +66,7 @@ export const UploadsTable: React.FC<UploadsTableProps> = ({
                                         <>
                                             <Typography variant="caption">
                                                 {i18n.t(
-                                                    "UPLOADED - The file has been uploaded, but data has not been imported as upload was discarded in Step 1, due to errors in Step 2 or errors in async uploads."
+                                                    "UPLOADED - The file has been uploaded, but its data may not have been imported, or may be incomplete: the upload was discarded in Step 1, had errors in Step 2 or in async uploads, or its import could not be confirmed."
                                                 )}
                                                 <br />
                                             </Typography>

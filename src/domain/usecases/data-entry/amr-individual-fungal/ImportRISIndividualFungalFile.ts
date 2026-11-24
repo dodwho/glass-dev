@@ -106,18 +106,12 @@ export class ImportRISIndividualFungalFile {
                             moduleName,
                             glassDocumentsRepository: this.glassDocumentsRepository,
                             glassUploadsRepository: this.glassUploadsRepository,
-                            importRecords: () =>
-                                this.trackerRepository
-                                    .import({ trackedEntities }, { action: action, async: true })
-                                    .flatMap(response =>
-                                        mapToImportSummary(response, "trackedEntity", this.metadataRepository, {
-                                            eventIdLineNoMap: getLineNumbersByTrackerId(
-                                                trackedEntities,
-                                                fileRows.lines
-                                            ),
-                                        })
-                                    )
-                                    .map(({ importSummary }) => importSummary),
+                            postRecords: () =>
+                                this.trackerRepository.import({ trackedEntities }, { action: action, async: true }),
+                            summarise: response =>
+                                mapToImportSummary(response, "trackedEntity", this.metadataRepository, {
+                                    eventIdLineNoMap: getLineNumbersByTrackerId(trackedEntities, fileRows.lines),
+                                }).map(({ importSummary }) => importSummary),
                         })
                     );
                 });

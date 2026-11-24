@@ -7,6 +7,11 @@ import { useCurrentPeriodContext } from "../../contexts/current-period-context";
 import { useCurrentDataSubmissionId } from "../../hooks/useCurrentDataSubmissionId";
 import { Maybe } from "../../../utils/ts-utils";
 import { Id } from "../../../domain/entities/Ref";
+import { Future, FutureData } from "../../../domain/entities/Future";
+import {
+    REMOVE_REFUSED_UPLOAD_NOT_READ,
+    refuseRemovalOfStartedImport,
+} from "../../../domain/usecases/data-entry/utils/saveIdListBeforeImport";
 
 const REMOVED_DURING_UPLOAD_REASON = "Removed by the uploader during upload";
 
@@ -90,29 +95,49 @@ export function useUploadContent(): UploadContentState {
         setHasSecondaryFile(maybeFile ? true : false);
     }, []);
 
-    // Removing a file deletes its upload event, so the audit trail is written first, as for any other deletion.
+    // Removing a file deletes its upload event and documents but no data, so an upload whose import was started (it
+    // has an id list) is kept: the list is what a later delete in the list of uploads needs to find that data. The
+    // upload is read first; if it cannot be read, nothing is deleted. Resolves with the refusal, or undefined once
+    // removed. The audit trail is written before the deletion, as for any other deletion.
     const deleteUpload = useCallback(
-        (uploadId: Id) =>
+        (uploadId: Id): FutureData<Maybe<string>> =>
             compositionRoot.glassUploads
-                .requestDeletion({
-                    uploadIds: [uploadId],
-                    requestedBy: currentUser.username,
-                    reason: REMOVED_DURING_UPLOAD_REASON,
-                })
-                .flatMap(() => compositionRoot.glassDocuments.deleteByUploadId(uploadId)),
+                .getById(uploadId)
+                .map(upload => refuseRemovalOfStartedImport(upload))
+                .flatMapError(error =>
+                    Future.success<Maybe<string>, string>(`${REMOVE_REFUSED_UPLOAD_NOT_READ} (${error})`)
+                )
+                .flatMap(refusal => {
+                    if (refusal) return Future.success<Maybe<string>, string>(refusal);
+                    return compositionRoot.glassUploads
+                        .requestDeletion({
+                            uploadIds: [uploadId],
+                            requestedBy: currentUser.username,
+                            reason: REMOVED_DURING_UPLOAD_REASON,
+                        })
+                        .flatMap(() => compositionRoot.glassDocuments.deleteByUploadId(uploadId))
+                        .map((): Maybe<string> => undefined);
+                }),
         [compositionRoot.glassDocuments, compositionRoot.glassUploads, currentUser.username]
     );
 
     const onRemovePrimaryFile = useCallback(
         (event: React.MouseEvent<HTMLButtonElement, MouseEvent>) => {
             event.preventDefault();
+            // Cleared so the same refusal shows again on a second click (the message is shown when it changes).
+            setErrorMessage("");
             setIsLoadingPrimary(true);
             if (primaryUploadId) {
                 return deleteUpload(primaryUploadId).run(
-                    () => {
-                        setPrimaryUploadId(undefined);
-                        setPrimaryFile(null);
+                    refusal => {
                         setIsLoadingPrimary(false);
+                        // Refused: the file, its upload and its id list stay as they are.
+                        if (refusal) {
+                            setErrorMessage(refusal);
+                        } else {
+                            setPrimaryUploadId(undefined);
+                            setPrimaryFile(null);
+                        }
                     },
                     errorMessage => {
                         setErrorMessage(errorMessage);
@@ -131,13 +156,18 @@ export function useUploadContent(): UploadContentState {
     const onRemoveSecondaryFile = useCallback(
         (event: React.MouseEvent<HTMLButtonElement, MouseEvent>) => {
             event.preventDefault();
+            setErrorMessage("");
             setIsLoadingSecondary(true);
             if (secondaryUploadId) {
                 return deleteUpload(secondaryUploadId).run(
-                    () => {
-                        setSecondaryUploadId(undefined);
-                        onSetSecondaryFile(null);
+                    refusal => {
                         setIsLoadingSecondary(false);
+                        if (refusal) {
+                            setErrorMessage(refusal);
+                        } else {
+                            setSecondaryUploadId(undefined);
+                            onSetSecondaryFile(null);
+                        }
                     },
                     errorMessage => {
                         setErrorMessage(errorMessage);

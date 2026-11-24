@@ -1,7 +1,11 @@
 import React from "react";
 import { vi } from "vitest";
 import { act, render, waitFor } from "@testing-library/react";
-import { Future } from "../../../../domain/entities/Future";
+import { Future, FutureData } from "../../../../domain/entities/Future";
+import {
+    REMOVE_REFUSED_IMPORT_STARTED,
+    REMOVE_REFUSED_UPLOAD_NOT_READ,
+} from "../../../../domain/usecases/data-entry/utils/saveIdListBeforeImport";
 import { AppContext, AppContextState } from "../../../contexts/app-context";
 import { CurrentModuleContext, defaultModuleContextState } from "../../../contexts/current-module-context";
 import { CurrentOrgUnitContext, defaultOrgUnitContextState } from "../../../contexts/current-orgUnit-context";
@@ -18,17 +22,24 @@ vi.mock("../../../hooks/useCurrentDataSubmissionId", () => ({ useCurrentDataSubm
 const OTHER_TAB_UPLOAD = "uploadOtherTab";
 const click = { preventDefault: () => {} } as React.MouseEvent<HTMLButtonElement, MouseEvent>;
 
-function renderPage(page: { orgUnitId: string } = { orgUnitId: "countryA" }) {
+type StoredUpload = { id: string; eventListFileId?: string; calculatedEventListFileId?: string };
+
+function renderPage(
+    page: { orgUnitId: string; getById?: (id: string) => FutureData<StoredUpload> } = { orgUnitId: "countryA" }
+) {
+    const getById = vi.fn(page.getById ?? ((id: string) => Future.success<StoredUpload, string>({ id })));
     const requestDeletion = vi.fn((_params: { uploadIds: string[] }) => Future.success(undefined));
     const deleteByUploadId = vi.fn((_id: string) => Future.success(undefined));
     const context = {
-        compositionRoot: { glassUploads: { requestDeletion }, glassDocuments: { deleteByUploadId } },
+        compositionRoot: { glassUploads: { getById, requestDeletion }, glassDocuments: { deleteByUploadId } },
         currentUser: { username: "tester" },
     } as unknown as AppContextState;
 
     const result = {} as { current: UploadContentState };
+    const renderedMessages: string[] = [];
     const Page: React.FC = () => {
         result.current = useUploadContent();
+        renderedMessages.push(result.current.errorMessage);
         return null;
     };
     const tree = (orgUnitId: string) => (
@@ -50,7 +61,7 @@ function renderPage(page: { orgUnitId: string } = { orgUnitId: "countryA" }) {
 
     const { rerender } = render(tree(page.orgUnitId));
     const rerenderFor = (orgUnitId: string) => rerender(tree(orgUnitId));
-    return { result, requestDeletion, deleteByUploadId, rerenderFor };
+    return { result, getById, requestDeletion, deleteByUploadId, rerenderFor, renderedMessages };
 }
 
 describe("useUploadContent: the page's own upload ids (B-05)", () => {
@@ -111,5 +122,95 @@ describe("useUploadContent: the page's own upload ids (B-05)", () => {
 
         rerenderFor("countryA");
         expect(result.current.primaryUploadId).toBe("uploadCountryA");
+    });
+});
+
+/*
+ * B-15 follow-up. After a failed or unconfirmed import the page offers "Cancel upload", which only goes back to step 1
+ * (ConsistencyChecks onCancelUpload: changeStep(1)), keeping the file and its upload id: the state set up below. The
+ * X there deleted the upload and its id list but no data, losing the list B-15 saved for the data-aware Delete.
+ */
+describe("useUploadContent: Remove file after an import was started (B-15)", () => {
+    const file = new File(["rows"], "E2E_TEST_individual.csv");
+
+    function pageAfterCancel(getById: (id: string) => FutureData<StoredUpload>, role: "primary" | "secondary") {
+        const page = renderPage({ orgUnitId: "countryA", getById });
+        act(() => {
+            if (role === "primary") {
+                page.result.current.setPrimaryUploadId("upload1");
+                page.result.current.setPrimaryFile(file);
+            } else {
+                page.result.current.setSecondaryUploadId("upload1");
+                page.result.current.setSecondaryFile(file);
+            }
+        });
+        return page;
+    }
+
+    it.each(["primary", "secondary"] as const)(
+        "an upload with an id list is kept, with its file and list, and nothing is deleted (%s file)",
+        async role => {
+            const page = pageAfterCancel(id => Future.success({ id, eventListFileId: "idListDoc" }), role);
+
+            act(() =>
+                role === "primary"
+                    ? page.result.current.removePrimaryFile(click)
+                    : page.result.current.removeSecondaryFile(click)
+            );
+
+            await waitFor(() => expect(page.result.current.errorMessage).toBe(REMOVE_REFUSED_IMPORT_STARTED));
+            expect(page.getById).toHaveBeenCalledWith("upload1");
+            expect(page.requestDeletion).not.toHaveBeenCalled();
+            expect(page.deleteByUploadId).not.toHaveBeenCalled();
+            const kept =
+                role === "primary"
+                    ? [page.result.current.primaryUploadId, page.result.current.primaryFile]
+                    : [page.result.current.secondaryUploadId, page.result.current.secondaryFile];
+            expect(kept).toEqual(["upload1", file]);
+            expect(page.result.current.isLoadingPrimary || page.result.current.isLoadingSecondary).toBe(false);
+        }
+    );
+
+    it("a failed lookup of the upload does not count as 'no list': nothing is deleted", async () => {
+        const page = pageAfterCancel(() => Future.error("socket hang up"), "primary");
+
+        act(() => page.result.current.removePrimaryFile(click));
+
+        await waitFor(() =>
+            expect(page.result.current.errorMessage).toBe(`${REMOVE_REFUSED_UPLOAD_NOT_READ} (socket hang up)`)
+        );
+        expect(page.requestDeletion).not.toHaveBeenCalled();
+        expect(page.deleteByUploadId).not.toHaveBeenCalled();
+        expect(page.result.current.primaryUploadId).toBe("upload1");
+        expect(page.result.current.primaryFile).toBe(file);
+    });
+
+    it("an upload with no list (no import started) is removed as before", async () => {
+        const page = pageAfterCancel(id => Future.success({ id }), "primary");
+
+        act(() => page.result.current.removePrimaryFile(click));
+
+        await waitFor(() => expect(page.result.current.primaryFile).toBeNull());
+        expect(page.requestDeletion).toHaveBeenCalledWith(expect.objectContaining({ uploadIds: ["upload1"] }));
+        expect(page.deleteByUploadId).toHaveBeenCalledWith("upload1");
+        expect(page.result.current.primaryUploadId).toBeUndefined();
+        expect(page.result.current.errorMessage).toBe("");
+    });
+
+    it("the refusal shows again on a second click (the page shows the message when it changes)", async () => {
+        // The lookup is a request to DHIS2, so it answers after the click has been rendered.
+        const page = pageAfterCancel(
+            id => Future.fromPromise(Promise.resolve<StoredUpload>({ id, eventListFileId: "idListDoc" })),
+            "primary"
+        );
+
+        for (let i = 0; i < 2; i++) {
+            act(() => page.result.current.removePrimaryFile(click));
+            await waitFor(() => expect(page.result.current.errorMessage).toBe(REMOVE_REFUSED_IMPORT_STARTED));
+        }
+
+        const changes = page.renderedMessages.filter((message, i, all) => i === 0 || message !== all[i - 1]);
+        expect(changes.filter(message => message === REMOVE_REFUSED_IMPORT_STARTED)).toHaveLength(2);
+        expect(page.deleteByUploadId).not.toHaveBeenCalled();
     });
 });

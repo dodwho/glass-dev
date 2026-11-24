@@ -1,4 +1,6 @@
 import { vi } from "vitest";
+import { CancelableResponse } from "@eyeseetea/d2-api/repositories/CancelableResponse";
+import { isMissingJobSummary } from "../../../domain/entities/data-entry/TrackerImportResult";
 import { Instance } from "../../entities/Instance";
 import { Dhis2EventsDefaultRepository, EGASP_EVENTS_PAGE_SIZE } from "../Dhis2EventsDefaultRepository";
 
@@ -44,6 +46,21 @@ describe("Dhis2EventsDefaultRepository.import", () => {
             importMode: "VALIDATE",
         });
         expect(await postParams({ validateOnly: false })).toEqual({ importStrategy: "CREATE_AND_UPDATE" });
+    });
+
+    it("a completed job with no summary gives the stand-in the B-15 import recognises as unreadable", async () => {
+        const repository = new Dhis2EventsDefaultRepository(new Instance({ url: "https://dhis2.test" }));
+        const answer = (data: unknown) =>
+            CancelableResponse.build({ response: () => Promise.resolve({ status: 200, data, headers: {} } as any) });
+        (repository as unknown as { api: unknown }).api = {
+            tracker: { postAsync: () => answer({ response: { id: "job-1" } }) },
+            request: ({ url }: { url: string }) =>
+                answer(url.includes("/system/tasks/") ? [{ completed: true }] : null),
+        };
+
+        const result = await repository.import({ events: [] }, "CREATE_AND_UPDATE").toPromise();
+
+        expect(isMissingJobSummary(result)).toBe(true);
     });
 });
 

@@ -1,14 +1,39 @@
 import { Future, FutureData } from "../../../../entities/Future";
+import { JOB_SUMMARY_MISSING_MESSAGE, TrackerImportResult } from "../../../../entities/data-entry/TrackerImportResult";
 import { GlassDocumentsRepository } from "../../../../repositories/GlassDocumentsRepository";
 import { GlassUploadsRepository } from "../../../../repositories/GlassUploadsRepository";
 import {
     EARLIER_IMPORT_STARTED,
     ID_LIST_NOT_SAVED,
     IMPORT_ALREADY_RUNNING,
-    IMPORT_STOPPED_AFTER_ID_LIST,
+    IMPORT_OUTCOME_UNKNOWN,
+    IMPORT_RESULT_UNREADABLE,
     NO_UPLOAD_TO_IMPORT_INTO,
+    REMOVE_REFUSED_IMPORT_STARTED,
+    refuseRemovalOfStartedImport,
     saveIdListBeforeImport,
 } from "../saveIdListBeforeImport";
+
+/** A DHIS2 import report; the fake summarise turns it into its message, so tests can tell reports apart. */
+function report(label: string, overrides: Partial<TrackerImportResult> = {}): TrackerImportResult {
+    return {
+        status: "OK",
+        message: label,
+        stats: { created: 0, updated: 0, deleted: 0, ignored: 0, total: 0 },
+        validationReport: { errorReports: [], warningReports: [] },
+        bundleReport: { typeReportMap: { EVENT: { objectReports: [] }, TRACKED_ENTITY: { objectReports: [] } } },
+        ...overrides,
+    };
+}
+
+/** The app's stand-in for a completed job with no summary (TrackerPostResponseDefaultError). */
+const missingSummary = report("", {
+    status: "ERROR",
+    validationReport: {
+        errorReports: [{ message: JOB_SUMMARY_MISSING_MESSAGE, errorCode: "", uid: "" }],
+        warningReports: [],
+    },
+});
 
 /** A step the test finishes by hand, to hold the import at that step. */
 function manual<D>() {
@@ -27,9 +52,7 @@ type Setup = {
     savedFiles: File[];
     linkedIds: Record<string, string>;
     run: (
-        overrides?: Partial<Omit<Parameters<typeof saveIdListBeforeImport>[0], "importRecords">> & {
-            importRecords?: () => FutureData<string>;
-        }
+        overrides?: Partial<Omit<Parameters<typeof saveIdListBeforeImport>[0], "postRecords" | "summarise">>
     ) => FutureData<string>;
 };
 
@@ -39,7 +62,7 @@ function setup(
         saveDocument?: () => FutureData<string>;
         link?: () => FutureData<void>;
         existingListOf?: Record<string, string>;
-        importRecords?: () => FutureData<string>;
+        postRecords?: () => FutureData<TrackerImportResult>;
         getById?: () => FutureData<{ id: string; eventListFileId?: string }>;
     } = {}
 ): Setup {
@@ -76,9 +99,13 @@ function setup(
             moduleName: "AMC",
             glassDocumentsRepository,
             glassUploadsRepository,
-            importRecords: () => {
+            postRecords: () => {
                 calls.push("import data");
-                return options.importRecords ? options.importRecords() : Future.success("imported");
+                return options.postRecords ? options.postRecords() : Future.success(report("imported"));
+            },
+            summarise: result => {
+                calls.push("summarise");
+                return Future.success(result.message);
             },
             ...overrides,
         });
@@ -87,6 +114,7 @@ function setup(
 }
 
 const dataCalls = (calls: string[]) => calls.filter(call => call === "import data");
+const withoutSummarise = (calls: string[]) => calls.filter(call => call !== "summarise");
 
 describe("saveIdListBeforeImport", () => {
     it("saves the id list, links it to the upload, and only then imports the data", async () => {
@@ -96,7 +124,7 @@ describe("saveIdListBeforeImport", () => {
 
         expect(error).toBeUndefined();
         expect(data).toBe("imported");
-        expect(calls).toEqual(["read upload", "save id list", "link id list to upload", "import data"]);
+        expect(calls).toEqual(["read upload", "save id list", "link id list to upload", "import data", "summarise"]);
         expect((savedFiles[0] as File).name).toBe("up1_eventIdsFile");
         expect(JSON.parse(await (savedFiles[0] as File).text())).toEqual(["id1", "id2"]);
     });
@@ -112,7 +140,12 @@ describe("saveIdListBeforeImport", () => {
 
         slowDocument.finish("idListDoc");
         await result;
-        expect(calls).toEqual(["read upload", "save id list", "link id list to upload", "import data"]);
+        expect(withoutSummarise(calls)).toEqual([
+            "read upload",
+            "save id list",
+            "link id list to upload",
+            "import data",
+        ]);
     });
 
     it("waits for a slow link to the upload before it imports", async () => {
@@ -167,14 +200,60 @@ describe("saveIdListBeforeImport", () => {
         expect(calls).toEqual([]);
     });
 
-    it("does not report success when the data import fails after the id list was saved", async () => {
-        const { calls, run } = setup({ importRecords: () => Future.error("timeout") });
+    it("a post or wait that fails after the id list was saved is an unknown outcome, never a summary", async () => {
+        const { calls, run } = setup({ postRecords: () => Future.error("timeout") });
 
         const { data, error } = await run().runAsync();
 
         expect(data).toBeUndefined();
-        expect(error).toBe(`${IMPORT_STOPPED_AFTER_ID_LIST} (timeout)`);
+        expect(error).toBe(`${IMPORT_OUTCOME_UNKNOWN} (timeout)`);
+        // No summary is made from it: no zero counts, no rejection.
         expect(calls).toEqual(["read upload", "save id list", "link id list to upload", "import data"]);
+    });
+
+    it("the unknown-outcome message says not to delete or upload again yet, and to contact the GLASS team", () => {
+        expect(IMPORT_OUTCOME_UNKNOWN).toContain("Do not delete this upload and do not upload the file again yet");
+        expect(IMPORT_OUTCOME_UNKNOWN).toContain("contact the GLASS team");
+        expect(IMPORT_OUTCOME_UNKNOWN).not.toMatch(/Delete this upload in the list of uploads/);
+    });
+
+    it("a completed job whose summary could not be read says so, never a rejection or zero counts", async () => {
+        const { calls, run } = setup({ postRecords: () => Future.success(missingSummary) });
+
+        const { data, error } = await run().runAsync();
+
+        expect(data).toBeUndefined();
+        expect(error).toBe(IMPORT_RESULT_UNREADABLE);
+        expect(calls).not.toContain("summarise");
+    });
+
+    it("a real DHIS2 rejection is summarised as it is (the page shows DHIS2's own errors)", async () => {
+        const rejection = report("rejected", {
+            status: "ERROR",
+            validationReport: {
+                errorReports: [{ message: "Value is not a valid option code", errorCode: "E1125", uid: "abc" }],
+                warningReports: [],
+            },
+        });
+        const { run } = setup({ postRecords: () => Future.success(rejection) });
+
+        const { data, error } = await run().runAsync();
+
+        expect(error).toBeUndefined();
+        expect(data).toBe("rejected");
+    });
+
+    it("a real report that carries the stand-in's message but an error code is still DHIS2's report", async () => {
+        const real = report("real", {
+            status: "ERROR",
+            validationReport: {
+                errorReports: [{ message: JOB_SUMMARY_MISSING_MESSAGE, errorCode: "E9999", uid: "x" }],
+                warningReports: [],
+            },
+        });
+        const { run } = setup({ postRecords: () => Future.success(real) });
+
+        expect((await run().runAsync()).data).toBe("real");
     });
 
     it("retry after an id-list failure imports exactly once", async () => {
@@ -198,8 +277,8 @@ describe("saveIdListBeforeImport", () => {
     it("retry after a data failure is refused, so the data is not stored twice", async () => {
         let failNext = true;
         const { calls, savedFiles, run } = setup({
-            importRecords: () => {
-                if (!failNext) return Future.success("imported");
+            postRecords: () => {
+                if (!failNext) return Future.success(report("imported"));
                 failNext = false;
                 return Future.error("timeout");
             },
@@ -208,7 +287,7 @@ describe("saveIdListBeforeImport", () => {
         const first = await run().runAsync();
         const second = await run({ recordIds: ["new1", "new2"] }).runAsync();
 
-        expect(first.error).toContain(IMPORT_STOPPED_AFTER_ID_LIST);
+        expect(first.error).toContain(IMPORT_OUTCOME_UNKNOWN);
         expect(second.error).toBe(EARLIER_IMPORT_STARTED);
         expect(dataCalls(calls)).toHaveLength(1);
         // The first list is still the one on the upload, so a delete of the upload finds the first attempt's records.
@@ -225,15 +304,15 @@ describe("saveIdListBeforeImport", () => {
     });
 
     it("a second click while the import is running does not start a second import", async () => {
-        const slowData = manual<string>();
-        const { calls, run } = setup({ importRecords: () => slowData.future });
+        const slowData = manual<TrackerImportResult>();
+        const { calls, run } = setup({ postRecords: () => slowData.future });
         const firstClick = run().runAsync();
         await new Promise(resolve => setTimeout(resolve, 20));
 
         const secondClick = await run().runAsync();
 
         expect(secondClick.error).toBe(IMPORT_ALREADY_RUNNING);
-        slowData.finish("imported");
+        slowData.finish(report("imported"));
         expect((await firstClick).data).toBe("imported");
         expect(dataCalls(calls)).toHaveLength(1);
         expect(calls.filter(call => call === "save id list")).toHaveLength(1);
@@ -269,14 +348,14 @@ describe("saveIdListBeforeImport", () => {
 
     it("keeps two tabs apart: each upload gets its own list and its own import, whatever the shared storage holds", async () => {
         localStorage.setItem("primaryUploadId", "tabB");
-        const slowA = manual<string>();
-        const tabA = setup({ importRecords: () => slowA.future });
+        const slowA = manual<TrackerImportResult>();
+        const tabA = setup({ postRecords: () => slowA.future });
         const tabB = setup();
         const importA = tabA.run({ uploadId: "tabA", recordIds: ["a1"] }).runAsync();
         await new Promise(resolve => setTimeout(resolve, 20));
 
         const importB = await tabB.run({ uploadId: "tabB", recordIds: ["b1"] }).runAsync();
-        slowA.finish("imported A");
+        slowA.finish(report("imported A"));
 
         expect(importB.data).toBe("imported");
         expect((await importA).data).toBe("imported A");
@@ -285,5 +364,23 @@ describe("saveIdListBeforeImport", () => {
         expect(tabB.savedFiles.map(file => file.name)).toEqual(["tabB_eventIdsFile"]);
         expect(JSON.parse(await (tabB.savedFiles[0] as File).text())).toEqual(["b1"]);
         localStorage.removeItem("primaryUploadId");
+    });
+});
+
+describe("refuseRemovalOfStartedImport (Remove file on the upload page)", () => {
+    it("refuses an upload with an id list, or with a calculated-data list", () => {
+        expect(refuseRemovalOfStartedImport({ eventListFileId: "doc" })).toBe(REMOVE_REFUSED_IMPORT_STARTED);
+        expect(refuseRemovalOfStartedImport({ calculatedEventListFileId: "doc" })).toBe(REMOVE_REFUSED_IMPORT_STARTED);
+    });
+
+    it("lets an upload with no list be removed", () => {
+        expect(refuseRemovalOfStartedImport({})).toBeUndefined();
+        expect(refuseRemovalOfStartedImport({ eventListFileId: "" })).toBeUndefined();
+    });
+
+    it("does not send the user to the data-aware Delete when the outcome may be unknown", () => {
+        expect(REMOVE_REFUSED_IMPORT_STARTED).toContain("Do not upload the file again yet");
+        expect(REMOVE_REFUSED_IMPORT_STARTED).toContain("contact the GLASS team");
+        expect(EARLIER_IMPORT_STARTED).toContain("contact the GLASS team first");
     });
 });

@@ -130,24 +130,17 @@ export class ImportBLTemplateEventProgram {
                                                 moduleName,
                                                 glassDocumentsRepository: this.glassDocumentsRepository,
                                                 glassUploadsRepository: this.glassUploadsRepository,
-                                                importRecords: () =>
-                                                    this.dhis2EventsDefaultRepository
-                                                        .import({ events: eventsWithId ?? [] }, action, {
-                                                            skipRuleEngine: programId === EGASP_PROGRAM_ID,
-                                                        })
-                                                        .flatMap(result =>
-                                                            mapToImportSummary(
-                                                                result,
-                                                                "event",
-                                                                this.metadataRepository,
-                                                                {
-                                                                    nonBlockingErrors:
-                                                                        validatedEventResults.nonBlockingErrors,
-                                                                    eventIdLineNoMap,
-                                                                }
-                                                            )
-                                                        )
-                                                        .map(({ importSummary }) => importSummary),
+                                                postRecords: () =>
+                                                    this.dhis2EventsDefaultRepository.import(
+                                                        { events: eventsWithId ?? [] },
+                                                        action,
+                                                        { skipRuleEngine: programId === EGASP_PROGRAM_ID }
+                                                    ),
+                                                summarise: result =>
+                                                    mapToImportSummary(result, "event", this.metadataRepository, {
+                                                        nonBlockingErrors: validatedEventResults.nonBlockingErrors,
+                                                        eventIdLineNoMap,
+                                                    }).map(({ importSummary }) => importSummary),
                                             });
                                         }
                                     });
