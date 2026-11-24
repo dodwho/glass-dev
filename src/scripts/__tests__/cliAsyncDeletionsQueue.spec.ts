@@ -4,25 +4,33 @@ import { GlassAsyncDeletion, GlassAsyncDeletionStatus } from "../../domain/entit
 import { GlassUploads } from "../../domain/entities/GlassUploads";
 
 /*
- * The deletion server's run (cliAsyncDeletions.ts) with a queue entry whose upload no longer exists and that has used
- * all its attempts, next to an unrelated valid deletion. Real code: the server's handler, the queue reader
- * (GetRequestedAsyncDeletionsUseCase) and the uploads repository's setMultipleErrorAsyncDeleting/updateMultipleUploads.
- * Faked: DHIS2 itself (the uploads list read and the tracker write), the DataStore queue (in memory) and the per-upload
- * deletion (ProcessAsyncDeletionUseCase.execute, which has its own spec): the test only records which queued uploads
- * reach it. One process, no concurrency: nothing here says anything about two servers running at once.
+ * The deletion server's run (cliAsyncDeletions.ts) with queue entries that have used all their attempts and whose
+ * upload the run's read does not find, next to an unrelated valid deletion. Real code: the server's handler, the queue
+ * reader (GetRequestedAsyncDeletionsUseCase) and the uploads repository's setMultipleErrorAsyncDeleting/
+ * updateMultipleUploads. Faked: DHIS2 itself (the uploads list read, the single read including deleted events and the
+ * tracker write), the DataStore queue (in memory) and the per-upload deletion (ProcessAsyncDeletionUseCase.execute,
+ * which has its own spec): the test only records which queued uploads reach it. One process, no concurrency: nothing
+ * here says anything about two servers running at once, and nothing about what a real DHIS2 returns for an upload the
+ * server's user cannot see (assumed here: absent from both reads, like one that never existed).
  */
 
 const REQUEST = { requestedBy: "fra.user", requestedAt: "2026-11-06T10:00:00.000Z", reason: "wrong year" };
-const STALE = "staleUpld01"; // queued, upload no longer in DHIS2
+const STALE = "staleUpld01"; // queued, upload deleted (DHIS2 still returns it when asked for deleted events)
+const STALE2 = "staleUpld02"; // as STALE
+const HIDDEN = "hiddnUpld01"; // queued, not returned by either read: never existed, removed for good, or not visible
+const EXISTS = "existUpld01"; // queued, upload exists with a deletion request, out of attempts
 const VALID = "validUpld01"; // queued, upload exists with a deletion request
 const MAX_ATTEMPTS = 3;
 
 const dhis2 = {
     uploads: [] as GlassUploads[],
+    deletedUploads: [] as GlassUploads[],
     readError: undefined as string | undefined,
+    includeDeletedReadError: undefined as string | undefined,
+    includeDeletedReads: [] as string[],
     writes: [] as GlassUploads[][],
 };
-const queue = { entries: [] as GlassAsyncDeletion[] };
+const queue = { entries: [] as GlassAsyncDeletion[], removeError: undefined as string | undefined };
 const failRun = vi.fn();
 
 vi.mock("dotenv/config", () => ({}));
@@ -56,6 +64,7 @@ vi.mock("../../data/repositories/GlassAsyncDeletionsDefaultRepository", () => ({
     GlassAsyncDeletionsDefaultRepository: class {
         getAsyncDeletions = () => Future.success(queue.entries.map(entry => ({ ...entry })));
         removeAsyncDeletions = (ids: string[]) => {
+            if (queue.removeError) return Future.error(queue.removeError);
             queue.entries = queue.entries.filter(entry => !ids.includes(entry.uploadId));
             return Future.success(undefined);
         };
@@ -72,7 +81,7 @@ vi.mock("../../data/repositories/GlassAsyncDeletionsDefaultRepository", () => ({
     },
 }));
 
-function upload(id: string): GlassUploads {
+function upload(id: string, deleted = false): GlassUploads {
     return {
         id,
         orgUnit: "FRA",
@@ -82,6 +91,7 @@ function upload(id: string): GlassUploads {
         fileType: "RIS",
         status: "COMPLETED",
         deletionRequest: REQUEST,
+        deleted,
     } as GlassUploads;
 }
 
@@ -97,6 +107,15 @@ async function runServerOnce() {
             dhis2.readError
                 ? Future.error(dhis2.readError)
                 : Future.success(dhis2.uploads.filter(upload => ids.includes(upload.id)))
+    );
+    // events?event=<id>&includeDeleted=true: also a deleted event, with deleted: true; nothing for an id it does not find.
+    vi.spyOn(GlassUploadsProgramRepository.prototype, "getByIdIncludingDeleted").mockImplementation(
+        (id: string): FutureData<GlassUploads | undefined> => {
+            dhis2.includeDeletedReads.push(id);
+            return dhis2.includeDeletedReadError
+                ? Future.error(dhis2.includeDeletedReadError)
+                : Future.success([...dhis2.uploads, ...dhis2.deletedUploads].find(upload => upload.id === id));
+        }
     );
     // The tracker write (api.tracker.post), by either private path updateMultipleUploads takes.
     for (const method of ["saveUploads", "saveUploadsWithFileResourceIds"]) {
@@ -136,11 +155,26 @@ async function runServerOnce() {
     return { processed, failMessages: failRun.mock.calls.map(([message]) => String(message)) };
 }
 
-describe("deletion server run with an exhausted queue entry whose upload no longer exists", { timeout: 30_000 }, () => {
+const exhausted = (uploadId: string): GlassAsyncDeletion => ({ uploadId, attempts: MAX_ATTEMPTS, status: "PENDING" });
+const valid = (): GlassAsyncDeletion => ({ uploadId: VALID, attempts: 0, status: "PENDING" });
+const flagWrites = () => dhis2.writes.flat().map(written => [written.id, written.errorAsyncDeleting]);
+
+const alreadyDeletedLine = (ids: string) =>
+    `ERROR - Deletions of uploads ${ids} used all their attempts, and DHIS2 shows these uploads as already deleted: queue entries removed, nothing else changed.`;
+const keptLine = (ids: string) =>
+    `ERROR - Deletions of uploads ${ids} used all their attempts, but these uploads cannot be found (they may not exist, or this server's user may not see them): queue entries kept, nothing deleted or marked; check them by hand.`;
+const flaggedLine = (ids: string) =>
+    `ERROR - Deletions of uploads ${ids} used all their attempts and were marked as failed.`;
+
+describe("deletion server run with exhausted queue entries whose upload is not found", { timeout: 30_000 }, () => {
     beforeEach(() => {
         dhis2.uploads = [upload(VALID)];
+        dhis2.deletedUploads = [];
         dhis2.readError = undefined;
+        dhis2.includeDeletedReadError = undefined;
+        dhis2.includeDeletedReads = [];
         dhis2.writes = [];
+        queue.removeError = undefined;
         failRun.mockReset();
     });
     afterEach(() => vi.restoreAllMocks());
@@ -167,40 +201,129 @@ describe("deletion server run with an exhausted queue entry whose upload no long
         expect(queue.entries).toEqual([]);
     });
 
-    // CURRENT BEHAVIOUR (B-16 residual 6), pinned so a fix has to change this test on purpose.
-    it("BLOCKER: the exhausted missing entry fails every run, and the valid deletion is never processed", async () => {
-        queue.entries = [
-            { uploadId: STALE, attempts: MAX_ATTEMPTS, status: "PENDING" },
-            { uploadId: VALID, attempts: 0, status: "PENDING" },
-        ];
+    // Was the BLOCKER (B-16 residual 6): every run ended "ERROR - No uploads found for the provided ids." before any
+    // other deletion, and the entry stayed in the queue until removed by hand.
+    it("an exhausted entry whose upload is already deleted no longer blocks the valid deletion, run after run", async () => {
+        dhis2.deletedUploads = [upload(STALE, true)];
+        queue.entries = [exhausted(STALE), valid()];
 
-        for (const run of [1, 2]) {
-            const { processed, failMessages } = await runServerOnce();
+        const first = await runServerOnce();
 
-            expect({ run, processed }).toEqual({ run, processed: [] });
-            expect(failMessages).toEqual(["ERROR - No uploads found for the provided ids."]);
-        }
+        expect(first.processed).toEqual([VALID]);
+        expect(first.failMessages).toEqual([alreadyDeletedLine(STALE)]);
+        expect(queue.entries).toEqual([]);
         expect(dhis2.writes).toEqual([]);
-        expect(queue.entries).toEqual([
-            { uploadId: STALE, attempts: MAX_ATTEMPTS, status: "PENDING" },
-            { uploadId: VALID, attempts: 0, status: "PENDING" },
-        ]);
+
+        queue.entries = [valid()];
+        const second = await runServerOnce();
+
+        expect(second.processed).toEqual([VALID]);
+        expect(second.failMessages).toEqual([]);
     });
 
-    it("an exhausted entry whose upload still exists is closed with the error flag, and the valid deletion goes on", async () => {
-        dhis2.uploads = [upload(VALID), upload(STALE)];
-        queue.entries = [
-            { uploadId: STALE, attempts: MAX_ATTEMPTS, status: "PENDING" },
-            { uploadId: VALID, attempts: 0, status: "PENDING" },
-        ];
+    it("when every entry is exhausted and already deleted, all leave the queue and nothing is written to DHIS2", async () => {
+        dhis2.uploads = [];
+        dhis2.deletedUploads = [upload(STALE, true), upload(STALE2, true)];
+        queue.entries = [exhausted(STALE), exhausted(STALE2)];
+
+        const { processed, failMessages } = await runServerOnce();
+
+        expect(processed).toEqual([]);
+        expect(failMessages).toEqual([alreadyDeletedLine(`${STALE}, ${STALE2}`)]);
+        expect(queue.entries).toEqual([]);
+        expect(dhis2.writes).toEqual([]);
+    });
+
+    it("when every entry is exhausted and not found by either read, all stay in the queue and nothing is written", async () => {
+        dhis2.uploads = [];
+        queue.entries = [exhausted(HIDDEN), exhausted(STALE)];
+
+        const { processed, failMessages } = await runServerOnce();
+
+        expect(processed).toEqual([]);
+        expect(failMessages).toEqual([keptLine(`${HIDDEN}, ${STALE}`)]);
+        expect(queue.entries).toEqual([exhausted(HIDDEN), exhausted(STALE)]);
+        expect(dhis2.writes).toEqual([]);
+    });
+
+    it("mixed: deleted entry removed, unfound entry kept, existing entry flagged, valid deletion processed", async () => {
+        dhis2.uploads = [upload(VALID), upload(EXISTS)];
+        dhis2.deletedUploads = [upload(STALE, true)];
+        queue.entries = [exhausted(STALE), exhausted(HIDDEN), exhausted(EXISTS), valid()];
 
         const { processed, failMessages } = await runServerOnce();
 
         expect(processed).toEqual([VALID]);
-        expect(dhis2.writes.flat().map(u => [u.id, u.errorAsyncDeleting])).toEqual([[STALE, true]]);
-        expect(failMessages).toEqual([
-            `ERROR - Deletions of uploads ${STALE} used all their attempts and were marked as failed.`,
-        ]);
+        expect(flagWrites()).toEqual([[EXISTS, true]]);
+        expect(failMessages).toEqual([keptLine(HIDDEN), flaggedLine(EXISTS), alreadyDeletedLine(STALE)]);
+        expect(queue.entries).toEqual([exhausted(HIDDEN)]);
+        // Only the uploads the run's read did not find are read again.
+        expect(dhis2.includeDeletedReads).toEqual([STALE, HIDDEN]);
+    });
+
+    it("an upload not found by either read (e.g. hidden from the server's user) keeps its request over repeated runs, and the valid deletion goes on", async () => {
+        queue.entries = [exhausted(HIDDEN), valid()];
+
+        for (const run of [1, 2]) {
+            if (run === 2) queue.entries.push(valid());
+            const { processed, failMessages } = await runServerOnce();
+
+            expect({ run, processed }).toEqual({ run, processed: [VALID] });
+            expect({ run, failMessages }).toEqual({ run, failMessages: [keptLine(HIDDEN)] });
+            expect({ run, queue: queue.entries }).toEqual({ run, queue: [exhausted(HIDDEN)] });
+        }
+        expect(dhis2.writes).toEqual([]);
+    });
+
+    it("an upload the second read returns as not deleted is not counted as gone: the entry is kept", async () => {
+        dhis2.deletedUploads = [upload(STALE, false)];
+        queue.entries = [exhausted(STALE), valid()];
+
+        const { processed, failMessages } = await runServerOnce();
+
+        expect(processed).toEqual([VALID]);
+        expect(failMessages).toEqual([keptLine(STALE)]);
+        expect(queue.entries).toEqual([exhausted(STALE)]);
+        expect(dhis2.writes).toEqual([]);
+    });
+
+    it("unknown, not gone: when the read including deleted events fails, the run fails visibly before any write", async () => {
+        dhis2.uploads = [upload(VALID), upload(EXISTS)];
+        dhis2.deletedUploads = [upload(STALE, true)];
+        dhis2.includeDeletedReadError = "HTTP 503";
+        queue.entries = [exhausted(STALE), exhausted(EXISTS), valid()];
+
+        const { processed, failMessages } = await runServerOnce();
+
+        expect(processed).toEqual([]);
+        expect(failMessages).toEqual(["ERROR - HTTP 503."]);
+        expect(dhis2.writes).toEqual([]);
+        expect(queue.entries).toEqual([exhausted(STALE), exhausted(EXISTS), valid()]);
+    });
+
+    it("a failed queue write is not reported as a clean-up: the run fails visibly and the entry stays", async () => {
+        dhis2.deletedUploads = [upload(STALE, true)];
+        queue.removeError = "DataStore write failed";
+        queue.entries = [exhausted(STALE), valid()];
+
+        const { processed, failMessages } = await runServerOnce();
+
+        expect(processed).toEqual([]);
+        expect(failMessages).toEqual(["ERROR - DataStore write failed."]);
+        expect(queue.entries).toEqual([exhausted(STALE), valid()]);
+    });
+
+    it("an exhausted entry whose upload still exists is closed with the error flag, and the valid deletion goes on", async () => {
+        dhis2.uploads = [upload(VALID), upload(EXISTS)];
+        queue.entries = [exhausted(EXISTS), valid()];
+
+        const { processed, failMessages } = await runServerOnce();
+
+        expect(processed).toEqual([VALID]);
+        expect(flagWrites()).toEqual([[EXISTS, true]]);
+        expect(failMessages).toEqual([flaggedLine(EXISTS)]);
+        expect(queue.entries).toEqual([]);
+        expect(dhis2.includeDeletedReads).toEqual([]);
     });
 
     it("unknown, not stale: when DHIS2 cannot be read, the run fails visibly and the queue is left as it was", async () => {

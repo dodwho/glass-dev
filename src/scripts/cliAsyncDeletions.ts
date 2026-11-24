@@ -185,9 +185,17 @@ async function main() {
                             ).toVoid();
 
                             return resetZombiesFuture.flatMap(() => {
-                                const uploadIdsToSetAsyncDeletionErrorStatus = normalizedUploads
+                                const exhaustedIds = normalizedUploads
                                     .filter(upload => upload.attempts >= maxAttemptsForAsyncDeletions)
                                     .map(upload => upload.uploadId);
+                                // Only an upload this run's read found can carry the error flag. Flagging one it did
+                                // not find fails the whole run ("No uploads found"), which used to stop every other
+                                // deletion until the entry was removed by hand.
+                                const foundUploadIds = new Set(queuedUploads.map(upload => upload.id));
+                                const uploadIdsToSetAsyncDeletionErrorStatus = exhaustedIds.filter(id =>
+                                    foundUploadIds.has(id)
+                                );
+                                const exhaustedNotFoundIds = exhaustedIds.filter(id => !foundUploadIds.has(id));
 
                                 const uploadsToContinueAsyncDeletion = normalizedUploads.filter(
                                     upload =>
@@ -195,21 +203,54 @@ async function main() {
                                 );
 
                                 consoleLogger.debug(
-                                    `There are ${uploadsToContinueAsyncDeletion.length} uploads pending deletion and another ${uploadIdsToSetAsyncDeletionErrorStatus.length} have reached the maximum number of attempts and will be marked as error`
+                                    `There are ${uploadsToContinueAsyncDeletion.length} uploads pending deletion and another ${exhaustedIds.length} have reached the maximum number of attempts (${exhaustedNotFoundIds.length} of them not found)`
                                 );
 
-                                return deleteFromDatastoreAndSetDeletionErrorStatusToUploads(
+                                const exhaustedSweepFuture: FutureData<void> = splitExhaustedNotFound(
                                     glassUploadsRepository,
-                                    glassAsyncDeletionsRepository,
-                                    uploadIdsToSetAsyncDeletionErrorStatus
-                                ).flatMap(() => {
-                                    if (uploadIdsToSetAsyncDeletionErrorStatus.length > 0) {
+                                    exhaustedNotFoundIds
+                                ).flatMap(({ alreadyDeleted, unconfirmed }) => {
+                                    if (unconfirmed.length > 0) {
                                         failRun(
-                                            `ERROR - Deletions of uploads ${uploadIdsToSetAsyncDeletionErrorStatus.join(
+                                            `ERROR - Deletions of uploads ${unconfirmed.join(
                                                 ", "
-                                            )} used all their attempts and were marked as failed.`
+                                            )} used all their attempts, but these uploads cannot be found (they may not exist, or this server's user may not see them): queue entries kept, nothing deleted or marked; check them by hand.`
                                         );
                                     }
+                                    return deleteFromDatastoreAndSetDeletionErrorStatusToUploads(
+                                        glassUploadsRepository,
+                                        glassAsyncDeletionsRepository,
+                                        uploadIdsToSetAsyncDeletionErrorStatus
+                                    )
+                                        .map(() => {
+                                            if (uploadIdsToSetAsyncDeletionErrorStatus.length > 0) {
+                                                failRun(
+                                                    `ERROR - Deletions of uploads ${uploadIdsToSetAsyncDeletionErrorStatus.join(
+                                                        ", "
+                                                    )} used all their attempts and were marked as failed.`
+                                                );
+                                            }
+                                        })
+                                        .flatMap(() =>
+                                            alreadyDeleted.length > 0
+                                                ? removeAsyncDeletionsFromDatastore(
+                                                      alreadyDeleted,
+                                                      glassAsyncDeletionsRepository
+                                                  )
+                                                : Future.success(undefined)
+                                        )
+                                        .map(() => {
+                                            if (alreadyDeleted.length > 0) {
+                                                failRun(
+                                                    `ERROR - Deletions of uploads ${alreadyDeleted.join(
+                                                        ", "
+                                                    )} used all their attempts, and DHIS2 shows these uploads as already deleted: queue entries removed, nothing else changed.`
+                                                );
+                                            }
+                                        });
+                                });
+
+                                return exhaustedSweepFuture.flatMap(() => {
                                     const uploadsIdsToContinueAsyncDeletion = uploadsToContinueAsyncDeletion.map(
                                         ({ uploadId }) => uploadId
                                     );
@@ -377,6 +418,27 @@ function deleteFromDatastoreAndSetDeletionErrorStatusToUploads(
                 removeAsyncDeletionsFromDatastore(uploadIdsToSetAsyncDeletionErrorStatus, glassAsyncDeletionsRepository)
             );
     }
+}
+
+/**
+ * Exhausted queue entries whose upload the run's read did not find. That read cannot tell a deleted upload from one
+ * that never existed or that this server's user cannot see, so each is read again including deleted events: only an
+ * upload DHIS2 shows as deleted is gone. Any other entry is kept. A failed read fails the run before anything is written.
+ */
+function splitExhaustedNotFound(
+    glassUploadsRepository: GlassUploadsRepository,
+    ids: Id[]
+): FutureData<{ alreadyDeleted: Id[]; unconfirmed: Id[] }> {
+    return Future.sequential(
+        ids.map(id =>
+            glassUploadsRepository
+                .getByIdIncludingDeleted(id)
+                .map(upload => ({ id, deleted: upload?.deleted === true }))
+        )
+    ).map(results => ({
+        alreadyDeleted: results.filter(result => result.deleted).map(result => result.id),
+        unconfirmed: results.filter(result => !result.deleted).map(result => result.id),
+    }));
 }
 
 /** Reads the queue and drops the entries whose upload carries no deletion request (see splitByDeletionRequest). */
