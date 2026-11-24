@@ -40,10 +40,12 @@ function row(index: number, hcfType = "SECARE"): CustomDataColumns {
 /** DHIS2 stand-in that rejects the first import with an error on the first tracked entity's enrolment. */
 function setup(rows: CustomDataColumns[], lines: number[], rejectImport = false) {
     const imported: number[] = [];
+    const calls: string[] = [];
     const trackerRepository = {
         getProgramMetadata: () => Future.success(programMetadata),
         import: (request: { trackedEntities?: { enrollments: { enrollment: string }[] }[] }) => {
             imported.push(request.trackedEntities?.length ?? 0);
+            calls.push("import data");
             const result = {
                 status: rejectImport ? "ERROR" : "OK",
                 validationReport: {
@@ -69,8 +71,19 @@ function setup(rows: CustomDataColumns[], lines: number[], rejectImport = false)
     const useCase = new ImportRISIndividualFungalFile(
         { get: () => Future.success({ rows, lines }) } as unknown as RISIndividualFungalDataRepository,
         trackerRepository,
-        {} as GlassDocumentsRepository,
-        {} as GlassUploadsRepository,
+        {
+            save: () => {
+                calls.push("save id list");
+                return Future.success("idListDoc");
+            },
+        } as unknown as GlassDocumentsRepository,
+        {
+            getById: () => Future.success({ id: "up1" }),
+            setEventListFileId: () => {
+                calls.push("link id list to upload");
+                return Future.success(undefined);
+            },
+        } as unknown as GlassUploadsRepository,
         { getD2Ids: () => Future.success([]) } as unknown as MetadataRepository,
         { getByName: () => Future.success({ name: "AMR - Individual" }) } as unknown as GlassModuleRepository
     );
@@ -92,7 +105,7 @@ function setup(rows: CustomDataColumns[], lines: number[], rejectImport = false)
             )
             .runAsync();
 
-    return { run, imported };
+    return { run, imported, calls };
 }
 
 describe("ImportRISIndividualFungalFile (browser import)", () => {
@@ -100,7 +113,9 @@ describe("ImportRISIndividualFungalFile (browser import)", () => {
         vi.spyOn(console, "error").mockImplementation(() => {});
         vi.spyOn(console, "debug").mockImplementation(() => {});
     });
-    afterEach(() => vi.restoreAllMocks());
+    afterEach(() => {
+        vi.restoreAllMocks();
+    });
 
     it("reports the real file lines of blocked rows when the file has blank lines, and sends nothing", async () => {
         // Blank lines after the first and second rows: the rows sit on lines 2, 4 and 6.
@@ -142,11 +157,12 @@ describe("ImportRISIndividualFungalFile (browser import)", () => {
 
     it("reports the real file line of a row DHIS2 rejects", async () => {
         // The second row sits on line 4 because of a blank line above it.
-        const { run, imported } = setup([row(1), row(2), row(3)], [2, 4, 5], true);
+        const { run, imported, calls } = setup([row(1), row(2), row(3)], [2, 4, 5], true);
 
         const { data } = await run();
 
         expect(imported).toEqual([3]);
+        expect(calls).toEqual(["save id list", "link id list to upload", "import data"]);
         expect(data?.blockingErrors).toEqual([{ error: "Value `X` is not valid", count: 1, lines: [4] }]);
     });
 });

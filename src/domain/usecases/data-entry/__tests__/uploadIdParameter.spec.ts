@@ -76,6 +76,7 @@ function writes() {
             },
         } as unknown as GlassDocumentsRepository,
         uploads: {
+            getById: (id: string) => Future.success({ id }),
             setEventListFileId: (uploadId: string, fileId: string) => {
                 linked.push({ uploadId, fileId });
                 return Future.success(undefined);

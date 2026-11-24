@@ -129,6 +129,17 @@ describe("DeleteBLTemplateEventProgram", () => {
         expect(dhis2.existing).toEqual(new Set(["raw00000002", ...CALCULATED_IDS]));
     });
 
+    it("deletes only the listed events that exist and succeeds when some listed ids were never stored (B-15 saves the list before the events)", async () => {
+        const { dhis2, flagsSet, run } = setup();
+        dhis2.existing.delete("raw00000002");
+
+        const summary = await run({ eventListFileId: "rawList" });
+
+        expect(dhis2.requests.flat()).toEqual(["raw00000001", "raw00000003"]);
+        expect(summary).toMatchObject({ status: "SUCCESS", importCount: { deleted: 2, total: 2 } });
+        expect(flagsSet).toContain("events");
+    });
+
     it("marks an upload with nothing left to delete as deleted", async () => {
         const { dhis2, flagsSet, run } = setup();
         dhis2.existing.clear();

@@ -96,6 +96,35 @@ describe("DeleteAMCProductLevelData", () => {
         expect(dhis2.existing).toEqual(new Set(["prod0000002", ...CALCULATED_IDS]));
     });
 
+    it("deletes only the listed products that exist and succeeds when some listed ids were never stored (B-15 saves the list before the products)", async () => {
+        const dhis2 = new FakeDhis2();
+        dhis2.existing.delete("prod0000002");
+        const requested: Id[][] = [];
+        const send = dhis2.import.bind(dhis2);
+        dhis2.import = req => {
+            requested.push((req.trackedEntities ?? []).map(({ trackedEntity }) => trackedEntity));
+            return send(req);
+        };
+        const { flagsSet, run } = setup(dhis2);
+
+        const summary = await run({ eventListFileId: "productList" });
+
+        expect(requested.flat()).toEqual(["prod0000001", "prod0000003"]);
+        expect(summary).toMatchObject({ status: "SUCCESS", importCount: { deleted: 2, ignored: 0, total: 2 } });
+        expect(flagsSet).toContain("products");
+    });
+
+    it("marks an upload as deleted when none of the listed products was ever stored", async () => {
+        const dhis2 = new FakeDhis2();
+        PRODUCT_IDS.forEach(id => dhis2.existing.delete(id));
+        const { flagsSet, run } = setup(dhis2);
+
+        const summary = await run({ eventListFileId: "productList" });
+
+        expect(summary.status).toBe("SUCCESS");
+        expect(flagsSet).toContain("products");
+    });
+
     it("marks an upload without a product list as deleted", async () => {
         const { dhis2, flagsSet, run } = setup();
 

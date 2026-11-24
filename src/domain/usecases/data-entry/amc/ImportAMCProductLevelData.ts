@@ -12,7 +12,7 @@ import { DataPackage } from "../../../entities/data-entry/DataPackage";
 import { TrackerRepository } from "../../../repositories/TrackerRepository";
 import { GlassDocumentsRepository } from "../../../repositories/GlassDocumentsRepository";
 import { GlassUploadsRepository } from "../../../repositories/GlassUploadsRepository";
-import { Id } from "../../../entities/Ref";
+import { generateId, Id } from "../../../entities/Ref";
 import { mapToImportSummary, readTemplate } from "../ImportBLTemplateEventProgram";
 import { MetadataRepository } from "../../../repositories/MetadataRepository";
 import { ValidationResult } from "../../../entities/program-rules/EventEffectTypes";
@@ -24,6 +24,7 @@ import { AMCProductDataRepository } from "../../../repositories/data-entry/AMCPr
 import { CODE_PRODUCT_NOT_HAVE_ATC, COMB_CODE_PRODUCT_NOT_HAVE_ATC } from "../../../entities/GlassAtcVersionData";
 import { AMCSubstanceDataRepository } from "../../../repositories/data-entry/AMCSubstanceDataRepository";
 import { downloadIdsAndDeleteTrackedEntities } from "../utils/downloadIdsAndDeleteTrackedEntities";
+import { saveIdListBeforeImport } from "../utils/saveIdListBeforeImport";
 import { getStringFromFile } from "../utils/fileToString";
 import { getTEAValueFromOrganisationUnitCountryEntry } from "../utils/getTEAValueFromOrganisationUnitCountryEntry";
 import { Country } from "../../../entities/Country";
@@ -317,32 +318,28 @@ export class ImportAMCProductLevelData {
                                         return Future.success(errorSummary);
                                     }
                                     console.log("TEIs and Events validated, proceeding to import...");
-                                    return this.trackerRepository
-                                        .import(
-                                            {
-                                                trackedEntities:
-                                                    validationResults.teis && validationResults.teis.length > 0
-                                                        ? validationResults.teis
-                                                        : [],
-                                            },
-                                            { action: action, async: true }
-                                        )
-                                        .flatMap(response => {
-                                            return mapToImportSummary(
-                                                response,
-                                                "trackedEntity",
-                                                this.metadataRepository,
-                                                {
-                                                    nonBlockingErrors: validationResults.nonBlockingErrors,
-                                                }
-                                            ).flatMap(summary => {
-                                                return this.uploadTeiIdListFileAndSaveWithUpLoadId(
-                                                    uploadId,
-                                                    summary,
-                                                    moduleName
-                                                );
-                                            });
-                                        });
+                                    // Every record gets its id here, so the list of ids can be saved before the
+                                    // records are posted (saveIdListBeforeImport).
+                                    const trackedEntities = withGeneratedIds(validationResults.teis ?? []);
+                                    return saveIdListBeforeImport({
+                                        uploadId,
+                                        recordIds: trackedEntities.map(({ trackedEntity }) => trackedEntity),
+                                        moduleName,
+                                        glassDocumentsRepository: this.glassDocumentsRepository,
+                                        glassUploadsRepository: this.glassUploadsRepository,
+                                        importRecords: () =>
+                                            this.trackerRepository
+                                                .import({ trackedEntities }, { action: action, async: true })
+                                                .flatMap(response =>
+                                                    mapToImportSummary(
+                                                        response,
+                                                        "trackedEntity",
+                                                        this.metadataRepository,
+                                                        { nonBlockingErrors: validationResults.nonBlockingErrors }
+                                                    )
+                                                )
+                                                .map(({ importSummary }) => importSummary),
+                                    });
                                 });
                             });
                         } else {
@@ -664,4 +661,22 @@ export class ImportAMCProductLevelData {
                 });
             });
     }
+}
+
+/** Gives each product (tracked entity), its enrolment and its events an id, so they exist before DHIS2 is called. */
+export function withGeneratedIds(teis: TrackerTrackedEntity[]): TrackerTrackedEntity[] {
+    return teis.map(tei => {
+        const trackedEntity = generateId();
+        const enrollments = tei.enrollments?.map(enrollment => {
+            const enrollmentId = generateId();
+            const events = enrollment.events.map(ev => ({
+                ...ev,
+                event: generateId(),
+                enrollment: enrollmentId,
+                trackedEntity,
+            }));
+            return { ...enrollment, enrollment: enrollmentId, trackedEntity, events };
+        });
+        return { ...tei, trackedEntity, enrollments };
+    });
 }

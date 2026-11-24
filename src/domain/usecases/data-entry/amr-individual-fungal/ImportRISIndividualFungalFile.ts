@@ -5,7 +5,8 @@ import { GlassDocumentsRepository } from "../../../repositories/GlassDocumentsRe
 import { GlassUploadsRepository } from "../../../repositories/GlassUploadsRepository";
 import { TrackerRepository } from "../../../repositories/TrackerRepository";
 import { RISIndividualFungalDataRepository } from "../../../repositories/data-entry/RISIndividualFungalDataRepository";
-import { mapToImportSummary, uploadIdListFileAndSaveWithUploadId } from "../ImportBLTemplateEventProgram";
+import { mapToImportSummary } from "../ImportBLTemplateEventProgram";
+import { saveIdListBeforeImport } from "../utils/saveIdListBeforeImport";
 import { MetadataRepository } from "../../../repositories/MetadataRepository";
 import { GlassModuleRepository } from "../../../repositories/GlassModuleRepository";
 import { CustomDataColumns } from "../../../entities/data-entry/amr-individual-fungal-external/RISIndividualFungalData";
@@ -99,22 +100,25 @@ export class ImportRISIndividualFungalFile {
                         allCountries,
                         programMetadata
                     ).flatMap(trackedEntities =>
-                        this.trackerRepository
-                            .import({ trackedEntities }, { action: action, async: true })
-                            .flatMap(response =>
-                                mapToImportSummary(response, "trackedEntity", this.metadataRepository, {
-                                    eventIdLineNoMap: getLineNumbersByTrackerId(trackedEntities, fileRows.lines),
-                                })
-                            )
-                            .flatMap(summary =>
-                                uploadIdListFileAndSaveWithUploadId(
-                                    uploadId,
-                                    summary,
-                                    moduleName,
-                                    this.glassDocumentsRepository,
-                                    this.glassUploadsRepository
-                                )
-                            )
+                        saveIdListBeforeImport({
+                            uploadId,
+                            recordIds: trackedEntities.map(({ trackedEntity }) => trackedEntity),
+                            moduleName,
+                            glassDocumentsRepository: this.glassDocumentsRepository,
+                            glassUploadsRepository: this.glassUploadsRepository,
+                            importRecords: () =>
+                                this.trackerRepository
+                                    .import({ trackedEntities }, { action: action, async: true })
+                                    .flatMap(response =>
+                                        mapToImportSummary(response, "trackedEntity", this.metadataRepository, {
+                                            eventIdLineNoMap: getLineNumbersByTrackerId(
+                                                trackedEntities,
+                                                fileRows.lines
+                                            ),
+                                        })
+                                    )
+                                    .map(({ importSummary }) => importSummary),
+                        })
                     );
                 });
             });

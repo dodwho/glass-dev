@@ -33,6 +33,7 @@ import { EncryptionData } from "../../entities/EncryptionData";
 import { ATC_VERSION_DATA_ELEMENT_ID } from "../../entities/GlassMetadataReferences";
 import { Maybe } from "../../../utils/ts-utils";
 import { noUploadIdMessage, refuseImportWithoutUploadId } from "./utils/requireUploadId";
+import { saveIdListBeforeImport } from "./utils/saveIdListBeforeImport";
 
 export { ATC_VERSION_DATA_ELEMENT_ID };
 
@@ -123,29 +124,31 @@ export class ImportBLTemplateEventProgram {
                                                 e.event = generatedId;
                                                 return e;
                                             });
-                                            return this.dhis2EventsDefaultRepository
-                                                .import({ events: eventsWithId ?? [] }, action, {
-                                                    skipRuleEngine: programId === EGASP_PROGRAM_ID,
-                                                })
-                                                .flatMap(result => {
-                                                    return mapToImportSummary(
-                                                        result,
-                                                        "event",
-                                                        this.metadataRepository,
-                                                        {
-                                                            nonBlockingErrors: validatedEventResults.nonBlockingErrors,
-                                                            eventIdLineNoMap,
-                                                        }
-                                                    ).flatMap(summary => {
-                                                        return uploadIdListFileAndSaveWithUploadId(
-                                                            uploadId,
-                                                            summary,
-                                                            moduleName,
-                                                            this.glassDocumentsRepository,
-                                                            this.glassUploadsRepository
-                                                        );
-                                                    });
-                                                });
+                                            return saveIdListBeforeImport({
+                                                uploadId,
+                                                recordIds: eventIdLineNoMap.map(({ id }) => id),
+                                                moduleName,
+                                                glassDocumentsRepository: this.glassDocumentsRepository,
+                                                glassUploadsRepository: this.glassUploadsRepository,
+                                                importRecords: () =>
+                                                    this.dhis2EventsDefaultRepository
+                                                        .import({ events: eventsWithId ?? [] }, action, {
+                                                            skipRuleEngine: programId === EGASP_PROGRAM_ID,
+                                                        })
+                                                        .flatMap(result =>
+                                                            mapToImportSummary(
+                                                                result,
+                                                                "event",
+                                                                this.metadataRepository,
+                                                                {
+                                                                    nonBlockingErrors:
+                                                                        validatedEventResults.nonBlockingErrors,
+                                                                    eventIdLineNoMap,
+                                                                }
+                                                            )
+                                                        )
+                                                        .map(({ importSummary }) => importSummary),
+                                            });
                                         }
                                     });
                                 } //action === "DELETE"

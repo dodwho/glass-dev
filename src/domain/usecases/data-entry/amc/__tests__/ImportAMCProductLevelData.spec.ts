@@ -1,5 +1,5 @@
 import { vi } from "vitest";
-import { Future } from "../../../../entities/Future";
+import { Future, FutureData } from "../../../../entities/Future";
 import { ImportSummary } from "../../../../entities/data-entry/ImportSummary";
 import { TrackerImportResult } from "../../../../entities/data-entry/TrackerImportResult";
 import { ExcelRepository } from "../../../../repositories/ExcelRepository";
@@ -16,7 +16,11 @@ import { downloadIdsAndDeleteTrackedEntities } from "../../utils/downloadIdsAndD
 import { ImportAMCProductLevelData } from "../ImportAMCProductLevelData";
 import { readTemplate } from "../../ImportBLTemplateEventProgram";
 import { DataPackage } from "../../../../entities/data-entry/DataPackage";
-import { TrackedEntityInstance, TrackerTrackedEntity } from "../../../../entities/TrackedEntityInstance";
+import {
+    TrackedEntityInstance,
+    TrackerEnrollment,
+    TrackerTrackedEntity,
+} from "../../../../entities/TrackedEntityInstance";
 import { AMR_GLASS_AMC_TEA_PRODUCT_ID } from "../../../../entities/data-entry/amc/amcProgramIds";
 import { ProgramRuleValidationForBLEventProgram } from "../../../program-rules-processing/ProgramRuleValidationForBLEventProgram";
 
@@ -55,6 +59,8 @@ function setup(
         productDelete?: ImportSummary;
         dataPackage?: DataPackage;
         existingProductIds?: string[];
+        importResult?: FutureData<TrackerImportResult>;
+        saveIdListError?: string;
     } = {}
 ) {
     const {
@@ -71,10 +77,21 @@ function setup(
 
     const loadTemplate = vi.fn((_buffer: ArrayBuffer, _programId: string) => Future.success("template"));
     const deleteCalculated = vi.fn((_ids: string[]) => Future.success(substanceDeleteResult("OK", 2)));
-    const trackerImport = vi.fn(() => Future.success({} as TrackerImportResult));
+    const calls: string[] = [];
+    const saveIdList = vi.fn((_file: File, _moduleName: string) => {
+        calls.push("save id list");
+        return Future.success("idListDoc");
+    });
+    const trackerImport = vi.fn((..._args: unknown[]) => {
+        calls.push("import data");
+        return options.importResult ?? Future.success({} as TrackerImportResult);
+    });
 
     const useCase = new ImportAMCProductLevelData(
-        { loadTemplateFromArrayBuffer: loadTemplate } as unknown as ExcelRepository,
+        {
+            loadTemplateFromArrayBuffer: loadTemplate,
+            loadTemplate: () => Future.success("template"),
+        } as unknown as ExcelRepository,
         { getProgram: () => Future.success({}) } as unknown as InstanceRepository,
         {
             import: trackerImport,
@@ -86,8 +103,16 @@ function setup(
         } as unknown as TrackerRepository,
         {
             download: () => Future.success(new Blob([JSON.stringify(["calc-1", "calc-2"])])),
+            save: (file: File, moduleName: string) =>
+                options.saveIdListError ? Future.error(options.saveIdListError) : saveIdList(file, moduleName),
         } as unknown as GlassDocumentsRepository,
-        {} as GlassUploadsRepository,
+        {
+            getById: () => Future.success({ id: "upload0001" }),
+            setEventListFileId: () => {
+                calls.push("link id list to upload");
+                return Future.success(undefined);
+            },
+        } as unknown as GlassUploadsRepository,
         { getD2Ids: () => Future.success([]) } as unknown as MetadataRepository,
         {} as ProgramRulesMetadataRepository,
         {
@@ -96,6 +121,7 @@ function setup(
         {
             checkTeiIdIntegrityFromArrayBuffer: () => Future.success(integrityErrors),
             getTrackedEntityProductIdsByOUAndPeriod: () => Future.success(existingProductIds),
+            checkTeiIdIntegrity: () => Future.success(integrityErrors),
         } as unknown as AMCProductDataRepository,
         { deleteCalculatedSubstanceConsumptionDataById: deleteCalculated } as unknown as AMCSubstanceDataRepository
     );
@@ -114,7 +140,43 @@ function setup(
                 calculatedEventListFileId
             )
             .runAsync();
-    return { run, loadTemplate, deleteCalculated, trackerImport };
+    const runInBrowser = () =>
+        useCase
+            .importAMCProductFile(
+                new File([], "products.xlsx"),
+                "CREATE_AND_UPDATE",
+                "event-list-file",
+                "orgUnit1",
+                "Korea",
+                "AMC",
+                "2023",
+                "upload0001",
+                []
+            )
+            .runAsync();
+    return { run, runInBrowser, loadTemplate, deleteCalculated, trackerImport, saveIdList, calls };
+}
+
+function productDataPackage(): DataPackage {
+    const product: TrackedEntityInstance = {
+        program: { id: "program" },
+        id: "P1",
+        line: 6,
+        orgUnit: { id: "orgUnit1" },
+        disabled: false,
+        attributeValues: [{ attribute: { id: AMR_GLASS_AMC_TEA_PRODUCT_ID, valueType: "TEXT" }, value: "P1" }],
+        enrollment: { enrollmentDate: "2023-01-01", incidentDate: "2023-01-01" },
+        relationships: [],
+        geometry: { type: "none" },
+    };
+    const consumption = {
+        dataForm: "program",
+        orgUnit: "orgUnit1",
+        period: "2023",
+        trackedEntityInstance: "P1",
+        dataValues: [{ dataElement: "quantity", value: "10" }],
+    };
+    return { type: "trackerPrograms", trackedEntityInstances: [product], dataEntries: [consumption, consumption] };
 }
 
 describe("ImportAMCProductLevelData.importAMCProductFileAsBuffer", () => {
@@ -282,6 +344,66 @@ describe("ImportAMCProductLevelData.importAMCProductFileAsBuffer", () => {
             ],
         ]);
         rules.mockRestore();
+    });
+
+    describe("browser import: the id list is saved before the products (B-15)", () => {
+        const passRules = () =>
+            vi
+                .spyOn(ProgramRuleValidationForBLEventProgram.prototype, "getValidatedTeisAndEvents")
+                .mockImplementation((_programId, _events, teis) =>
+                    Future.success({ teis, blockingErrors: [], nonBlockingErrors: [] })
+                );
+        afterEach(() => vi.restoreAllMocks());
+
+        it("gives every product, enrolment and event an id, saves the list of product ids, links it, and only then sends the products", async () => {
+            passRules();
+            const { runInBrowser, trackerImport, saveIdList, calls } = setup({ dataPackage: productDataPackage() });
+
+            const { error } = await runInBrowser();
+
+            expect(error).toBeUndefined();
+            expect(calls).toEqual(["save id list", "link id list to upload", "import data"]);
+            const sent = (trackerImport.mock.calls[0] as unknown[])[0] as { trackedEntities: TrackerTrackedEntity[] };
+            const tei = sent.trackedEntities[0] as TrackerTrackedEntity;
+            const enrollment = tei.enrollments?.[0] as TrackerEnrollment;
+            const ids = [tei.trackedEntity, enrollment.enrollment, ...enrollment.events.map(ev => ev.event)];
+            expect(ids.every(id => /^[A-Za-z][A-Za-z0-9]{10}$/.test(id))).toBe(true);
+            expect(new Set(ids).size).toBe(ids.length);
+            expect(enrollment.events.every(ev => ev.enrollment === enrollment.enrollment)).toBe(true);
+            expect(enrollment.events.every(ev => ev.trackedEntity === tei.trackedEntity)).toBe(true);
+            const [file, moduleName] = saveIdList.mock.calls[0] as [File, string];
+            expect(moduleName).toBe("AMC");
+            expect(JSON.parse(await file.text())).toEqual([tei.trackedEntity]);
+        });
+
+        it("sends no products when the id list cannot be saved", async () => {
+            passRules();
+            const { runInBrowser, trackerImport, calls } = setup({
+                dataPackage: productDataPackage(),
+                saveIdListError: "DHIS2 is down",
+            });
+
+            const { data, error } = await runInBrowser();
+
+            expect(data).toBeUndefined();
+            expect(error).toContain("could not be saved");
+            expect(trackerImport).not.toHaveBeenCalled();
+            expect(calls).toEqual([]);
+        });
+
+        it("does not report success when DHIS2 rejects the products after the list was saved", async () => {
+            passRules();
+            const { runInBrowser, calls } = setup({
+                dataPackage: productDataPackage(),
+                importResult: Future.error("network error"),
+            });
+
+            const { data, error } = await runInBrowser();
+
+            expect(data).toBeUndefined();
+            expect(error).toContain("network error");
+            expect(calls).toEqual(["save id list", "link id list to upload", "import data"]);
+        });
     });
 
     describe("when deleting", () => {
