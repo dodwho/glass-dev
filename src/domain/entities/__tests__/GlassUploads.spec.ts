@@ -22,7 +22,8 @@ describe("secondaryUploadMayHoldValues", () => {
             "COMPLETED",
             "DELETED",
         ]);
-        expect(secondaryUploadMayHoldValues("uploaded", false)).toBe(false);
+        // Stored statuses are cast without validation (GlassUploadsProgramRepository), so a lower-case one can arrive.
+        expect(secondaryUploadMayHoldValues("uploaded" as GlassUploadsStatus, false)).toBe(false);
     });
 
     // An AMR aggregate import cut off before its status was saved leaves values behind an UPLOADED upload (Norway 2024)

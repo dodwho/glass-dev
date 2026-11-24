@@ -40,7 +40,8 @@ import { RISDataCSVDefaultRepository } from "./data/repositories/data-entry/RISD
 import { SampleDataCSVDeafultRepository } from "./data/repositories/data-entry/SampleDataCSVDeafultRepository";
 import { GetGlassUploadsByModuleOUPeriodUseCase } from "./domain/usecases/GetGlassUploadsByModuleOUPeriodUseCase";
 import { GetDeletedGlassUploadsByModuleOUUseCase } from "./domain/usecases/GetDeletedGlassUploadsByModuleOUUseCase";
-import { RequestUploadDeletionUseCase } from "./domain/usecases/RequestUploadDeletionUseCase";
+import { RequestUploadDeletionInEditModeUseCase } from "./domain/usecases/RequestUploadDeletionInEditModeUseCase";
+import { CompleteUploadInEditModeUseCase } from "./domain/usecases/CompleteUploadInEditModeUseCase";
 import { SetDataSubmissionStatusUseCase } from "./domain/usecases/SetDataSubmissionStatusUseCase";
 import { DownloadDocumentUseCase } from "./domain/usecases/DownloadDocumentUseCase";
 import { ValidatePrimaryFileUseCase } from "./domain/usecases/data-entry/ValidatePrimaryFileUseCase";
@@ -220,7 +221,11 @@ export function getCompositionRoot(instance: Instance) {
             getById: new GetGlassUploadByIdUseCase(glassUploadsRepository),
             getImportSummaries: new GetGlassUploadImportSummariesUseCase(glassUploadsRepository),
             setStatus: new SetUploadStatusUseCase(glassUploadsRepository),
-            requestDeletion: new RequestUploadDeletionUseCase(glassUploadsRepository),
+            complete: new CompleteUploadInEditModeUseCase(glassUploadsRepository, glassDataSubmissionRepository),
+            requestDeletion: new RequestUploadDeletionInEditModeUseCase(
+                glassUploadsRepository,
+                glassDataSubmissionRepository
+            ),
             getDeletedByModuleOU: new GetDeletedGlassUploadsByModuleOUUseCase(glassUploadsRepository),
             getAMRUploadsForCurrentDataSubmission: new GetGlassUploadsByDataSubmissionUseCase(
                 glassUploadsRepository,
@@ -256,7 +261,11 @@ export function getCompositionRoot(instance: Instance) {
             }),
         }),
         glassDocuments: getExecute({
-            upload: new UploadDocumentUseCase(glassDocumentsRepository, glassUploadsRepository),
+            upload: new UploadDocumentUseCase(
+                glassDocumentsRepository,
+                glassUploadsRepository,
+                glassDataSubmissionRepository
+            ),
             deleteByUploadId: new DeleteDocumentInfoByUploadIdUseCase(
                 glassDocumentsRepository,
                 glassUploadsRepository,

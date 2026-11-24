@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { GlassDataSubmission } from "../../domain/entities/GlassDataSubmission";
+import { GlassDataSubmission, isEditModeStatus } from "../../domain/entities/GlassDataSubmission";
 import { GlassModule } from "../../domain/entities/GlassModule";
 import { GlassState } from "./State";
 import { useAppContext } from "../contexts/app-context";
@@ -12,8 +12,6 @@ type GlassDataSubmissionData = {
     dataSubmission: GlassDataSubmission;
     module?: GlassModule;
 };
-
-const openDataSubmissionStatuses = ["NOT_COMPLETED", "COMPLETE", "REJECTED", "UPDATE_REQUEST_ACCEPTED"];
 
 export function useOpenDataSubmissionsByOrgUnit() {
     const { compositionRoot } = useAppContext();
@@ -28,7 +26,7 @@ export function useOpenDataSubmissionsByOrgUnit() {
             compositionRoot.glassDataSubmission.getOpenDataSubmissionsByOU(currentOrgUnitAccess.orgUnitId).run(
                 openDataSubmissions => {
                     const submissions = openDataSubmissions
-                        .filter(data => data.module !== undefined && openDataSubmissionStatuses.includes(data.status))
+                        .filter(data => data.module !== undefined && isEditModeStatus(data.status))
                         .map(openDataSubmission => {
                             const module = accessibleModules.find(module => openDataSubmission.module === module.id);
 

@@ -167,7 +167,7 @@ describe("ProcessAsyncDeletionUseCase", () => {
 
             expect(result).toEqual({
                 kind: "closed",
-                reason: "refused: the data submission submission1 is now PENDING_APPROVAL",
+                reason: "refused: the data submission submission1 is PENDING_APPROVAL, not open for changes",
                 uploadIds: [RIS],
             });
             expectNothingDeleted(built);

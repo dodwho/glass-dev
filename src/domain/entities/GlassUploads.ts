@@ -24,9 +24,10 @@ export function hasCalculatedData(
 /**
  * Whether deleting a SAMPLE-type (secondary) upload must also delete its file's values (a primary upload's always
  * are). An UPLOADED one holds none, except in AMR aggregate (isDryRunReq): its real import runs after the dry run and
- * can stop after writing values but before the status is saved.
+ * can stop after writing values but before the status is saved. The stored status is not validated, so the comparison
+ * ignores case: a lower-case "uploaded" must not count as holding values.
  */
-export function secondaryUploadMayHoldValues(status: string, isDryRunReq: boolean): boolean {
+export function secondaryUploadMayHoldValues(status: GlassUploadsStatus, isDryRunReq: boolean): boolean {
     return status.toUpperCase() !== "UPLOADED" || isDryRunReq;
 }
 

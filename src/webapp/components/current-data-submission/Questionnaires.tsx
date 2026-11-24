@@ -14,10 +14,13 @@ import { glassColors } from "../../pages/app/themes/dhis2.theme";
 import QuestionnarieForm, { QuestionnarieFormProps } from "../questionnaire/QuestionnaireForm";
 import { useCurrentDataSubmissionId } from "../../hooks/useCurrentDataSubmissionId";
 import { useCurrentModuleContext } from "../../contexts/current-module-context";
-import { DataSubmissionStatusTypes, EDIT_MODE_STATUSES } from "../../../domain/entities/GlassDataSubmission";
+import {
+    DataSubmissionStatusTypes,
+    EDIT_MODE_STATUSES,
+    isEditModeStatus,
+} from "../../../domain/entities/GlassDataSubmission";
 import { useStatusDataSubmission } from "../../hooks/useStatusDataSubmission";
 import { useCurrentPeriodContext } from "../../contexts/current-period-context";
-import { isEditModeStatus } from "../../../utils/editModeStatus";
 import { useCurrentUserGroupsAccess } from "../../hooks/useCurrentUserGroupsAccess";
 import { ProgramQuestionnaireForm } from "../new-signal/ProgramQuestionnaireForm";
 import { NamedRef } from "../../../domain/entities/Ref";
@@ -259,7 +262,7 @@ export const Questionnaires: React.FC<QuestionnairesProps> = ({ setRefetchStatus
                             </Button>
 
                             {currentDataSubmissionStatus.kind === "loaded" &&
-                                isEditModeStatus(currentDataSubmissionStatus.data.title) && (
+                                isEditModeStatus(currentDataSubmissionStatus.data.status) && (
                                     <>
                                         <Button
                                             variant="contained"

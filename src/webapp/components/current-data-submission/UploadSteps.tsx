@@ -11,7 +11,7 @@ import { StatusDetails } from "./overview/StatusDetails";
 import i18n from "@eyeseetea/d2-ui-components/locales";
 import { DataSubmissionStatusTypes } from "../../../domain/entities/GlassDataSubmission";
 import { useGlassCaptureAccess } from "../../hooks/useGlassCaptureAccess";
-import { isEditModeStatus } from "../../../utils/editModeStatus";
+import { isEditModeStatus } from "../../../domain/entities/GlassDataSubmission";
 import { moduleProperties } from "../../../domain/utils/ModuleProperties";
 import { Submission } from "./Submission";
 import { AMCQuestionnaires } from "./amc-questionnaires/AMCQuestionnaires";
@@ -51,8 +51,8 @@ export const UploadSteps: React.FC<UploadStepsProps> = ({
                 </Button>
                 {/* Do not show Advanced tab, if the user does not have capture access or if the current status is not in edit mode */}
                 {hasCurrentUserCaptureAccess &&
-                    !isEditModeStatus(currentDataSubmissionStatus.title) &&
-                    currentDataSubmissionStatus.title !== "WAITING for WHO TO ACCEPT THE DATA UPDATE REQUEST" && (
+                    !isEditModeStatus(currentDataSubmissionStatus.status) &&
+                    currentDataSubmissionStatus.status !== "PENDING_UPDATE_APPROVAL" && (
                         <Button onClick={() => setCurrentStep(4)} className={currentStep === 4 ? "current" : ""}>
                             {i18n.t("Advanced")}
                         </Button>

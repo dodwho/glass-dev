@@ -1,7 +1,11 @@
 import _ from "lodash";
 
 import { Future } from "../../domain/entities/Future";
-import { DataSubmissionStatusTypes } from "../../domain/entities/GlassDataSubmission";
+import {
+    DataSubmissionStatusTypes,
+    EDIT_MODE_STATUSES,
+    isEditModeStatus,
+} from "../../domain/entities/GlassDataSubmission";
 import { canCompleteUpload, GlassUploads, GlassUploadsStatus } from "../../domain/entities/GlassUploads";
 import { ImportSummary } from "../../domain/entities/data-entry/ImportSummary";
 import { Id } from "../../domain/entities/Ref";
@@ -103,14 +107,6 @@ export function pairFiles(files: LocalFile[]): { batches: BatchToLoad[]; problem
     return { batches, problems };
 }
 
-/** Submission statuses in which the app lets a user upload (isEditModeStatus). */
-export const UPLOAD_ALLOWED_SUBMISSION_STATUSES: DataSubmissionStatusTypes[] = [
-    "NOT_COMPLETED",
-    "COMPLETE",
-    "REJECTED",
-    "UPDATE_REQUEST_ACCEPTED",
-];
-
 /** Upload statuses at which the app has imported the file: its values may be stored, so it owns them. */
 const IMPORTED_STATUSES: GlassUploadsStatus[] = ["IMPORTED", "VALIDATED", "COMPLETED"];
 
@@ -148,10 +144,10 @@ export function checkPreflight(params: {
     const { batch, submissionStatus, uploads, queuedUploadIds, storedInBatch, verifyCommand } = params;
     const preflight: Preflight = { refusals: [], alreadyThere: [], notes: [] };
 
-    if (submissionStatus && !UPLOAD_ALLOWED_SUBMISSION_STATUSES.includes(submissionStatus))
+    if (submissionStatus && !isEditModeStatus(submissionStatus))
         preflight.refusals.push(
             `the ${batch.year} submission is ${submissionStatus}: the app allows uploads only when it is ` +
-                UPLOAD_ALLOWED_SUBMISSION_STATUSES.join(", ")
+                EDIT_MODE_STATUSES.join(", ")
         );
 
     for (const fileType of fileTypesOf(batch)) {

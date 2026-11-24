@@ -24,8 +24,22 @@ vi.mock("@eyeseetea/d2-ui-components", async importOriginal => ({
     ...(await importOriginal<typeof import("@eyeseetea/d2-ui-components")>()),
     useSnackbar: () => snackbar,
 }));
+/** The submission status the page reads; tests set it, the default is the editable NOT_COMPLETED. */
+const submissionStatus = vi.hoisted(() => ({
+    current: { title: "NOT COMPLETED", status: "NOT_COMPLETED" } as { title: string; status: string },
+}));
+/** When set, the deletion request fails with it (the submission is no longer in edit mode). */
+const deletionRefusal: { current?: string } = {};
+/** The upload "Complete" column (off unless a test turns it on) and the checked Complete it calls. */
+const completeColumn = { shown: false, refusal: undefined as string | undefined };
+const completeUpload = vi.fn((_id: string) =>
+    completeColumn.refusal
+        ? Future.error<string, void>(completeColumn.refusal)
+        : Future.success<void, string>(undefined)
+);
+const setSubmissionStatus = vi.fn(() => Future.success<void, string>(undefined));
 vi.mock("../../../hooks/useStatusDataSubmission", () => ({
-    useStatusDataSubmission: () => ({ kind: "loaded", data: { title: "NOT COMPLETED" } }),
+    useStatusDataSubmission: () => ({ kind: "loaded", data: submissionStatus.current }),
 }));
 const access = vi.hoisted(() => ({ capture: true as boolean | undefined }));
 vi.mock("../../../hooks/useGlassCaptureAccess", () => ({ useGlassCaptureAccess: () => access.capture }));
@@ -92,10 +106,15 @@ function renderList(options: {
     const download = vi.fn((_fileId: string) => Future.success<Blob, string>(new Blob(["raw file"])));
     const compositionRoot = {
         glassUploads: {
-            requestDeletion: () => Future.success(undefined),
+            requestDeletion: () =>
+                deletionRefusal.current
+                    ? Future.error<string, void>(deletionRefusal.current)
+                    : Future.success<void, string>(undefined),
             removeAsyncUploadById: () => Future.success(undefined),
             getImportSummaries: () => Future.success({ importSummary: { nonBlockingErrors: [], blockingErrors: [] } }),
+            complete: completeUpload,
         },
+        glassDataSubmission: { setStatus: setSubmissionStatus },
         glassDocuments: {
             download,
             downloadAsArrayBuffer: () =>
@@ -132,6 +151,7 @@ function renderList(options: {
                             refreshUploads={refreshUploads}
                             refreshAsyncUploads={() => {}}
                             asyncUploads={[]}
+                            showComplete={completeColumn.shown}
                         />
                     </Table>
                 </CurrentModuleContext.Provider>
@@ -140,6 +160,65 @@ function renderList(options: {
     );
     return { deleteByUploadId, download, refreshUploads, release: () => release() };
 }
+
+function deleteButtonOf(fileName: string) {
+    const uploadRow = screen.getByText(fileName).closest("tr") as HTMLElement;
+    // The delete button holds only an icon; the file name button holds text.
+    return Array.from(uploadRow.querySelectorAll("button")).find(button => !button.textContent) as HTMLButtonElement;
+}
+
+// English display titles (StatusMap.ts) and whether the submission is in edit mode.
+const statusTitles: [string, string, boolean][] = [
+    ["NOT_COMPLETED", "NOT COMPLETED", true],
+    ["COMPLETE", "DATA TO BE APPROVED BY COUNTRY", true],
+    ["PENDING_APPROVAL", "WAITING WHO APPROVAL", false],
+    ["APPROVED", "APPROVED", false],
+    ["REJECTED", "REJECTED BY WHO", true],
+    ["PENDING_UPDATE_APPROVAL", "WAITING for WHO TO ACCEPT THE DATA UPDATE REQUEST", false],
+    ["UPDATE_REQUEST_ACCEPTED", "DATA UPDATE REQUEST ACCEPTED", true],
+];
+
+describe("UploadsTableBody Delete button and submission status", () => {
+    afterEach(() => {
+        submissionStatus.current = { title: "NOT COMPLETED", status: "NOT_COMPLETED" };
+        deletionRefusal.current = undefined;
+    });
+
+    it.each(statusTitles)("%s (%s): Delete enabled = %s", (status, title, editable) => {
+        submissionStatus.current = { status, title };
+        renderList({ moduleName: "AMC", rows: [row("u-1", "PRODUCT", "VALIDATED")] });
+
+        expect(deleteButtonOf("u-1.csv").disabled).toBe(!editable);
+    });
+
+    // A translated or renamed title must not change what the user may do: the status code decides.
+    it.each(statusTitles)("%s with any title: Delete enabled = %s", (status, _title, editable) => {
+        const otherTitle = statusTitles.find(([, , otherEditable]) => otherEditable !== editable)?.[1] ?? "";
+        submissionStatus.current = { status, title: otherTitle };
+        renderList({ moduleName: "AMC", rows: [row("u-1", "PRODUCT", "VALIDATED")] });
+
+        expect(deleteButtonOf("u-1.csv").disabled).toBe(!editable);
+    });
+
+    it("disables Delete for an unknown status", () => {
+        submissionStatus.current = { status: "SOMETHING_NEW", title: "NOT COMPLETED" };
+        renderList({ moduleName: "AMC", rows: [row("u-1", "PRODUCT", "VALIDATED")] });
+
+        expect(deleteButtonOf("u-1.csv").disabled).toBe(true);
+    });
+
+    it("shows why a deletion was refused, and deletes nothing", async () => {
+        deletionRefusal.current = "Deletion refused: the data submission s1 is APPROVED, not open for changes.";
+        const { deleteByUploadId } = renderList({ moduleName: "AMC", rows: [row("u-1", "PRODUCT", "VALIDATED")] });
+
+        await deleteUpload("u-1.csv");
+
+        await waitFor(() =>
+            expect(snackbar.error).toHaveBeenCalledWith(expect.stringContaining("s1 is APPROVED, not open for changes"))
+        );
+        expect(deleteByUploadId).not.toHaveBeenCalled();
+    });
+});
 
 async function deleteUpload(fileName: string) {
     const uploadRow = screen.getByText(fileName).closest("tr") as HTMLElement;
@@ -359,5 +438,46 @@ describe("UploadsTableBody delete with a status that was not reset (B-18)", { ti
         expect(lastSnackbar()).toEqual(
             expect.objectContaining({ level: "info", message: "5 rows deleted for EGASP file" })
         );
+    });
+});
+
+describe("UploadsTableBody Complete and submission status", { timeout: 20_000 }, () => {
+    beforeEach(() => {
+        vi.clearAllMocks();
+        completeColumn.shown = true;
+    });
+    afterEach(() => {
+        completeColumn.shown = false;
+        completeColumn.refusal = undefined;
+    });
+
+    async function completeUploadOf(fileName: string) {
+        const uploadRow = screen.getByText(fileName).closest("tr") as HTMLElement;
+        // Delete and Complete hold only icons; Complete is the second.
+        const completeButton = Array.from(uploadRow.querySelectorAll("button")).filter(
+            button => !button.textContent
+        )[1];
+        await userEvent.click(completeButton as HTMLElement);
+        await userEvent.click(screen.getByRole("button", { name: "Complete" }));
+    }
+
+    it("completes through the checked use case", async () => {
+        renderList({ moduleName: "AMC", rows: [row("u-1", "PRODUCT", "VALIDATED")] });
+
+        await completeUploadOf("u-1.csv");
+
+        await waitFor(() => expect(completeUpload).toHaveBeenCalledWith("u-1"));
+    });
+
+    it("shows why Complete was refused, and does not change the submission status", async () => {
+        completeColumn.refusal = "Complete refused: the data submission s1 is APPROVED, not open for changes.";
+        renderList({ moduleName: "AMC", rows: [row("u-1", "PRODUCT", "VALIDATED")] });
+
+        await completeUploadOf("u-1.csv");
+
+        await waitFor(() =>
+            expect(snackbar.error).toHaveBeenCalledWith(expect.stringContaining("s1 is APPROVED, not open for changes"))
+        );
+        expect(setSubmissionStatus).not.toHaveBeenCalled();
     });
 });

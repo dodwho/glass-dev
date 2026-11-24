@@ -1,6 +1,7 @@
 import { UseCase } from "../UseCase";
 import { Future, FutureData } from "../entities/Future";
-import { checkSubmissionAllowsDeletion, isPartnerToDelete, SubmissionCheck } from "../entities/GlassAsyncDeletions";
+import { isPartnerToDelete } from "../entities/GlassAsyncDeletions";
+import { checkEditMode, EditModeCheck } from "../entities/GlassDataSubmission";
 import { GlassModuleName } from "../entities/GlassModule";
 import { GlassUploads } from "../entities/GlassUploads";
 import { Id } from "../entities/Ref";
@@ -158,12 +159,19 @@ export class ProcessAsyncDeletionUseCase implements UseCase {
             .map((): AsyncDeletionResult => ({ kind: "closed", reason, uploadIds }));
     }
 
-    private checkSubmission(queued: QueuedDeletion): FutureData<SubmissionCheck> {
+    /**
+     * A deletion requested while the data submission was editable runs later, on the server: by then the submission
+     * may have been submitted or approved. It goes on only while every stored entry for the module, country and period
+     * is in edit mode (the app's one edit-mode rule, checkEditMode). A locked status refuses it for good (kept for
+     * later, the request would run whenever the submission reopens, with nobody deciding again); no entry at all, or a
+     * failed read, is unknown and retried.
+     */
+    private checkSubmission(queued: QueuedDeletion): FutureData<EditModeCheck> {
         return this.repositories.glassDataSubmissionRepository
             .getSpecificDataSubmission(queued.module, queued.orgUnit, queued.period)
-            .map(checkSubmissionAllowsDeletion)
+            .map(checkEditMode)
             .flatMapError(error =>
-                Future.success<SubmissionCheck, string>({
+                Future.success<EditModeCheck, string>({
                     kind: "unknown",
                     reason: `the data submission could not be read: ${error}`,
                 })

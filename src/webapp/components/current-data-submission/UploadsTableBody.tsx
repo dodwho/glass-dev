@@ -22,7 +22,6 @@ import { CircularProgress } from "material-ui";
 import ChevronRightIcon from "@material-ui/icons/ChevronRight";
 import { useCurrentOrgUnitContext } from "../../contexts/current-orgUnit-context";
 import { Future } from "../../../domain/entities/Future";
-import { isEditModeStatus } from "../../../utils/editModeStatus";
 import { useStatusDataSubmission } from "../../hooks/useStatusDataSubmission";
 import { useCurrentModuleContext } from "../../contexts/current-module-context";
 import { useGlassCaptureAccess } from "../../hooks/useGlassCaptureAccess";
@@ -38,7 +37,11 @@ import { useGlassModule } from "../../hooks/useGlassModule";
 import { useWarnBeforeLeaving } from "../../hooks/useWarnBeforeLeaving";
 import { Id } from "../../../domain/entities/Ref";
 import { useQuestionnaires } from "./Questionnaires";
-import { DataSubmissionStatusTypes, EDIT_MODE_STATUSES } from "../../../domain/entities/GlassDataSubmission";
+import {
+    DataSubmissionStatusTypes,
+    EDIT_MODE_STATUSES,
+    isEditModeStatus,
+} from "../../../domain/entities/GlassDataSubmission";
 import { GlassUploads, secondaryUploadMayHoldValues } from "../../../domain/entities/GlassUploads";
 import { GlassAsyncUpload } from "../../../domain/entities/GlassAsyncUploads";
 import { UploadDeleted } from "../../../domain/usecases/DeleteDocumentInfoByUploadIdUseCase";
@@ -527,7 +530,9 @@ export const UploadsTableBody: React.FC<UploadsTableBodyProps> = ({
                 },
                 error => {
                     setLoading(false);
-                    snackbar.error(i18n.t("Error occurred when recording the deletion request, nothing was deleted"));
+                    snackbar.error(
+                        `${i18n.t("Error occurred when recording the deletion request, nothing was deleted")}: ${error}`
+                    );
                     console.debug("Error occurred when recording the deletion request: " + error);
                 }
             );
@@ -583,7 +588,7 @@ export const UploadsTableBody: React.FC<UploadsTableBodyProps> = ({
     const setCompleteStatus = useCallback(() => {
         if (rowToComplete?.id) {
             setLoading(true);
-            return compositionRoot.glassUploads.setStatus({ id: rowToComplete.id, status: "COMPLETED" }).run(
+            return compositionRoot.glassUploads.complete(rowToComplete.id).run(
                 () => {
                     const idsMarkedToBeAsyncUpload = uploadsMarkedToBeAsyncUpload?.map(upload => upload.id) || [];
                     if (
@@ -661,7 +666,7 @@ export const UploadsTableBody: React.FC<UploadsTableBodyProps> = ({
             return (
                 currentDataSubmissionStatus.kind === "loaded" &&
                 (!hasCurrentUserCaptureAccess ||
-                    !isEditModeStatus(currentDataSubmissionStatus.data.title) ||
+                    !isEditModeStatus(currentDataSubmissionStatus.data.status) ||
                     isAlreadyMarkedToBeDeleted(row) ||
                     hasErrorAsyncDeleting(row) ||
                     isCurrentlyBeingUploadedAsync(row))
@@ -828,7 +833,7 @@ export const UploadsTableBody: React.FC<UploadsTableBodyProps> = ({
                                             }}
                                             disabled={
                                                 !hasCurrentUserCaptureAccess ||
-                                                !isEditModeStatus(currentDataSubmissionStatus.data.title) ||
+                                                !isEditModeStatus(currentDataSubmissionStatus.data.status) ||
                                                 isAlreadyMarkedToBeDeleted(row) ||
                                                 isCurrentlyBeingUploadedAsync(row) ||
                                                 hasErrorAsyncDeleting(row)

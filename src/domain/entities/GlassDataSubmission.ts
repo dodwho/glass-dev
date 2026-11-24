@@ -36,6 +36,29 @@ export const EDIT_MODE_STATUSES: DataSubmissionStatusTypes[] = [
     "UPDATE_REQUEST_ACCEPTED",
 ];
 
+/**
+ * The one edit-mode rule, on the status code, never on its translated title. Stored entries are not validated, so the
+ * status is taken as text: anything that is not an edit-mode status (an unknown or misspelt one too) is not editable.
+ */
+export function isEditModeStatus(status: string): boolean {
+    return (EDIT_MODE_STATUSES as string[]).includes(status);
+}
+
+export type EditModeCheck = { kind: "allowed" } | { kind: "refused" | "unknown"; reason: string };
+
+/**
+ * Whether the stored entries of one submission key allow uploads and deletions: every entry must be in edit mode
+ * (older app versions stored duplicates, and a locked one must not be overridden by the one a page picked). No entry
+ * is "unknown": callers that cannot wait refuse it.
+ */
+export function checkEditMode(submissions: GlassDataSubmission[]): EditModeCheck {
+    if (submissions.length === 0) return { kind: "unknown", reason: "no data submission found" };
+    const locked = submissions.find(submission => !isEditModeStatus(submission.status));
+    return locked
+        ? { kind: "refused", reason: `the data submission ${locked.id} is ${locked.status}, not open for changes` }
+        : { kind: "allowed" };
+}
+
 /** A status change is applied only while the stored status is one of `from`, so a stale page cannot overwrite it. */
 export type StatusChange = { from: DataSubmissionStatusTypes[]; to: DataSubmissionStatusTypes };
 
