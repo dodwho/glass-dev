@@ -197,22 +197,45 @@ export function toTrackedEntity(submission: GlassDataSubmission): D2TrackedEntit
 }
 
 export type StoredStageEvent = {
+    event?: string;
+    orgUnit?: string;
     programStage?: string;
     occurredAt?: string;
     status?: string;
+    /** DHIS2 keeps a deleted event and returns it only when asked (`includeDeleted`), flagged here. */
+    deleted?: boolean;
+    /** DHIS2's own clock. A deleted event has no deletion time: its `updatedAt` and `updatedBy` are those of the deletion. */
+    createdAt?: string;
+    updatedAt?: string;
+    updatedBy?: { username?: string };
     dataValues?: { dataElement?: string; value?: string }[];
 };
 
 /**
- * Why a submission's events cannot be read as a history (an event of another stage, or without a valid date, e.g.
- * made by hand in Capture), or undefined. Callers check it before `historyFromEvents`, which would throw on such dates.
+ * The events that can say anything about a status: those of the country stage, the WHO stage, or no stage (the last
+ * is kept so that `problemInEvents` still names it). An event of any other stage comes from a later program version
+ * this app does not know: it is ignored, never read as a country or WHO change.
+ */
+function knownStageEvents(events: StoredStageEvent[]): StoredStageEvent[] {
+    const ids = dataSubmissionsProgramIds;
+    return events.filter(
+        event => !event.programStage || event.programStage === ids.countryStage || event.programStage === ids.whoStage
+    );
+}
+
+/** The known-stage events that still exist: a deleted event is no status change (`problemInStatusChain` judges it). */
+function liveEvents(events: StoredStageEvent[]): StoredStageEvent[] {
+    return knownStageEvents(events).filter(event => !event.deleted);
+}
+
+/**
+ * Why a submission's events cannot be read as a history (an event without a stage or without a valid date, e.g.
+ * made by hand in Capture), or undefined. Events of an unknown stage are ignored, and so are deleted ones. Callers
+ * check it before `historyFromEvents`, which would throw on such dates.
  */
 export function problemInEvents(events: StoredStageEvent[]): string | undefined {
-    const ids = dataSubmissionsProgramIds;
-    const bad = events.find(
-        event =>
-            (event.programStage !== ids.countryStage && event.programStage !== ids.whoStage) ||
-            Number.isNaN(Date.parse((event.occurredAt ?? "").slice(0, 23) + "Z"))
+    const bad = liveEvents(events).find(
+        event => !event.programStage || Number.isNaN(Date.parse((event.occurredAt ?? "").slice(0, 23) + "Z"))
     );
     return bad
         ? `an event of stage ${bad.programStage ?? "(none)"} dated "${bad.occurredAt ?? ""}" cannot be read`
@@ -235,7 +258,7 @@ export function problemInKey(key: string, orgUnit: string | undefined, events: S
     if (keyOrgUnit !== orgUnit)
         return `its key ${key} names org unit ${keyOrgUnit ?? "(none)"} but it is registered in ${orgUnit ?? "(none)"}`;
 
-    for (const event of events.filter(event => event.status === "COMPLETED")) {
+    for (const event of liveEvents(events).filter(event => event.status === "COMPLETED")) {
         const value = (dataElement: string) =>
             event.dataValues?.find(dataValue => dataValue.dataElement === dataElement)?.value;
         if (event.programStage === ids.whoStage && value(ids.decidedKey) !== key)
@@ -249,13 +272,82 @@ export function problemInKey(key: string, orgUnit: string | undefined, events: S
     return undefined;
 }
 
+const timeOf = (time: string | undefined) => Date.parse((time ?? "").slice(0, 23) + "Z");
+
+/**
+ * Why the current status of a submission cannot be trusted, or undefined (MF-10). Both apps take the status from the
+ * newest event that exists, and a country can delete its own status events (DHIS2 answers 200, the row stays with
+ * `deleted: true`; stock 2.41.10.1, lab 4 Dec 2026), which would roll the status back with nothing to see. So it needs the
+ * events as `includeDeleted` returns them, and fails closed for that one submission when:
+ * 1. every status change was deleted, or any was deleted after the newest live one was created (server times only; a
+ *    deleted event has no deletion time, its `updatedAt` and `updatedBy` are those of the deletion; a change added later
+ *    clears it, the repair);
+ * 2. a live event of the country or WHO stage is not COMPLETED;
+ * 3. the newest change does not follow on from the one before it (its previous status is not that one's status);
+ * 4. the two newest changes have the same time, so their order is unknown;
+ * 5. an event belongs to another org unit than the entity.
+ * Events of an unknown stage are never judged (`knownStageEvents`), and neither are events with no stage
+ * (`problemInEvents` names a live one). W1 stays accepted: a country change after APPROVED that follows on is a visible
+ * change. The older history is not checked, only the change that decides the current status.
+ */
+export function problemInStatusChain(orgUnit: string | undefined, events: StoredStageEvent[]): string | undefined {
+    const ids = dataSubmissionsProgramIds;
+    const relevant = knownStageEvents(events).filter(event => event.programStage);
+    const valueOf = (event: StoredStageEvent, dataElement: string) =>
+        event.dataValues?.find(dataValue => dataValue.dataElement === dataElement)?.value;
+    const statusOf = (event: StoredStageEvent) =>
+        valueOf(event, event.programStage === ids.whoStage ? ids.whoDecision : ids.countryStatus);
+
+    const foreign = relevant.find(event => event.orgUnit !== orgUnit);
+    if (foreign)
+        return `an event of ${foreign.occurredAt} belongs to org unit ${foreign.orgUnit ?? "(none)"}, not to ${
+            orgUnit ?? "(none)"
+        }`;
+
+    const live = relevant.filter(event => !event.deleted);
+    const notCompleted = live.find(event => event.status !== "COMPLETED");
+    if (notCompleted)
+        return `the status change of ${notCompleted.occurredAt} is ${notCompleted.status ?? "(none)"}, not COMPLETED`;
+
+    const deleted = relevant.filter(event => event.deleted);
+    const describeDeleted = (event: StoredStageEvent) =>
+        `${statusOf(event) ?? "a status"} (dated ${event.occurredAt}, created ${
+            event.createdAt ?? "(unknown)"
+        }) was deleted: ` +
+        `DHIS2 last changed it at ${event.updatedAt ?? "(unknown)"} by ${event.updatedBy?.username ?? "(unknown)"}`;
+
+    const history = _.sortBy(live, event => timeOf(event.occurredAt));
+    const tail = _.last(history);
+    if (!tail) return deleted[0] ? `no status change is left: ${describeDeleted(deleted[0])}` : undefined;
+
+    const previous = history[history.length - 2];
+    if (previous && timeOf(previous.occurredAt) === timeOf(tail.occurredAt))
+        return `the two newest status changes have the same time (${tail.occurredAt}), so their order is not known`;
+
+    const created = timeOf(tail.createdAt);
+    const lateDeletion = deleted.find(event => {
+        const at = timeOf(event.updatedAt);
+        return Number.isNaN(created) || Number.isNaN(at) || at >= created;
+    });
+    if (lateDeletion)
+        return `a status change was deleted after the current status was set: ${describeDeleted(lateDeletion)}`;
+
+    const expectedFrom = previous ? statusOf(previous) : undefined;
+    const from = valueOf(tail, ids.previousStatus);
+    if (previous && from !== expectedFrom)
+        return `the current status ${statusOf(tail)} follows ${from ?? "nothing"}, but the status before it is ${
+            expectedFrom ?? "unknown"
+        }`;
+    return undefined;
+}
+
 /**
  * The status history stored in a submission's events, oldest first (DHIS2 keeps no other order). Only COMPLETED
  * events are changes: the adapter writes every change COMPLETED, so a scheduled or open event is not one.
  */
 export function historyFromEvents(events: StoredStageEvent[]): StatusHistoryType[] {
     const ids = dataSubmissionsProgramIds;
-    return _(events)
+    return _(liveEvents(events))
         .filter(event => event.status === "COMPLETED")
         .map(event => {
             const value = (dataElement: string) =>

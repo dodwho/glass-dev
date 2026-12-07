@@ -1,3 +1,4 @@
+import _ from "lodash";
 import {
     dataSubmissionKey,
     dataSubmissionsProgramIds as ids,
@@ -7,10 +8,13 @@ import {
     nextChangedAt,
     problemInEvents,
     problemInKey,
+    problemInStatusChain,
+    StoredStageEvent,
     stageOfStatusChange,
+    toStageEvent,
     toTrackedEntity,
 } from "../dataSubmissionsProgram";
-import { GlassDataSubmission } from "../../../../domain/entities/GlassDataSubmission";
+import { GlassDataSubmission, StatusHistoryType } from "../../../../domain/entities/GlassDataSubmission";
 
 const AMR = "AVnpk4xiXGG";
 const modules = new Set([AMR]);
@@ -187,15 +191,64 @@ describe("findDataSubmissionProblems", () => {
 describe("problemInEvents and historyFromEvents on events not written by the app", () => {
     const written = toTrackedEntity(submission()).enrollments[0]?.events ?? [];
 
-    it("names an event without a valid date or of another stage instead of throwing", () => {
+    it("names an event without a valid date or without a stage instead of throwing", () => {
         expect(problemInEvents(written)).toBeUndefined();
         expect(problemInEvents([...written, { ...written[0], occurredAt: "" }])).toContain("cannot be read");
-        expect(problemInEvents([...written, { ...written[0], programStage: "otherStage1" }])).toContain("otherStage1");
+        expect(problemInEvents([...written, { ...written[0], programStage: undefined }])).toContain("(none)");
     });
 
     it("does not count a scheduled event as a status change", () => {
         const scheduled = { ...written[0], status: "SCHEDULE" };
         expect(historyFromEvents([...written, scheduled])).toEqual(historyFromEvents(written));
+    });
+});
+
+/** D-g: a stage the app does not know (a later program version) is ignored, never read as a country or WHO change. */
+describe("events of a stage the app does not know", () => {
+    const FUTURE_STAGE = "FutureStg01"; // the same synthetic id as the d2-reports test
+    const written = toTrackedEntity(submission());
+    const key = dataSubmissionKey(submission());
+    const events = written.enrollments?.[0]?.events ?? [];
+    const countryEvent = events.find(event => event.programStage === ids.countryStage);
+    // Later than every known event, and carrying a country status: read as a country change it would become the status.
+    const futureEvent = {
+        ...countryEvent,
+        programStage: FUTURE_STAGE,
+        occurredAt: "2030-01-01T00:00:00.000",
+        dataValues: [{ dataElement: ids.countryStatus, value: "REJECTED" }],
+    };
+
+    it("D-g1: changes neither the problem, the status nor the history", () => {
+        expect(problemInEvents([...events, futureEvent])).toBeUndefined();
+        expect(problemInKey(key, written.orgUnit, [...events, futureEvent])).toBeUndefined();
+        expect(historyFromEvents([...events, futureEvent])).toEqual(historyFromEvents(events));
+    });
+
+    it("D-g1b: is ignored even with no readable date, or as the earliest or the only event", () => {
+        const noDate = { ...futureEvent, occurredAt: "" };
+        const earliest = { ...futureEvent, occurredAt: "1990-01-01T00:00:00.000" };
+        expect(problemInEvents([...events, noDate])).toBeUndefined();
+        expect(historyFromEvents([...events, noDate])).toEqual(historyFromEvents(events));
+        expect(historyFromEvents([earliest, ...events])).toEqual(historyFromEvents(events));
+        expect(problemInEvents([futureEvent])).toBeUndefined();
+        expect(historyFromEvents([futureEvent])).toEqual([]);
+    });
+
+    it("D-g2: an event with no stage is still a problem, beside an unknown-stage event", () => {
+        const noStage = { ...countryEvent, programStage: undefined };
+        expect(problemInEvents([...events, futureEvent, noStage])).toContain("(none)");
+    });
+
+    it("D-g4: the known events decide the same status and history, in any order", () => {
+        const expected = historyFromEvents(events);
+        expect(historyFromEvents([futureEvent, ...events])).toEqual(expected);
+        expect(historyFromEvents([...events.slice(0, 1), futureEvent, ...events.slice(1)])).toEqual(expected);
+        expect(_.last(historyFromEvents([...events, futureEvent]))?.to).not.toBe("REJECTED");
+    });
+
+    it("D-g5: a known-stage key problem is still named beside an unknown-stage event", () => {
+        const edited = `${AMR}|VPesUmegQpP|2023`;
+        expect(problemInKey(edited, written.orgUnit, [...events, futureEvent])).toContain("WHO decision");
     });
 });
 
@@ -257,5 +310,175 @@ describe("problemInKey: a key a country can edit is checked against what it cann
     it("leaves out events that are not status changes (not COMPLETED)", () => {
         const scheduled = { ...withValue(whoEvent, ids.decidedKey, "another|key|2000"), status: "SCHEDULE" };
         expect(problemInKey(key, written.orgUnit, [...events, scheduled])).toBeUndefined();
+    });
+});
+
+describe("problemInStatusChain: deleted and conflicting status changes (MF-10)", () => {
+    const OU = "VPesUmegQpP";
+    const FUTURE_STAGE = "FutureStg01";
+    /** DHIS2's own clock (createdAt, updatedAt), as the tracker API returns it: no zone. Never compared with occurredAt. */
+    const server = (second: number) => `2026-12-01T10:00:${String(second).padStart(2, "0")}.000`;
+    const change = (
+        to: StatusHistoryType["to"],
+        minute: number,
+        from?: StatusHistoryType["from"]
+    ): StatusHistoryType => ({
+        to,
+        ...(from ? { from } : {}),
+        changedAt: `2026-12-01T09:${String(minute).padStart(2, "0")}:00.000Z`,
+    });
+    /** One stored event: the app's own event for the change, plus what DHIS2 adds. */
+    const stored = (item: StatusHistoryType, created: number, extra: Partial<StoredStageEvent> = {}) =>
+        ({
+            ...toStageEvent(submission(), item),
+            createdAt: server(created),
+            updatedAt: server(created),
+            updatedBy: { username: "country_a" },
+            deleted: false,
+            ...extra,
+        } as StoredStageEvent);
+    const deleted = (event: StoredStageEvent, at: number, by = "country_a"): StoredStageEvent => ({
+        ...event,
+        deleted: true,
+        updatedAt: server(at),
+        updatedBy: { username: by },
+    });
+
+    const e1 = stored(change("NOT_COMPLETED", 0), 1);
+    const e2 = stored(change("COMPLETE", 10, "NOT_COMPLETED"), 2);
+    const e3 = stored(change("PENDING_APPROVAL", 20, "COMPLETE"), 3);
+    const e4 = stored(change("APPROVED", 30, "PENDING_APPROVAL"), 4);
+
+    it("finds nothing in a normal chain, with or without the times DHIS2 adds", () => {
+        const events = toTrackedEntity(submission()).enrollments?.[0]?.events ?? [];
+        expect(problemInStatusChain(OU, events)).toBeUndefined();
+        expect(problemInStatusChain(OU, [e1, e2, e3, e4])).toBeUndefined();
+        expect(_.last(historyFromEvents([e1, e2, e3, e4]))?.to).toBe("APPROVED");
+        expect(problemInStatusChain(OU, [])).toBeUndefined();
+    });
+
+    it("blocks when the latest status was deleted, and names it by what DHIS2 recorded", () => {
+        const events = [e1, e2, deleted(e3, 5, "country_b")];
+        const problem = problemInStatusChain(OU, events);
+        expect(problem).toContain("PENDING_APPROVAL");
+        expect(problem).toContain(server(3));
+        expect(problem).toContain(server(5));
+        expect(problem).toContain("country_b");
+        expect(problem).not.toMatch(/deletedAt|deleted at|deletion time/i);
+        expect(historyFromEvents(events).map(item => item.to)).toEqual(["NOT_COMPLETED", "COMPLETE"]);
+    });
+
+    it("blocks when the only status was deleted: no live status is left", () => {
+        const events = [deleted(e1, 5)];
+        expect(problemInStatusChain(OU, events)).toMatch(/no status change is left/);
+        expect(historyFromEvents(events)).toEqual([]);
+    });
+
+    it("blocks when the first of several statuses was deleted, or an older one", () => {
+        expect(problemInStatusChain(OU, [deleted(e1, 5), e2, e3])).toMatch(/deleted/);
+        expect(problemInStatusChain(OU, [e1, deleted(e2, 5), e3])).toMatch(/deleted/);
+    });
+
+    it("blocks a rolled-back APPROVED: a later country change that was deleted", () => {
+        const reopened = stored(change("NOT_COMPLETED", 40, "APPROVED"), 5);
+        expect(problemInStatusChain(OU, [e1, e2, e3, e4, deleted(reopened, 6)])).toMatch(/deleted/);
+    });
+
+    it("trusts the history again once a status change was added after the deletion", () => {
+        const repair = stored(change("COMPLETE", 50, "COMPLETE"), 7);
+        expect(problemInStatusChain(OU, [e1, e2, deleted(e3, 6), repair])).toBeUndefined();
+        const w1 = stored(change("COMPLETE", 50, "APPROVED"), 8);
+        expect(
+            problemInStatusChain(OU, [
+                e1,
+                e2,
+                e3,
+                e4,
+                deleted(stored(change("NOT_COMPLETED", 40, "APPROVED"), 5), 6),
+                w1,
+            ])
+        ).toBeUndefined();
+    });
+
+    it("counts a deleted event that was no longer COMPLETED as a deletion too", () => {
+        expect(problemInStatusChain(OU, [e1, e2, deleted({ ...e3, status: "ACTIVE" }, 5)])).toMatch(/deleted/);
+    });
+
+    it("blocks a relevant event that is not COMPLETED", () => {
+        const problem = problemInStatusChain(OU, [e1, e2, { ...e3, status: "ACTIVE" }]);
+        expect(problem).toMatch(/ACTIVE/);
+        expect(problem).toMatch(/not COMPLETED/);
+    });
+
+    it("blocks a latest change that does not follow on from the one before it", () => {
+        const skipped = stored(change("PENDING_APPROVAL", 20, "NOT_COMPLETED"), 3);
+        expect(problemInStatusChain(OU, [e1, e2, skipped])).toMatch(/follows NOT_COMPLETED.*COMPLETE/);
+        const noPrevious = stored(change("PENDING_APPROVAL", 20), 3);
+        expect(problemInStatusChain(OU, [e1, e2, noPrevious])).toMatch(/follows nothing.*COMPLETE/);
+        const rollback = stored(change("NOT_COMPLETED", 40, "PENDING_APPROVAL"), 5);
+        expect(problemInStatusChain(OU, [e1, e2, e3, e4, rollback])).toMatch(/follows PENDING_APPROVAL.*APPROVED/);
+    });
+
+    it("leaves the first change free of a previous status, and a country change after APPROVED accepted (W1)", () => {
+        expect(problemInStatusChain(OU, [e1])).toBeUndefined();
+        const w1 = stored(change("COMPLETE", 40, "APPROVED"), 5);
+        expect(problemInStatusChain(OU, [e1, e2, e3, e4, w1])).toBeUndefined();
+    });
+
+    it("blocks two newest changes with the same time, whatever the order they come in", () => {
+        const tie = stored({ ...change("COMPLETE", 10, "COMPLETE"), changedAt: e2.occurredAt + "Z" }, 3);
+        expect(problemInStatusChain(OU, [e1, e2, tie])).toMatch(/same time/);
+        expect(problemInStatusChain(OU, [tie, e2, e1])).toMatch(/same time/);
+    });
+
+    it("blocks an event that belongs to another org unit, live or deleted", () => {
+        const foreign = { ...e3, orgUnit: "OtherOrgUnit" };
+        expect(problemInStatusChain(OU, [e1, e2, foreign])).toMatch(/OtherOrgUnit/);
+        expect(problemInStatusChain(OU, [e1, e2, e3, deleted({ ...e4, orgUnit: "OtherOrgUnit" }, 5)])).toMatch(
+            /OtherOrgUnit/
+        );
+    });
+
+    describe("an event of a stage the app does not know", () => {
+        const future = (extra: Partial<StoredStageEvent> = {}): StoredStageEvent => ({
+            ...e3,
+            event: "futureEvt01",
+            programStage: FUTURE_STAGE,
+            status: "ACTIVE",
+            orgUnit: "OtherOrgUnit",
+            occurredAt: "2026-12-01T09:59:00.000",
+            ...extra,
+        });
+
+        it("is ignored, even with another org unit, not COMPLETED and a later time", () => {
+            expect(problemInStatusChain(OU, [e1, e2, future()])).toBeUndefined();
+            expect(historyFromEvents([e1, e2, future()]).map(item => item.to)).toEqual(["NOT_COMPLETED", "COMPLETE"]);
+        });
+
+        it("does not quarantine when it was deleted after the latest status", () => {
+            expect(problemInStatusChain(OU, [e1, e2, deleted(future(), 9)])).toBeUndefined();
+            expect(problemInStatusChain(OU, [deleted(future(), 9)])).toBeUndefined();
+        });
+
+        it("still lets a deleted known-stage event block beside it", () => {
+            expect(problemInStatusChain(OU, [e1, e2, deleted(e3, 6), future()])).toMatch(/deleted/);
+        });
+    });
+
+    it("keeps problemInEvents and problemInKey on live events only: a deleted event is not a status", () => {
+        const badDate = deleted({ ...e3, occurredAt: "not a date" }, 6);
+        expect(problemInEvents([e1, e2, badDate])).toBeUndefined();
+        const otherKey = deleted(
+            {
+                ...e4,
+                dataValues: [
+                    { dataElement: ids.whoDecision, value: "APPROVED" },
+                    { dataElement: ids.decidedKey, value: "x|y|z" },
+                ],
+            },
+            6
+        );
+        expect(problemInKey(dataSubmissionKey(submission()), OU, [e1, e2, e3, otherKey])).toBeUndefined();
+        expect(problemInEvents([e1, { ...e3, occurredAt: "not a date" }])).toMatch(/cannot be read/);
     });
 });

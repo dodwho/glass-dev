@@ -3,12 +3,7 @@ import { Box, FormControl, MenuItem, Select, Typography, InputLabel, withStyles,
 import { glassColors } from "../../pages/app/themes/dhis2.theme";
 import i18n from "@eyeseetea/d2-ui-components/locales";
 import { Dispatch, SetStateAction, useMemo } from "react";
-import {
-    getCurrentYear,
-    getLastNYears,
-    getLastNYearsQuarters,
-    getRangeOfYears,
-} from "../../../utils/currentPeriodHelper";
+import { asOfFromDate, moduleHistory } from "../../../domain/utils/historyPeriods";
 import { useCurrentModuleContext } from "../../contexts/current-module-context";
 import { useAppContext } from "../../contexts/app-context";
 
@@ -85,30 +80,28 @@ export const Filter: React.FC<FilterProps> = ({ year, setYear, status, setStatus
     const { currentUser } = useAppContext();
     const { currentModuleAccess } = useCurrentModuleContext();
 
+    const history = useMemo(
+        () =>
+            moduleHistory(
+                currentModuleAccess,
+                currentUser.quarterlyPeriodModules.map(module => module.name),
+                asOfFromDate(new Date())
+            ),
+        [currentModuleAccess, currentUser.quarterlyPeriodModules]
+    );
     const yearOptions: YearOption[] = useMemo(() => {
-        if (currentUser.quarterlyPeriodModules.find(qm => qm.name === currentModuleAccess.moduleName)) {
-            const quarters = getLastNYearsQuarters().map(quarter => ({ label: quarter, value: quarter }));
-            return [...quarters, { label: "All", value: "All" }];
-        } else {
-            const addCurrentYear = currentModuleAccess.populateCurrentYearInHistory;
-            const years = currentModuleAccess.startPeriod
-                ? getRangeOfYears(
-                      addCurrentYear ? getCurrentYear() : getCurrentYear() - 1,
-                      currentModuleAccess.startPeriod
-                  )
-                : getLastNYears(addCurrentYear);
-            return [...years.map(year => ({ label: year, value: year })), { label: "All", value: "All" }];
-        }
-    }, [
-        currentModuleAccess.moduleName,
-        currentModuleAccess.populateCurrentYearInHistory,
-        currentModuleAccess.startPeriod,
-        currentUser.quarterlyPeriodModules,
-    ]);
+        const periods = history.kind === "periods" ? history.periods : [];
+        return [...periods.map(period => ({ label: period, value: period })), { label: "All", value: "All" }];
+    }, [history]);
 
     return (
         <Box mb={5}>
             <BlackTypography variant="h5">{i18n.t("Filters")}</BlackTypography>
+            {history.kind === "configError" && (
+                <Typography role="alert" color="error" gutterBottom>
+                    {history.message}
+                </Typography>
+            )}
             <Box>
                 <FormControl className={classes.formControl}>
                     <StyledInputLabel id="year-label">{i18n.t("Select Year")}</StyledInputLabel>

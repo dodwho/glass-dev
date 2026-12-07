@@ -1,7 +1,8 @@
 import { ImportSummary } from "../../domain/entities/data-entry/ImportSummary";
 import { GlassDataSubmission } from "../../domain/entities/GlassDataSubmission";
 import { GlassUploads } from "../../domain/entities/GlassUploads";
-import { getCurrentYear, getLastNYears, getRangeOfYears } from "../../utils/currentPeriodHelper";
+import { MODULE_NAMES } from "../../domain/entities/GlassModule";
+import { AsOf, asOfFromDate, expectedHistoryPeriods, historyRuleFromModule } from "../../domain/utils/historyPeriods";
 
 /**
  * Pure decision logic for the AMU bulk upload script.
@@ -111,24 +112,21 @@ export function parseAmuFileName(fileName: string): ParsedFileName {
 
 /**
  * Whether a 4-digit year falls inside the range the application itself considers valid for the
- * module, derived from `GlassModule.startPeriod` / `populateCurrentYearInHistory` exactly as the
- * UI does (usePopulateDataSubmissionHistory.ts / data-file-history/Filter.tsx).
+ * module: the same list the History page and the file History filter use (`expectedHistoryPeriods`).
  *
  * Deliberately advisory rather than fatal: this is used for a historical backfill that may
- * legitimately predate `startPeriod`, and `getLastNYears` defaults to only 7 years. Junk periods
- * are already rejected by `parseAmuFileName`'s 4-digit check; this exists so an out-of-range
+ * legitimately predate `startPeriod`, and without `startPeriod` the list is only the last 7 years. Junk
+ * periods are already rejected by `parseAmuFileName`'s 4-digit check; this exists so an out-of-range
  * year is surfaced for a human decision rather than silently accepted or silently dropped.
+ * A `startPeriod` that is not a whole year throws a `HistoryConfigError` instead of picking a range.
  */
 export function isYearInConfiguredRange(
     period: string,
-    config: { startPeriod?: number; populateCurrentYearInHistory?: boolean }
+    config: { startPeriod?: number; populateCurrentYearInHistory?: boolean },
+    asOf: AsOf = asOfFromDate(new Date())
 ): boolean {
-    const addCurrentYear = config.populateCurrentYearInHistory ?? false;
-    const validYears = config.startPeriod
-        ? getRangeOfYears(addCurrentYear ? getCurrentYear() : getCurrentYear() - 1, config.startPeriod)
-        : getLastNYears(addCurrentYear);
-
-    return validYears.includes(period);
+    const rule = historyRuleFromModule({ name: MODULE_NAMES.AMC, dataSubmissionPeriod: "YEARLY", ...config });
+    return expectedHistoryPeriods(rule, asOf).includes(period);
 }
 
 // ---------------------------------------------------------------------------

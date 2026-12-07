@@ -4,6 +4,7 @@ import { CurrentPeriodContext } from "../contexts/current-period-context";
 
 import { useAppContext } from "../contexts/app-context";
 import { useCurrentModuleContext } from "../contexts/current-module-context";
+import { asOfFromDate, openPeriod } from "../../domain/utils/historyPeriods";
 
 export const CurrentPeriodContextProvider: React.FC = ({ children }) => {
     const history = useHistory();
@@ -13,14 +14,8 @@ export const CurrentPeriodContextProvider: React.FC = ({ children }) => {
     const { currentModuleAccess } = useCurrentModuleContext();
 
     const getCurrentOpenPeriodByModule = (moduleName: string) => {
-        const today = new Date();
-        if (currentUser.quarterlyPeriodModules.find(qm => qm.name === moduleName)) {
-            const currentQuarter = Math.floor((today.getMonth() + 3) / 3);
-            if (currentQuarter !== 1) return `${today.getFullYear()}Q${currentQuarter - 1}`;
-            else return `${today.getFullYear() - 1}Q4`;
-        } else {
-            return `${today.getFullYear() - 1}`;
-        }
+        const isQuarterly = currentUser.quarterlyPeriodModules.some(qm => qm.name === moduleName);
+        return openPeriod(isQuarterly ? "QUARTERLY" : "YEARLY", asOfFromDate(new Date()));
     };
 
     //The default period is always the previous calendar year.

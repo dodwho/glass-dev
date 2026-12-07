@@ -1,6 +1,7 @@
 import { ImportSummary } from "../../../domain/entities/data-entry/ImportSummary";
 import { DataSubmissionStatusTypes } from "../../../domain/entities/GlassDataSubmission";
 import { GlassUploads, GlassUploadsStatus } from "../../../domain/entities/GlassUploads";
+import { parseAsOf } from "../../../domain/utils/historyPeriods";
 import {
     CapturedDiagnostic,
     classifyCalculationOutcome,
@@ -137,23 +138,47 @@ describe("parseAmuFileName", () => {
 // ---------------------------------------------------------------------------
 
 describe("isYearInConfiguredRange", () => {
-    const currentYear = new Date().getFullYear();
+    // A fixed date: the check must not depend on the day the tests run.
+    const asOf = parseAsOf("2026-12-04");
 
-    it("accepts a year inside startPeriod..currentYear-1", () => {
-        expect(isYearInConfiguredRange(String(currentYear - 2), { startPeriod: currentYear - 5 })).toBe(true);
+    it("accepts a year inside startPeriod..last year", () => {
+        expect(isYearInConfiguredRange("2024", { startPeriod: 2021 }, asOf)).toBe(true);
+        expect(isYearInConfiguredRange("2025", { startPeriod: 2021 }, asOf)).toBe(true);
+        expect(isYearInConfiguredRange("2021", { startPeriod: 2021 }, asOf)).toBe(true);
     });
 
     it("rejects a year before startPeriod", () => {
-        expect(isYearInConfiguredRange(String(currentYear - 10), { startPeriod: currentYear - 5 })).toBe(false);
+        expect(isYearInConfiguredRange("2016", { startPeriod: 2021 }, asOf)).toBe(false);
     });
 
-    it("rejects a future year", () => {
-        expect(isYearInConfiguredRange(String(currentYear + 1), { startPeriod: currentYear - 5 })).toBe(false);
+    it("rejects a future year, and the current year unless the module shows it", () => {
+        expect(isYearInConfiguredRange("2027", { startPeriod: 2021 }, asOf)).toBe(false);
+        expect(isYearInConfiguredRange("2026", { startPeriod: 2021 }, asOf)).toBe(false);
+        expect(isYearInConfiguredRange("2026", { startPeriod: 2021, populateCurrentYearInHistory: true }, asOf)).toBe(
+            true
+        );
     });
 
-    it("falls back to the last-N-years window when startPeriod is absent", () => {
-        expect(isYearInConfiguredRange(String(currentYear - 1), {})).toBe(true);
-        expect(isYearInConfiguredRange(String(currentYear - 20), {})).toBe(false);
+    it("falls back to the last-7-years window when startPeriod is absent", () => {
+        expect(isYearInConfiguredRange("2025", {}, asOf)).toBe(true);
+        expect(isYearInConfiguredRange("2019", {}, asOf)).toBe(true);
+        expect(isYearInConfiguredRange("2018", {}, asOf)).toBe(false);
+    });
+
+    it("moves with the date it is given", () => {
+        expect(isYearInConfiguredRange("2019", {}, parseAsOf("2027-01-01"))).toBe(false);
+        expect(isYearInConfiguredRange("2026", {}, parseAsOf("2027-01-01"))).toBe(true);
+    });
+
+    it("accepts a startPeriod stored as text", () => {
+        expect(isYearInConfiguredRange("2022", { startPeriod: "2021" as unknown as number }, asOf)).toBe(true);
+    });
+
+    it("stops with a configuration error when startPeriod is not a year, instead of picking a range", () => {
+        expect(() => isYearInConfiguredRange("2024", { startPeriod: 20.5 }, asOf)).toThrow(/startPeriod/);
+        expect(() => isYearInConfiguredRange("2024", { startPeriod: "soon" as unknown as number }, asOf)).toThrow(
+            /startPeriod/
+        );
     });
 });
 

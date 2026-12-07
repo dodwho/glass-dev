@@ -1,3 +1,4 @@
+import i18n from "../../locales";
 import { GlassModule } from "./GlassModule";
 import { Id } from "./Ref";
 
@@ -64,6 +65,18 @@ export type StatusChange = { from: DataSubmissionStatusTypes[]; to: DataSubmissi
 
 export function statusConflictMessage(current: DataSubmissionStatusTypes, change: StatusChange): string {
     return `The data submission is now ${current}, so it cannot be changed to ${change.to}. It may have been changed meanwhile: please reload the page.`;
+}
+
+/**
+ * What a country sees when its submission was not prepared by the GLASS team: a country account cannot create one, and
+ * nothing is created for it. One fixed text, so a screen can tell this expected case from a real failure.
+ */
+export function submissionNotPreparedMessage(): string {
+    return i18n.t("This submission has not been prepared yet. Please contact the GLASS team.");
+}
+
+export function isSubmissionNotPrepared(error: string): boolean {
+    return error === submissionNotPreparedMessage();
 }
 
 /**

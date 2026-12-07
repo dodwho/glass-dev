@@ -22,12 +22,17 @@ export type ContractHarness = {
     stored: () => GlassDataSubmission[];
     /** Requests that changed the store (a read does not count). */
     writes: () => number;
+    /** The id the store gives a submission it creates from this candidate, when it does not keep the candidate's own. */
+    createdId?: (candidate: GlassDataSubmission) => string;
 };
 
 export type MakeHarness = (
     initial: GlassDataSubmission[],
     modules?: Pick<GlassModule, "id" | "name">[]
 ) => ContractHarness;
+
+const createdId = (store: ContractHarness, candidate: GlassDataSubmission) =>
+    store.createdId?.(candidate) ?? candidate.id;
 
 /**
  * What every store behind `GlassDataSubmissionsRepository` must do (roadmap SUB-2 behaviours, run against the DataStore
@@ -110,8 +115,8 @@ export function describeDataSubmissionsContract(storeName: string, makeHarness: 
             const store = makeHarness([submission("other", { period: "2023" })]);
             const result = await store.repository.getOrCreate(submission("new")).toPromise();
 
-            expect(result.id).toBe("new");
-            expect(store.stored().map(ds => ds.id)).toEqual(["other", "new"]);
+            expect(result.id).toBe(createdId(store, submission("new")));
+            expect(store.stored().map(ds => ds.id)).toEqual(["other", createdId(store, submission("new"))]);
         });
 
         it("returns the stored submission and writes nothing when one exists", async () => {
@@ -135,8 +140,9 @@ export function describeDataSubmissionsContract(storeName: string, makeHarness: 
                 store.repository.getOrCreate(submission("fromIdHook")).toPromise(),
             ]);
 
-            expect(store.stored().map(ds => ds.id)).toEqual(["fromStatusHook"]);
-            expect([a.id, b.id]).toEqual(["fromStatusHook", "fromStatusHook"]);
+            const id = createdId(store, submission("fromStatusHook"));
+            expect(store.stored().map(ds => ds.id)).toEqual([id]);
+            expect([a.id, b.id]).toEqual([id, id]);
         });
     });
 
@@ -148,7 +154,10 @@ export function describeDataSubmissionsContract(storeName: string, makeHarness: 
                 .saveMultiple([submission("duplicate"), submission("new", { period: "2023" })])
                 .toPromise();
 
-            expect(store.stored().map(ds => ds.id)).toEqual(["existing", "new"]);
+            expect(store.stored().map(ds => ds.id)).toEqual([
+                "existing",
+                createdId(store, submission("new", { period: "2023" })),
+            ]);
         });
     });
 

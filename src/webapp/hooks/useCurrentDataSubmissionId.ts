@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { useAppContext } from "../contexts/app-context";
 import { useSnackbar } from "@eyeseetea/d2-ui-components";
+import { isSubmissionNotPrepared } from "../../domain/entities/GlassDataSubmission";
 
 export function useCurrentDataSubmissionId(moduleId: string, moduleName: string, orgUnit: string, period: string) {
     const { currentUser, compositionRoot } = useAppContext();
@@ -18,7 +19,10 @@ export function useCurrentDataSubmissionId(moduleId: string, moduleName: string,
                     setCurrentDataSubmissionId(currentDataSubmission.id);
                 },
                 error => {
-                    snackbar.error("Error fetching data submission : " + error);
+                    // Expected for a country whose submission the GLASS team has not prepared: not a failure to fetch.
+                    snackbar.error(
+                        isSubmissionNotPrepared(error) ? error : "Error fetching data submission : " + error
+                    );
                 }
             );
     }, [

@@ -9,6 +9,7 @@ import { CustomCard } from "../../components/custom-card/CustomCard";
 import i18n from "@eyeseetea/d2-ui-components/locales";
 import { DataSubmissionsHistoryContent } from "../../components/data-submissions-history/DataSubmissionsHistoryContent";
 import { useCurrentModuleContext } from "../../contexts/current-module-context";
+import { hasHistoryPage } from "../../../domain/utils/historyPeriods";
 
 export const DataSubmissionsHistoryPage: React.FC = React.memo(() => {
     return <DataSubmissionsHistoryPageContent />;
@@ -38,7 +39,11 @@ export const DataSubmissionsHistoryPageContent: React.FC = React.memo(() => {
                 <h2>{i18n.t("All Data Submissions")}</h2>
             </PageTitle>
             <CustomCard padding="40px 60px 50px">
-                <DataSubmissionsHistoryContent />
+                {hasHistoryPage(currentModuleAccess.moduleName) ? (
+                    <DataSubmissionsHistoryContent />
+                ) : (
+                    <p>{i18n.t("This module has no data submissions history.")}</p>
+                )}
             </CustomCard>
         </ContentWrapper>
     );
