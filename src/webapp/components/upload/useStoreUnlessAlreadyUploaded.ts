@@ -1,7 +1,12 @@
 import React, { useCallback } from "react";
 import { useSnackbar } from "@eyeseetea/d2-ui-components";
 import i18n from "@eyeseetea/d2-ui-components/locales";
-import { FileToUpload, isStartedImport } from "../../../domain/usecases/GetAlreadyImportedUploadUseCase";
+import {
+    FileToUpload,
+    isSameFile,
+    isStartedImport,
+    isUnresolvedUpload,
+} from "../../../domain/usecases/GetAlreadyImportedUploadUseCase";
 import { getDuplicateUploadRule } from "../../../domain/utils/ModuleProperties";
 import { useAppContext } from "../../contexts/app-context";
 import { useCurrentModuleContext } from "../../contexts/current-module-context";
@@ -52,6 +57,18 @@ export function useStoreUnlessAlreadyUploaded(props: {
                             isStartedImport(existingUpload)
                                 ? i18n.t(
                                       'An import was started for {{period}} on {{date}} ("{{fileName}}", {{rows}} rows) and its result was not recorded, so this file cannot be uploaded yet: the same data could be saved twice. If that import showed its result, delete that upload in the list of uploads (this also deletes any data it saved), then upload the file again. If you were told its outcome could not be confirmed, do not delete it: contact the GLASS team with the file name and upload date.',
+                                      details
+                                  )
+                                : existingUpload.errorAsyncDeleting && isUnresolvedUpload(existingUpload)
+                                ? i18n.t(
+                                      'The deletion of an earlier upload for {{period}} ("{{fileName}}", {{rows}} rows, uploaded on {{date}}) failed and some of its data may still be in GLASS, so no new file of this type can be uploaded for {{period}} yet. Do not upload the file again: contact the GLASS team with the file name and upload date.',
+                                      details
+                                  )
+                                : rule === "same-file" &&
+                                  isUnresolvedUpload(existingUpload) &&
+                                  !isSameFile(existingUpload, file)
+                                ? i18n.t(
+                                      'An earlier file for {{period}} is unfinished: it was uploaded on {{date}} ("{{fileName}}", {{rows}} rows) and was imported with errors, so some of its data may already be in GLASS. A new file could save the same data twice. Delete that upload in the list of uploads (this also deletes any data it saved), then upload this file.',
                                       details
                                   )
                                 : rule === "one-per-period"

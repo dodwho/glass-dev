@@ -4,7 +4,10 @@ import { render, waitFor } from "@testing-library/react";
 import { Future, FutureData } from "../../../../domain/entities/Future";
 import { MODULE_NAMES } from "../../../../domain/entities/GlassModule";
 import { GlassUploads } from "../../../../domain/entities/GlassUploads";
-import { GetAlreadyImportedUploadUseCase } from "../../../../domain/usecases/GetAlreadyImportedUploadUseCase";
+import {
+    FileToUpload,
+    GetAlreadyImportedUploadUseCase,
+} from "../../../../domain/usecases/GetAlreadyImportedUploadUseCase";
 import { AppContext, AppContextState } from "../../../contexts/app-context";
 import { CurrentModuleContext, defaultModuleContextState } from "../../../contexts/current-module-context";
 import { CurrentOrgUnitContext, defaultOrgUnitContextState } from "../../../contexts/current-orgUnit-context";
@@ -48,7 +51,7 @@ function upload(overrides: Partial<GlassUploads>): GlassUploads {
     };
 }
 
-function check(uploadsRead: FutureData<GlassUploads[]>) {
+function check(uploadsRead: FutureData<GlassUploads[]>, candidate: FileToUpload = file) {
     const getAlreadyImported = new GetAlreadyImportedUploadUseCase({
         glassUploadsRepository: { getUploadsByModuleOUPeriod: () => uploadsRead },
         glassAsyncUploadsRepository: { getAsyncUploads: () => Future.success([]) },
@@ -68,7 +71,7 @@ function check(uploadsRead: FutureData<GlassUploads[]>) {
     const storeFile = vi.fn();
     const Page: React.FC = () => {
         const storeUnlessAlreadyUploaded = useStoreUnlessAlreadyUploaded({ isSecondaryFile: false, setIsLoading });
-        React.useEffect(() => storeUnlessAlreadyUploaded(file, storeFile), [storeUnlessAlreadyUploaded]);
+        React.useEffect(() => storeUnlessAlreadyUploaded(candidate, storeFile), [storeUnlessAlreadyUploaded]);
         return null;
     };
     render(
@@ -156,5 +159,76 @@ describe("useStoreUnlessAlreadyUploaded: same file after a started import (B-15)
         expect(snackbar.error.mock.calls[0]?.[0]).toContain("Could not check whether this file was already uploaded");
         expect(storeFile).not.toHaveBeenCalled();
         expect(setIsLoading).toHaveBeenCalledWith(false);
+    });
+});
+
+describe("useStoreUnlessAlreadyUploaded: a different file beside an unresolved upload", () => {
+    beforeEach(() => vi.clearAllMocks());
+
+    const corrected = { ...file, fileName: "individual_2025_corrected.csv", rows: 140 };
+
+    it("refuses a corrected file while the earlier upload was imported with errors, and says to delete it first", async () => {
+        const { storeFile, setIsLoading } = check(Future.success([upload({ status: "IMPORTED" })]), corrected);
+
+        await waitFor(() => expect(snackbar.error).toHaveBeenCalledTimes(1));
+        const message: string = snackbar.error.mock.calls[0]?.[0];
+        expect(message).toContain("An earlier file for");
+        expect(message).toContain("is unfinished");
+        expect(message).toContain("Delete that upload in the list of uploads");
+        expect(message).toContain("individual_2025.csv");
+        expect(storeFile).not.toHaveBeenCalled();
+        expect(setIsLoading).toHaveBeenCalledWith(false);
+    });
+
+    it("keeps the started-import wording (do not delete if the outcome is unconfirmed) for a different file", async () => {
+        const { storeFile } = check(
+            Future.success([upload({ status: "UPLOADED", eventListFileId: "id-list" })]),
+            corrected
+        );
+
+        await waitFor(() => expect(snackbar.error).toHaveBeenCalledTimes(1));
+        const message: string = snackbar.error.mock.calls[0]?.[0];
+        expect(message).toContain("An import was started");
+        expect(message).toContain("do not delete it: contact the GLASS team");
+        expect(storeFile).not.toHaveBeenCalled();
+    });
+
+    it("does not tell the user to delete when the deletion already failed and Delete is disabled", async () => {
+        const { storeFile } = check(
+            Future.success([upload({ status: "COMPLETED", errorAsyncDeleting: true })]),
+            corrected
+        );
+
+        await waitFor(() => expect(snackbar.error).toHaveBeenCalledTimes(1));
+        const message: string = snackbar.error.mock.calls[0]?.[0];
+        expect(message).toContain("deletion of an earlier upload");
+        expect(message).toContain("contact the GLASS team");
+        expect(message).not.toContain("delete the earlier upload first");
+        expect(storeFile).not.toHaveBeenCalled();
+    });
+
+    it("keeps the same-file wording when the identical file was imported with errors", async () => {
+        const { storeFile } = check(Future.success([upload({ status: "IMPORTED" })]));
+
+        await waitFor(() => expect(snackbar.error).toHaveBeenCalledTimes(1));
+        expect(snackbar.error.mock.calls[0]?.[0]).toContain("This file was already uploaded");
+        expect(storeFile).not.toHaveBeenCalled();
+    });
+
+    it.each(["VALIDATED", "COMPLETED"] as const)(
+        "stores a distinct second file beside a healthy %s upload",
+        async status => {
+            const { storeFile } = check(Future.success([upload({ status })]), corrected);
+
+            await waitFor(() => expect(storeFile).toHaveBeenCalledTimes(1));
+            expect(snackbar.error).not.toHaveBeenCalled();
+        }
+    );
+
+    it("stores the corrected file once the earlier upload was deleted", async () => {
+        const { storeFile } = check(Future.success([]), corrected);
+
+        await waitFor(() => expect(storeFile).toHaveBeenCalledTimes(1));
+        expect(snackbar.error).not.toHaveBeenCalled();
     });
 });
