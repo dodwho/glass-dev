@@ -34,9 +34,6 @@ const organisationUnitsFields = {
     name: true,
     shortName: true,
     code: true,
-    description: { id: true, name: true },
-    geometry: true,
-    organisationUnitGroups: { id: true, name: true },
 } as const;
 
 type D2OrgUnit = MetadataPick<{
