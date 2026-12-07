@@ -19,6 +19,7 @@ import {
     onlyRequestedIds,
     refuseDeletion,
 } from "./utils/scopeGuard";
+import { getNeedsReviewImportSummary, mayHoldImportedRecords } from "./utils/savedIdList";
 
 type CheckedLists = { events: CheckedEventIds; calculatedEvents: CheckedEventIds };
 
@@ -54,6 +55,9 @@ export class DeleteBLTemplateEventProgram {
             ({ events: checkedEvents, calculatedEvents: checkedCalculatedEvents }) => {
                 const refusal = checkedEvents.refusal ?? checkedCalculatedEvents.refusal;
                 if (refusal !== undefined) return refuseDeletion(upload.id, refusal);
+                // Built here, only when returned, so the needs-review log line is written only for a real needs-review.
+                const needsReview = checkedEvents.needsReview ?? checkedCalculatedEvents.needsReview;
+                if (needsReview !== undefined) return Future.success(getNeedsReviewImportSummary(upload, needsReview));
 
                 const events = checkedEvents.ids ?? [];
                 const calculatedEvents = checkedCalculatedEvents.ids ?? [];
@@ -173,6 +177,14 @@ export class DeleteBLTemplateEventProgram {
                 ? calculatedEventListFileId
                 : undefined;
         const none: CheckedEventIds = { ids: [] };
+        // Without a list, "nothing was imported" holds only for an upload known never to have imported (UPLOADED), or once
+        // the events were already confirmed deleted. A missing calculated list is normal (the calculation may not have run).
+        if (!eventList && !eventListDataDeleted && mayHoldImportedRecords(upload)) {
+            return Future.success({
+                events: { needsReview: "no list of saved event ids exists" },
+                calculatedEvents: none,
+            });
+        }
         if (!eventList && !calculatedEventList) return Future.success({ events: none, calculatedEvents: none });
 
         // One tree lookup for both lists
@@ -186,11 +198,17 @@ export class DeleteBLTemplateEventProgram {
             };
             return Future.joinObj({
                 events: eventList
-                    ? getCheckedEventIds(eventList, programId, tree.orgUnits, repositories)
+                    ? getCheckedEventIds(eventList, programId, tree.orgUnits, repositories, true)
                     : Future.success(none),
                 calculatedEvents:
                     calculatedEventList && calculatedProgramId
-                        ? getCheckedEventIds(calculatedEventList, calculatedProgramId, tree.orgUnits, repositories)
+                        ? getCheckedEventIds(
+                              calculatedEventList,
+                              calculatedProgramId,
+                              tree.orgUnits,
+                              repositories,
+                              false
+                          )
                         : Future.success(none),
             });
         });

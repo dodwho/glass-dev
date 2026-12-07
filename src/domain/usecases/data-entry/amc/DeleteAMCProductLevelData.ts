@@ -14,6 +14,7 @@ import {
     OrgUnitTree,
     refuseDeletion,
 } from "../utils/scopeGuard";
+import { getNeedsReviewImportSummary } from "../utils/savedIdList";
 import {
     AMC_PRODUCT_REGISTER_PROGRAM_ID,
     AMR_GLASS_AMC_TET_PRODUCT_REGISTER,
@@ -59,13 +60,19 @@ export class DeleteAMCProductLevelData {
                                 calculatedEventListFileId,
                                 AMC_SUBSTANCE_CALCULATED_CONSUMPTION_PROGRAM_ID,
                                 tree.orgUnits,
-                                { glassDocumentsRepository, trackerRepository }
+                                { glassDocumentsRepository, trackerRepository },
+                                false
                             ).map(calculatedEvents => ({ calculatedEvents, tree }))
                   )
                 : Future.success({ calculatedEvents: { ids: [] }, tree: undefined });
 
         return checkedCalculatedEvents.flatMap(({ calculatedEvents, tree }) => {
             if (calculatedEvents.refusal !== undefined) return refuseDeletion(uploadId, calculatedEvents.refusal);
+            // Only an unusable calculated list: an empty one is accepted (it cannot be told from a calculation that found
+            // nothing). Nothing is deleted yet, products included. If an earlier attempt deleted the products, the text says so.
+            if (calculatedEvents.needsReview !== undefined) {
+                return Future.success(getNeedsReviewImportSummary(upload, calculatedEvents.needsReview));
+            }
 
             return downloadIdsAndDeleteTrackedEntitiesUsingFileBlob(
                 upload,

@@ -63,59 +63,47 @@ export class TrackerDefaultRepository implements TrackerRepository {
         );
     }
 
-    private getTrackedEntitiesOfType<Found>(
+    // The id lookups use the plural id names joined by "," (and orgUnitMode, not ouMode, for tracked entities): the
+    // singular names are ignored by DHIS2 2.43 and refused next to the plural ones by 2.41. Raw `api.get` because
+    // d2-api's types do not have these names, and its wrappers turn an answer with no collection into an empty list.
+    // orgUnitMode=ALL needs the all-org-units search authority: when the server refuses, the error is passed on, never
+    // retried with a narrower scope.
+    private getTrackedEntitiesOfType<Found extends { trackedEntity: Id }>(
         trackedEntityIds: Id[],
         trackedEntityType: Id,
         fields: string
     ): FutureData<Found[]> {
-        type Response = { instances?: Found[]; trackedEntities?: Found[] };
-
         return Future.sequential(
             _.chunk(trackedEntityIds, CHUNKED_SIZE).map(idsChunk =>
                 apiToFuture(
                     retryOnTransientError(() =>
-                        this.api.get<Response>("/tracker/trackedEntities", {
-                            trackedEntity: idsChunk.join(";"),
+                        this.api.get<LookupResponse<Found>>("/tracker/trackedEntities", {
+                            trackedEntities: idsChunk.join(","),
                             trackedEntityType,
                             fields,
                             pageSize: CHUNKED_SIZE,
-                            ouMode: "ALL",
+                            orgUnitMode: "ALL",
                         })
                     )
-                ).flatMap(response => {
-                    // An unexpected answer must never be read as "none of these exist".
-                    const found = response.trackedEntities ?? response.instances;
-                    return Array.isArray(found)
-                        ? Future.success<Found[], string>(found)
-                        : Future.error<string, Found[]>("Unexpected response when looking up tracked entities");
-                })
+                ).flatMap(response => readLookup(response, "trackedEntities", "trackedEntity", "tracked entities"))
             )
         ).map(_.flatten);
     }
 
+    // No org-unit mode: the events lookup is by id and program only.
     getExistingEvents(eventIds: Id[], programId: Id): FutureData<{ event: Id; orgUnit: Id; program: Id }[]> {
+        type Found = { event: Id; orgUnit: Id; program: Id };
         return Future.sequential(
-            _(eventIds)
-                .chunk(CHUNKED_SIZE)
-                .map(eventIdsChunk =>
-                    apiToFuture(
-                        this.api.tracker.events.get({
-                            event: eventIdsChunk.join(";"),
-                            fields: { event: true, orgUnit: true, program: true },
-                            program: programId,
-                            pageSize: CHUNKED_SIZE,
-                        })
-                    ).flatMap(response => {
-                        // An unexpected answer must never be read as "none of these exist".
-                        const instances: unknown = response.instances;
-                        return Array.isArray(instances)
-                            ? Future.success<{ event: Id; orgUnit: Id; program: Id }[], string>(instances)
-                            : Future.error<string, { event: Id; orgUnit: Id; program: Id }[]>(
-                                  "Unexpected response when looking up events"
-                              );
+            _.chunk(eventIds, CHUNKED_SIZE).map(idsChunk =>
+                apiToFuture(
+                    this.api.get<LookupResponse<Found>>("/tracker/events", {
+                        events: idsChunk.join(","),
+                        fields: "event,orgUnit,program",
+                        program: programId,
+                        pageSize: CHUNKED_SIZE,
                     })
-                )
-                .value()
+                ).flatMap(response => readLookup(response, "events", "event", "events"))
+            )
         ).map(_.flatten);
     }
 
@@ -161,4 +149,26 @@ export class TrackerDefaultRepository implements TrackerRepository {
             };
         });
     }
+}
+
+type LookupResponse<Found> = { instances?: Found[]; trackedEntities?: Found[]; events?: Found[] };
+
+/**
+ * The records of a lookup answer. An unexpected answer must never be read as "none of these exist", and neither must an
+ * item that cannot be matched to a requested id: every item needs a non-blank text under `idKey`, or the lookup fails.
+ */
+function readLookup<Found extends { [key in IdKey]: Id }, IdKey extends "trackedEntity" | "event">(
+    response: LookupResponse<Found>,
+    key: "trackedEntities" | "events",
+    idKey: IdKey,
+    what: string
+): FutureData<Found[]> {
+    const found: unknown = response?.[key] ?? response?.instances;
+    const hasUsableId = (item: unknown): boolean => {
+        const id = (item as Partial<Record<IdKey, unknown>> | null)?.[idKey];
+        return typeof id === "string" && id.trim() !== "";
+    };
+    return Array.isArray(found) && found.every(hasUsableId)
+        ? Future.success<Found[], string>(found)
+        : Future.error<string, Found[]>(`Unexpected response when looking up ${what}`);
 }

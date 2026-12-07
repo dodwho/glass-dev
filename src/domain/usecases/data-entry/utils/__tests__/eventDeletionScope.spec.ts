@@ -91,6 +91,8 @@ class FakeDhis2 {
     deleteRequests = 0;
     /** Event ids that every event lookup adds to its answer although nobody asked for them (2.43 with a filter ignored). */
     leakIntoLookups: Id[] = [];
+    /** Event ids that only the lookups made after a delete request add to their answer (the confirm lookup). */
+    leakAfterDelete: Id[] = [];
     /** The event lookup ignores its program filter. */
     ignoreProgramFilter = false;
     /** The event lookup answers without the list of events (a transient bad answer). */
@@ -110,9 +112,11 @@ class FakeDhis2 {
                 ? [{ event: id, ...record }]
                 : [];
         });
-        const leaked = this.leakIntoLookups.flatMap(id => {
+        // A leaked record is of the program asked about: the leak is a record DHIS2 returns although it was not requested
+        const leakedIds = [...this.leakIntoLookups, ...(this.deleteRequests > 0 ? this.leakAfterDelete : [])];
+        const leaked = leakedIds.flatMap(id => {
             const record = this.events.get(id);
-            return record ? [{ event: id, ...record }] : [];
+            return record && record.program === programId ? [{ event: id, ...record }] : [];
         });
         return [...found, ...leaked];
     }
@@ -314,6 +318,62 @@ describe("deleting an upload's events from its id lists", () => {
         expect(summary.status).toBe("ERROR");
     });
 
+    // The 2.43 case: DHIS2 answers with a record nobody asked for that is in the upload's own org unit and program, so
+    // only the "requested" check can refuse it (the org unit and program checks pass).
+    it("refuses when a lookup returns an event that was not requested but is of the same country and program", async () => {
+        const dhis2 = new FakeDhis2();
+        dhis2.events.set("eventB00003", { orgUnit: COUNTRY_B, program: PROGRAM });
+        dhis2.leakIntoLookups = ["eventB00003"];
+        const { flagsSet, runEventsForB } = setup(dhis2);
+
+        const summary = await runEventsForB({ eventListFileId: "listB" });
+
+        expect(dhis2.events.has("eventB00003")).toBe(true);
+        B_EVENTS.forEach(id => expect(dhis2.events.has(id)).toBe(true));
+        expect(dhis2.deleteRequests).toBe(0);
+        expect(flagsSet).toEqual([]);
+        expect(summary.status).toBe("ERROR");
+        expect(summary.blockingErrors[0]?.error).toBe(
+            "Nothing was deleted: 1 of the 3 listed records that exist were returned by DHIS2 although not requested."
+        );
+    });
+
+    it("refuses when the calculated events lookup returns an event that was not requested but is of the same country and program", async () => {
+        const dhis2 = new FakeDhis2();
+        dhis2.events.set("calcB000002", { orgUnit: COUNTRY_B, program: CALCULATED_PROGRAM });
+        dhis2.leakIntoLookups = ["calcB000002"];
+        const { flagsSet, runEventsForB } = setup(dhis2);
+
+        const summary = await runEventsForB(
+            { eventListFileId: "listB", calculatedEventListFileId: "calculatedB" },
+            CALCULATED_PROGRAM
+        );
+
+        expect(dhis2.events.has("calcB000002")).toBe(true);
+        [...B_EVENTS, ...B_CALCULATED].forEach(id => expect(dhis2.events.has(id)).toBe(true));
+        expect(dhis2.deleteRequests).toBe(0);
+        expect(flagsSet).toEqual([]);
+        expect(summary.status).toBe("ERROR");
+        expect(summary.blockingErrors[0]?.error).toBe(
+            "Nothing was deleted: 1 of the 2 listed records that exist were returned by DHIS2 although not requested."
+        );
+    });
+
+    it("does not report success when the lookup after the delete returns an event that was not requested", async () => {
+        const dhis2 = new FakeDhis2();
+        dhis2.events.set("eventB00003", { orgUnit: COUNTRY_B, program: PROGRAM });
+        dhis2.leakAfterDelete = ["eventB00003"];
+        const { flagsSet, runEventsForB } = setup(dhis2);
+
+        const outcome = await runEventsForB({ eventListFileId: "listB" }).then(
+            summary => ({ summary }),
+            (error: unknown) => ({ error: String(error) })
+        );
+
+        expect(flagsSet).toEqual([]);
+        expect(outcome).toEqual({ error: expect.stringContaining("1 records that were not requested") });
+    });
+
     it.each(["listObject", "listNumbers"])(
         "refuses a list document that is not a list of id strings (%s)",
         async name => {
@@ -489,6 +549,22 @@ describe("deleting an AMC upload's products and calculated events from its id li
         expect(dhis2.trackedEntities.size).toBe(A_PRODUCTS.length + B_PRODUCTS.length);
         expect(flagsSet).toEqual([]);
         expect(summary.status).toBe("ERROR");
+    });
+
+    it("refuses, products included, when the calculated events lookup returns an unrequested event of the same country and program", async () => {
+        const dhis2 = new FakeDhis2();
+        dhis2.events.set("calcB000002", { orgUnit: COUNTRY_B, program: CALCULATED_PROGRAM });
+        dhis2.leakIntoLookups = ["calcB000002"];
+        const { flagsSet, runProductsForB } = setup(dhis2);
+
+        const summary = await runProductsForB(productUpload);
+
+        expect(dhis2.events.has("calcB000002")).toBe(true);
+        expect(dhis2.trackedEntities.size).toBe(A_PRODUCTS.length + B_PRODUCTS.length);
+        expect(dhis2.deleteRequests).toBe(0);
+        expect(flagsSet).toEqual([]);
+        expect(summary.status).toBe("ERROR");
+        expect(summary.blockingErrors[0]?.error).toContain("although not requested");
     });
 
     it("looks the org unit tree up once for the calculated list and the product list together", async () => {

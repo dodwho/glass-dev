@@ -67,10 +67,14 @@ class FakeDhis2 implements Partial<TrackerRepository> {
     /** A tracked entity DHIS2 commits only after the first lookup, as when an import request is still committing. */
     lateTrackedEntity?: { id: Id; orgUnit: Id };
     lookups = 0;
+    deleteRequests = 0;
+    /** A record the first lookup returns although it was not asked for, as when DHIS2 ignores the id filter. */
+    unrequestedOnFirstLookup?: Id;
 
     import(req: TrackerPostRequest, options: { action: string }): FutureData<TrackerImportResult> {
         const entities = req.trackedEntities ?? [];
         if (options.action === "DELETE") {
+            this.deleteRequests++;
             if (this.failDeletes) return Future.error("network error while deleting");
             entities.forEach(({ trackedEntity }) => this.trackedEntities.delete(trackedEntity));
             return Future.success(response("OK", { deleted: entities.length }));
@@ -98,8 +102,10 @@ class FakeDhis2 implements Partial<TrackerRepository> {
         if (++this.lookups === 2 && this.lateTrackedEntity) {
             this.trackedEntities.set(this.lateTrackedEntity.id, this.lateTrackedEntity.orgUnit);
         }
+        const asked =
+            this.lookups === 1 && this.unrequestedOnFirstLookup ? [...ids, this.unrequestedOnFirstLookup] : ids;
         return Future.success(
-            ids.flatMap(id => {
+            asked.flatMap(id => {
                 const orgUnit = this.trackedEntities.get(id);
                 return orgUnit ? [{ trackedEntity: id, orgUnit }] : [];
             })
@@ -418,6 +424,26 @@ describe("AsyncImportRISIndividualFungalFile", () => {
         expect(recovered).toEqual([]);
         expect(dhis2.trackedEntities.size).toBe(2);
         expect(progress.records.get(UPLOAD_ID)?.state).toBe("UNDO_REQUIRED");
+    });
+
+    it("deletes nothing if the lookup returns a tracked entity nobody asked for, even in the upload's own org unit", async () => {
+        vi.spyOn(consoleLogger, "error").mockImplementation(() => {});
+        vi.spyOn(consoleLogger, "debug").mockImplementation(() => {});
+        const { dhis2, progress, repositories } = setup([]);
+        dhis2.trackedEntities.set("mine0000001", ORG_UNIT);
+        dhis2.trackedEntities.set("mine0000002", ORG_UNIT);
+        dhis2.trackedEntities.set("unasked0001", ORG_UNIT);
+        dhis2.unrequestedOnFirstLookup = "unasked0001";
+        progress.ids.set(`${UPLOAD_ID}-0`, ["mine0000001", "mine0000002"]);
+        progress.records.set(UPLOAD_ID, record({ state: "UNDO_REQUIRED" }));
+
+        const recovered = await recoverInterruptedAsyncUploads(repositories).toPromise();
+
+        expect(recovered).toEqual([]);
+        expect(dhis2.deleteRequests).toBe(0);
+        expect(dhis2.trackedEntities.size).toBe(3);
+        expect(progress.records.get(UPLOAD_ID)?.state).toBe("UNDO_REQUIRED");
+        expect(consoleLogger.error).toHaveBeenCalledWith(expect.stringContaining("stopped without deleting"));
     });
 
     it("keeps the record when a recorded tracked entity appears while the undo is deleting", async () => {

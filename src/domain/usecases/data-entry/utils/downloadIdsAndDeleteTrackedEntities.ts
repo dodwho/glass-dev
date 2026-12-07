@@ -16,9 +16,9 @@ import {
     getUploadOrgUnitTree,
     onlyRequestedIds,
     OrgUnitTree,
-    parseIdList,
     refuseDeletion,
 } from "./scopeGuard";
+import { getNeedsReviewImportSummary, mayHoldImportedRecords, parseSavedIdList } from "./savedIdList";
 
 /**
  * Org unit and program come from one lookup, so they cannot disagree. A record enrolled in any other program is foreign
@@ -64,10 +64,16 @@ export const downloadIdsAndDeleteTrackedEntitiesUsingFileBlob = (
         consoleLogger.debug(`Download document with id ${eventListFileId} to delete tracked entities`);
         return repositories.glassDocumentsRepository.download(eventListFileId).flatMap(fileBlob => {
             return getStringFromFileBlob(fileBlob).flatMap(_trackedEntities => {
-                const trackedEntitiesIdList = parseIdList(_trackedEntities);
-                if (!trackedEntitiesIdList) {
-                    return refuseDeletion(uploadId, "its id list is not a list of ids");
+                const savedList = parseSavedIdList(_trackedEntities);
+                if (savedList.kind === "unusable") {
+                    return Future.success(getNeedsReviewImportSummary(upload, savedList.reason));
                 }
+                // An empty list is not proof that nothing was imported, whatever the status: DHIS2 may have stored
+                // records although the import was reported as failed.
+                if (savedList.kind === "empty") {
+                    return Future.success(getNeedsReviewImportSummary(upload, "the saved list is empty"));
+                }
+                const trackedEntitiesIdList = savedList.ids;
                 consoleLogger.debug(
                     `Retrieved ${trackedEntitiesIdList.length} tracked entities to delete for upload ${uploadId}`
                 );
@@ -145,6 +151,11 @@ export const downloadIdsAndDeleteTrackedEntitiesUsingFileBlob = (
             });
         });
     } else {
+        // Without a list, "nothing was imported" holds only for an upload known never to have imported (UPLOADED), or
+        // once the records were already confirmed deleted. Anything else may still have records in DHIS2.
+        if (!upload.eventListDataDeleted && mayHoldImportedRecords(upload)) {
+            return Future.success(getNeedsReviewImportSummary(upload, "no list of saved record ids exists"));
+        }
         consoleLogger.debug(`No enrollments were created during import, so no events to delete.`);
 
         return repositories.glassUploadsRepository.setEventListDataDeleted(uploadId).flatMap(() => {

@@ -41,6 +41,8 @@ class FakeDhis2 {
     lookups: string[] = [];
     /** Ids a lookup adds to its answer although nobody asked for them. */
     leakIntoLookups: Id[] = [];
+    /** Ids that only the lookups made after a delete request add to their answer (the confirm lookup). */
+    leakAfterDelete: Id[] = [];
 
     import(req: TrackerPostRequest): FutureData<TrackerImportResult> {
         this.deleteRequests += 1;
@@ -53,7 +55,8 @@ class FakeDhis2 {
         trackedEntityType: Id
     ): FutureData<{ trackedEntity: Id; orgUnit: Id; programs: Id[] }[]> {
         this.lookups.push("by type, with programs");
-        const found = [...ids, ...this.leakIntoLookups].flatMap(id => {
+        const leaked = [...this.leakIntoLookups, ...(this.deleteRequests > 0 ? this.leakAfterDelete : [])];
+        const found = [...ids, ...leaked].flatMap(id => {
             const record = this.stored.get(id);
             return record && record.trackedEntityType === trackedEntityType
                 ? [{ trackedEntity: id, orgUnit: record.orgUnit, programs: record.enrollments.map(e => e.program) }]
@@ -271,6 +274,40 @@ describe("deleting an upload's tracked entities from its id list", () => {
         expect(dhis2.deleteRequests).toBe(0);
         expect(flagsSet).toEqual([]);
         expect(summary.status).toBe("ERROR");
+    });
+
+    // The 2.43 case: DHIS2 answers with a record nobody asked for that is in the upload's own org unit and program, so
+    // only the "requested" check can refuse it (the org unit and program checks pass).
+    it("refuses when a lookup returns a record that was not requested but is of the same country and program", async () => {
+        const dhis2 = new FakeDhis2();
+        dhis2.stored.set("patientB003", patient(COUNTRY_B));
+        dhis2.leakIntoLookups = ["patientB003"];
+        const { flagsSet, runForB } = setup(dhis2);
+
+        const summary = await runForB("listB");
+
+        expect([...dhis2.stored.keys()].sort()).toEqual([...A_IDS, ...B_IDS, "patientB003"].sort());
+        expect(dhis2.deleteRequests).toBe(0);
+        expect(flagsSet).toEqual([]);
+        expect(summary.status).toBe("ERROR");
+        expect(summary.blockingErrors[0]?.error).toBe(
+            "Nothing was deleted: 1 of the 3 listed records that exist were returned by DHIS2 although not requested."
+        );
+    });
+
+    it("does not report success when the lookup after the delete returns a record that was not requested", async () => {
+        const dhis2 = new FakeDhis2();
+        dhis2.stored.set("patientB003", patient(COUNTRY_B));
+        dhis2.leakAfterDelete = ["patientB003"];
+        const { flagsSet, runForB } = setup(dhis2);
+
+        const outcome = await runForB("listB").then(
+            summary => ({ summary }),
+            (error: unknown) => ({ error: String(error) })
+        );
+
+        expect(flagsSet).toEqual([]);
+        expect(outcome).toEqual({ error: expect.stringContaining("1 records that were not requested") });
     });
 
     it.each(["listObject", "listNumbers"])(

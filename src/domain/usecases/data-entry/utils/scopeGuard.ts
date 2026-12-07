@@ -1,4 +1,3 @@
-import _ from "lodash";
 import { Future, FutureData } from "../../../entities/Future";
 import { DataValue } from "../../../entities/data-entry/DataValue";
 import { ImportSummary } from "../../../entities/data-entry/ImportSummary";
@@ -10,22 +9,13 @@ import { TrackerRepository } from "../../../repositories/TrackerRepository";
 import { Maybe } from "../../../../utils/ts-utils";
 import consoleLogger from "../../../../utils/consoleLogger";
 import { getStringFromFileBlob } from "./fileToString";
+import { parseSavedIdList } from "./savedIdList";
 
 /**
  * The scope checks of a deletion that follows an id list. The list is a Document that the upload record points to and
  * the deletion server's account may reach more than the upload's country, so nothing is deleted unless every record
  * that DHIS2 returns was asked for and belongs to the upload. The reasons name counts only: ids are patient-level.
  */
-
-/** The ids of a list document, or undefined when the text is not a list of id strings. */
-export function parseIdList(text: string): Maybe<Id[]> {
-    try {
-        const list: unknown = JSON.parse(text);
-        return Array.isArray(list) && list.every(id => typeof id === "string" && id !== "") ? _.uniq(list) : undefined;
-    } catch {
-        return undefined;
-    }
-}
 
 export type FoundRecord = { id: Id; orgUnit: Maybe<Id>; program?: Id };
 /** `orgUnits`: the org units the records may be in (the upload's org unit and those below it, see getUploadOrgUnitTree). */
@@ -140,26 +130,38 @@ export function refuseDeletion(uploadId: Id, reason: string): FutureData<ImportS
     });
 }
 
-export type CheckedEventIds = { ids: Id[]; refusal?: undefined } | { ids?: undefined; refusal: string };
+/**
+ * `needsReview`: the saved list is unusable, or empty where an empty list is not proof of "nothing to delete" (see
+ * savedIdList.ts). The caller turns it into the needs-review summary. `refusal`: a scope breach.
+ */
+export type CheckedEventIds =
+    | { ids: Id[]; refusal?: undefined; needsReview?: undefined }
+    | { ids?: undefined; refusal: string; needsReview?: undefined }
+    | { ids?: undefined; refusal?: undefined; needsReview: string };
 
 /**
  * The ids of an upload's event list that exist, once checked: the list is a list of ids, and every event DHIS2 returns
  * was asked for and is in one of `orgUnits` (the upload's tree) and of the given program. An unreadable answer is an
- * error, never "none exist". Nothing is deleted here: the caller deletes the returned ids only, after all its lists are
- * checked.
+ * error, never "none exist". An unusable list, and an empty one when `emptyListNeedsReview`, need review (owner decision
+ * M3). Nothing is deleted here: the caller deletes the returned ids only, after all its lists are checked.
  */
 export function getCheckedEventIds(
     listFileId: Id,
     programId: Id,
     orgUnits: Id[],
-    repositories: { glassDocumentsRepository: GlassDocumentsRepository; trackerRepository: TrackerRepository }
+    repositories: { glassDocumentsRepository: GlassDocumentsRepository; trackerRepository: TrackerRepository },
+    emptyListNeedsReview: boolean
 ): FutureData<CheckedEventIds> {
     return repositories.glassDocumentsRepository
         .download(listFileId)
         .flatMap(blob => getStringFromFileBlob(blob))
         .flatMap((text): FutureData<CheckedEventIds> => {
-            const requested = parseIdList(text);
-            if (!requested) return Future.success({ refusal: "its id list is not a list of ids" });
+            const savedList = parseSavedIdList(text);
+            if (savedList.kind === "unusable") return Future.success({ needsReview: savedList.reason });
+            if (savedList.kind === "empty") {
+                return Future.success(emptyListNeedsReview ? { needsReview: "the saved list is empty" } : { ids: [] });
+            }
+            const requested = savedList.ids;
 
             return repositories.trackerRepository.getExistingEvents(requested, programId).map(found => {
                 const refusal = getOutOfScopeRefusal(
