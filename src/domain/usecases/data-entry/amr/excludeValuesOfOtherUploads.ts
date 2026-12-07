@@ -19,7 +19,7 @@ const SAMPLE_FILE_TYPES = [MODULE_NAMES.AMR, MODULE_NAMES.AMR_INDIVIDUAL].map(na
 const dataSetOf = (fileType: string) =>
     SAMPLE_FILE_TYPES.includes(fileType.toUpperCase()) ? "SAMPLE" : fileType.toUpperCase();
 
-const cellKey = (value: DataValue) =>
+export const cellKey = (value: DataValue) =>
     [value.orgUnit, value.period, value.dataElement, value.categoryOptionCombo, value.attributeOptionCombo].join("|");
 
 /**

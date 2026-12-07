@@ -31,6 +31,7 @@ import { useHistory } from "react-router-dom";
 import { Maybe } from "../../../utils/ts-utils";
 import { Id } from "../../../domain/entities/Ref";
 import { useGlassModule } from "../../hooks/useGlassModule";
+import { toUserMessage, withUserReason } from "../../utils/userMessage";
 import { useWarnBeforeLeaving } from "../../hooks/useWarnBeforeLeaving";
 import { DatasetOptions, useBatchedDataSubmissions } from "./useBatchedDataSubmissions";
 
@@ -236,7 +237,7 @@ export const UploadFiles: React.FC<UploadFilesProps> = ({
                                         status: moduleName === "AMC" ? "IMPORTED" : "VALIDATED",
                                     })
                                     .run(goToChecks, error => {
-                                        snackbar.error(`${i18n.t("Failed to set upload status")}: ${error}`);
+                                        snackbar.error(withUserReason(i18n.t("Failed to set upload status"), error));
                                         goToChecks();
                                     });
                             else goToChecks();
@@ -246,7 +247,10 @@ export const UploadFiles: React.FC<UploadFilesProps> = ({
                             .saveImportSummaryErrorsOfFiles(params)
                             .run(setStatusAfterSave, error => {
                                 snackbar.error(
-                                    `${i18n.t("The list of errors found in the file could not be saved")}: ${error}`
+                                    withUserReason(
+                                        i18n.t("The list of errors found in the file could not be saved"),
+                                        error
+                                    )
                                 );
                                 setStatusAfterSave();
                             });
@@ -259,7 +263,17 @@ export const UploadFiles: React.FC<UploadFilesProps> = ({
                         status: "ERROR",
                         importCount: { ignored: 0, imported: 0, deleted: 0, updated: 0, total: 0 },
                         nonBlockingErrors: [],
-                        blockingErrors: [{ error: error, count: 1 }],
+                        blockingErrors: [
+                            {
+                                error: toUserMessage(
+                                    error,
+                                    i18n.t(
+                                        "The import could not be completed. Check the list of uploads before trying again, and contact the GLASS team if the problem continues."
+                                    )
+                                ),
+                                count: 1,
+                            },
+                        ],
                     });
                     setImportLoading(false);
                     changeStep(2);
@@ -298,7 +312,7 @@ export const UploadFiles: React.FC<UploadFilesProps> = ({
                                         status: moduleName === "AMC" ? "IMPORTED" : "VALIDATED",
                                     })
                                     .run(goToChecks, error => {
-                                        snackbar.error(`${i18n.t("Failed to set upload status")}: ${error}`);
+                                        snackbar.error(withUserReason(i18n.t("Failed to set upload status"), error));
                                         goToChecks();
                                     });
                         }
@@ -309,7 +323,17 @@ export const UploadFiles: React.FC<UploadFilesProps> = ({
                             status: "ERROR",
                             importCount: { ignored: 0, imported: 0, deleted: 0, updated: 0, total: 0 },
                             nonBlockingErrors: [],
-                            blockingErrors: [{ error: error, count: 1 }],
+                            blockingErrors: [
+                                {
+                                    error: toUserMessage(
+                                        error,
+                                        i18n.t(
+                                            "The import could not be completed. Check the list of uploads before trying again, and contact the GLASS team if the problem continues."
+                                        )
+                                    ),
+                                    count: 1,
+                                },
+                            ],
                         });
                         setImportLoading(false);
                         changeStep(2);
@@ -352,7 +376,7 @@ export const UploadFiles: React.FC<UploadFilesProps> = ({
                     returnToDatasetsTab();
                 },
                 error => {
-                    snackbar.error(`Error setting file to be uploaded asynchronously, error : ${error} `);
+                    snackbar.error(withUserReason(i18n.t("Error setting file to be uploaded asynchronously"), error));
                     console.error(error);
                     setImportLoading(false);
                 }
@@ -364,9 +388,12 @@ export const UploadFiles: React.FC<UploadFilesProps> = ({
     const showLinkFilesError = useCallback(
         (error: string) => {
             snackbar.error(
-                `Error updating ${moduleProperties.get(moduleName)?.secondaryUploadLabel} file with ${
-                    moduleProperties.get(moduleName)?.primaryUploadLabel
-                } file, error : ${error} `
+                withUserReason(
+                    `Error updating ${moduleProperties.get(moduleName)?.secondaryUploadLabel} file with ${
+                        moduleProperties.get(moduleName)?.primaryUploadLabel
+                    } file`,
+                    error
+                )
             );
             console.error(error);
             setImportLoading(false);

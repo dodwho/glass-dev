@@ -12,11 +12,14 @@ import { glassColors, palette } from "../../pages/app/themes/dhis2.theme";
 interface ImportSummaryErrorsDialogProps {
     importSummaryErrorsToShow: ImportSummaryErrors | null;
     onClose: (event: React.MouseEvent<HTMLButtonElement, MouseEvent>) => void;
+    /** A line shown above the errors, for an upload whose data the user needs to know about. */
+    notice?: string;
 }
 
 export const ImportSummaryErrorsDialog: React.FC<ImportSummaryErrorsDialogProps> = ({
     importSummaryErrorsToShow,
     onClose,
+    notice,
 }) => {
     return (
         <ConfirmationDialog
@@ -34,6 +37,7 @@ export const ImportSummaryErrorsDialog: React.FC<ImportSummaryErrorsDialogProps>
             disableEnforceFocus
         >
             <StyledDialogContent>
+                {notice ? <Typography gutterBottom>{notice}</Typography> : null}
                 {!importSummaryErrorsToShow?.blockingErrors?.length &&
                 !importSummaryErrorsToShow?.nonBlockingErrors?.length ? (
                     <Typography>{i18n.t("Data imported without errors")}</Typography>

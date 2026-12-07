@@ -61,7 +61,11 @@ export class ImportSampleFile {
                 const yearErrors = checkYear(risDataItems, year);
                 const countryErrors = checkCountry(risDataItems, countryCode);
                 const duplicateRowErrors = checkDuplicateRowsSAMPLE(risDataItems);
-                const wholeNumberErrors = checkWholeNumbers(risDataItems, [...SAMPLE_COUNT_COLUMNS]);
+                const wholeNumberErrors = checkWholeNumbers(
+                    risDataItems,
+                    [...SAMPLE_COUNT_COLUMNS],
+                    [...SAMPLE_COUNT_COLUMNS]
+                );
 
                 const { dataValues, categoryOptionErrors: blockingCategoryOptionErrors } = mapSampleDataToDataValues(
                     risDataItems,

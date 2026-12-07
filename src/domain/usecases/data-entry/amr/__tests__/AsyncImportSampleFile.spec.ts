@@ -104,8 +104,8 @@ function importRows(rows: SampleData[], stored: DataValue[] = []) {
 }
 
 describe("AsyncImportSampleFile", () => {
-    it("writes exactly the values of the shared mapping, a blank count included", async () => {
-        const rows = [row(), row({ GENDER: "M", NUMINFECTED: null as unknown as number })];
+    it("writes exactly the values of the shared mapping, a reported zero included", async () => {
+        const rows = [row(), row({ GENDER: "M", NUMINFECTED: 0, NUMSAMPLEDPATIENTS: 0 })];
         const { sent, summaries } = importRows(rows);
         await summaries;
         const expected = mapSampleDataToDataValues(rows, {
@@ -116,6 +116,22 @@ describe("AsyncImportSampleFile", () => {
         }).dataValues;
         expect(sent).toEqual(expected);
     });
+
+    it.each(["NUMINFECTED", "NUMSAMPLEDPATIENTS"] as const)(
+        "blocks a missing %s before any write, and says it is required",
+        async column => {
+            const { sent, summaries } = importRows([row(), row({ GENDER: "M", line: 3, [column]: null })]);
+            const [summary] = await summaries;
+            expect(sent).toEqual([]);
+            expect(summary?.blockingErrors).toEqual([
+                {
+                    error: `${column} is required and is blank or missing. Enter a whole number 0 or higher (0 if none)`,
+                    count: 1,
+                    lines: [3],
+                },
+            ]);
+        }
+    );
 
     it("blocks a row whose options match no combination, with its line number", async () => {
         const { sent, summaries } = importRows([row(), row({ GENDER: "X" })]);

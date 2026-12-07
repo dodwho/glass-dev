@@ -91,6 +91,12 @@ describe("mapSampleDataToDataValues", () => {
         expect(dataValues.map(dataValue => dataValue.value)).toEqual([""]);
     });
 
+    it("keeps a missing (null) count empty but a real zero as 0", () => {
+        const value = (NUMSAMPLEDPATIENTS: number | null) =>
+            mapSampleDataToDataValues([{ ...row, NUMSAMPLEDPATIENTS }], sampleMetadata).dataValues[0]?.value;
+        expect([value(null), value(0)]).toEqual(["", "0"]);
+    });
+
     it("writes a count as text", () => {
         const { dataValues } = mapSampleDataToDataValues([{ ...row, NUMSAMPLEDPATIENTS: 12 }], sampleMetadata);
         expect(dataValues.map(dataValue => dataValue.value)).toEqual(["12"]);

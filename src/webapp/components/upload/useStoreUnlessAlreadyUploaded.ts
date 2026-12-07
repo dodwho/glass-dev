@@ -59,6 +59,11 @@ export function useStoreUnlessAlreadyUploaded(props: {
                                       'Only one file can be uploaded per country and year for {{moduleName}}, and a file was already uploaded for {{period}} on {{date}} ("{{fileName}}", {{rows}} rows). To upload a different file, delete the earlier upload first.',
                                       { ...details, moduleName }
                                   )
+                                : existingUpload.status === "IMPORTED" && moduleName !== "AMC"
+                                ? i18n.t(
+                                      'This file was already uploaded for {{period}} on {{date}} ("{{fileName}}", {{rows}} rows) and was imported with errors, so some of its data may already be in GLASS. Uploading it again would count the same data twice. To replace it, delete the earlier upload first.',
+                                      details
+                                  )
                                 : i18n.t(
                                       'This file was already uploaded for {{period}} on {{date}} ("{{fileName}}", {{rows}} rows) and its data is already in GLASS or waiting to be imported. Uploading it again would count the same data twice. To replace it, delete the earlier upload first.',
                                       details

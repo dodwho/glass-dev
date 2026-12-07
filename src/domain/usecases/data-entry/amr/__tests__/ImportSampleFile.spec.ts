@@ -125,6 +125,95 @@ describe("ImportSampleFile", () => {
         ]);
     });
 
+    it("sends a real zero as 0 for both counts and for each alone, and sends positive counts unchanged", async () => {
+        const sent = async (counts: Partial<SampleData>) => {
+            const { run, save } = setup([sampleRow(counts)]);
+            const summary = await run();
+            expect(summary.blockingErrors).toEqual([]);
+            return save.mock.calls[0]?.[0].map(({ dataElement, value }) => [dataElement, value]);
+        };
+
+        expect(await sent({ NUMINFECTED: 0, NUMSAMPLEDPATIENTS: 0 })).toEqual([
+            ["de-sampled", "0"],
+            ["de-infected", "0"],
+        ]);
+        expect(await sent({ NUMINFECTED: 0, NUMSAMPLEDPATIENTS: 5 })).toEqual([
+            ["de-sampled", "5"],
+            ["de-infected", "0"],
+        ]);
+        expect(await sent({ NUMINFECTED: 3, NUMSAMPLEDPATIENTS: 0 })).toEqual([
+            ["de-sampled", "0"],
+            ["de-infected", "3"],
+        ]);
+        expect(await sent({ NUMINFECTED: 12, NUMSAMPLEDPATIENTS: 1567 })).toEqual([
+            ["de-sampled", "1567"],
+            ["de-infected", "12"],
+        ]);
+    });
+
+    // The reader gives null for a blank, whitespace-only or absent cell; undefined is covered in case another reader is used.
+    describe.each([
+        ["NUMSAMPLEDPATIENTS", "null (blank, whitespace-only or absent column)", null],
+        ["NUMSAMPLEDPATIENTS", "undefined", undefined],
+        ["NUMINFECTED", "null (blank, whitespace-only or absent column)", null],
+        ["NUMINFECTED", "undefined", undefined],
+    ])("a missing %s read as %s", (column, _representation, missing) => {
+        it("is required: it blocks the import with its line and writes nothing", async () => {
+            const { run, save } = setup([sampleRow({ line: 7, [column]: missing } as Partial<SampleData>)]);
+
+            const summary = await run();
+
+            expect(save).not.toHaveBeenCalled();
+            expect(summary.status).toBe("ERROR");
+            expect(summary.blockingErrors).toEqual([
+                {
+                    error: `${column} is required and is blank or missing. Enter a whole number 0 or higher (0 if none)`,
+                    count: 1,
+                    lines: [7],
+                },
+            ]);
+        });
+
+        it("is told apart from a reported 0, which is accepted", async () => {
+            const { run, save } = setup([sampleRow({ [column]: 0 } as Partial<SampleData>)]);
+
+            const summary = await run();
+
+            expect(summary.blockingErrors).toEqual([]);
+            expect(save).toHaveBeenCalledTimes(1);
+        });
+    });
+
+    it("blocks the whole file, writing nothing, when one row among valid rows is missing a count", async () => {
+        const { run, save } = setup([
+            sampleRow(),
+            sampleRow({ GENDER: "M", NUMINFECTED: null, line: 3 }),
+            sampleRow({ AGEGROUP: "35-44", NUMSAMPLEDPATIENTS: null, line: 4 }),
+        ]);
+
+        const summary = await run();
+
+        expect(save).not.toHaveBeenCalled();
+        expect(summary.blockingErrors.map(({ error, lines }) => [error.split(" ")[0], lines])).toEqual(
+            expect.arrayContaining([
+                ["NUMINFECTED", [3]],
+                ["NUMSAMPLEDPATIENTS", [4]],
+            ])
+        );
+    });
+
+    it("keeps an invalid count's own message, not the missing-count message", async () => {
+        const { run, save } = setup([sampleRow({ NUMINFECTED: 2.5, NUMSAMPLEDPATIENTS: -1 })]);
+
+        const summary = await run();
+
+        expect(save).not.toHaveBeenCalled();
+        expect(summary.blockingErrors.map(e => e.error)).toEqual([
+            "NUMINFECTED must be a whole number 0 or higher, such as 0, 25 or 1,234",
+            "NUMSAMPLEDPATIENTS must be a whole number 0 or higher, such as 0, 25 or 1,234",
+        ]);
+    });
+
     it("blocks a count that is not a whole number 0 or higher, before saving anything", async () => {
         const { run, save } = setup([sampleRow({ NUMSAMPLEDPATIENTS: NaN, line: 5 })]); // lines 3 and 4 are blank
 
@@ -176,6 +265,15 @@ describe("ImportSampleFile", () => {
                 lines: [2, 4],
             },
         ]);
+    });
+
+    it("deletes a file with missing counts without running the consistency checks", async () => {
+        const { run, save } = setup([sampleRow({ NUMINFECTED: null, NUMSAMPLEDPATIENTS: null })]);
+
+        const summary = await run("DELETE");
+
+        expect(save).toHaveBeenCalledWith(expect.any(Array), "DELETE", false);
+        expect(summary.blockingErrors).toEqual([]);
     });
 
     it("deletes without running the consistency checks", async () => {

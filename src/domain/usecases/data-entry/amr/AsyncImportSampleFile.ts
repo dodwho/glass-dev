@@ -79,7 +79,11 @@ export class AsyncImportSampleFile {
                 const yearErrors = checkYear(risDataItems, period);
                 const countryErrors = checkCountry(risDataItems, countryCode);
                 const duplicateRowErrors = checkDuplicateRowsSAMPLE(risDataItems);
-                const wholeNumberErrors = checkWholeNumbers(risDataItems, [...SAMPLE_COUNT_COLUMNS]);
+                const wholeNumberErrors = checkWholeNumbers(
+                    risDataItems,
+                    [...SAMPLE_COUNT_COLUMNS],
+                    [...SAMPLE_COUNT_COLUMNS]
+                );
 
                 // The same mapping as the app's import, delete and the orphans check (mapAMRAggFileToDataValues).
                 const { dataValues, categoryOptionErrors } = mapSampleDataToDataValues(risDataItems, {

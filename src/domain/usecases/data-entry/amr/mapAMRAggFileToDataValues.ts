@@ -81,7 +81,7 @@ export function mapSampleDataToDataValues(rows: SampleData[], metadata: AMRAggFi
     return mapRowsToDataValues(
         rows,
         metadata,
-        (row, code) => row[code as keyof SampleData].toString(),
+        (row, code) => String(row[code as keyof SampleData]),
         (row, code) => row[code as keyof SampleData]?.toString() || ""
     );
 }

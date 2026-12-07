@@ -17,6 +17,7 @@ import { moduleProperties } from "../domain/utils/ModuleProperties";
 import { GlassDocumentsRepository } from "../domain/repositories/GlassDocumentsRepository";
 import { GlassDocumentsDefaultRepository } from "../data/repositories/GlassDocumentsDefaultRepository";
 import { ImportSummary } from "../domain/entities/data-entry/ImportSummary";
+import { deletePrimaryAndSecondaryFiles } from "../domain/usecases/data-entry/amr/deleteAmrPairSampleFirst";
 import { RISDataCSVDefaultRepository } from "../data/repositories/data-entry/RISDataCSVDefaultRepository";
 import { RISIndividualFungalDataCSVDefaultRepository } from "../data/repositories/data-entry/RISIndividualFungalDataCSVDefaultRepository";
 import { SampleDataCSVDeafultRepository } from "../data/repositories/data-entry/SampleDataCSVDeafultRepository";
@@ -602,27 +603,33 @@ function deleteDatasetValuesOrEvents(
     deleteSecondaryFileSummary: ImportSummary | undefined;
 }> {
     const isDryRunReq = !!moduleProperties.get(currentModule.name)?.isDryRunReq;
-    return Future.joinObj({
-        deletePrimaryFileSummary: primaryFileToDelete
+    const deletePrimary = (): FutureData<ImportSummary | undefined> =>
+        primaryFileToDelete
             ? deleteDatasetValuesOrEventsFromPrimaryUploaded(
                   currentModule,
                   primaryFileToDelete,
                   primaryArrayBuffer,
                   repositories
               )
-            : Future.success(undefined),
-        deleteSecondaryFileSummary:
-            secondaryArrayBuffer &&
-            secondaryFileToDelete &&
-            secondaryUploadMayHoldValues(secondaryFileToDelete.status, isDryRunReq)
-                ? deleteDatasetValuesOrEventsFromSecondaryUploaded(
-                      currentModule,
-                      secondaryFileToDelete,
-                      secondaryArrayBuffer,
-                      repositories
-                  )
-                : Future.success(undefined),
-    });
+            : Future.success(undefined);
+    const deleteSecondary = (): FutureData<ImportSummary | undefined> =>
+        secondaryArrayBuffer &&
+        secondaryFileToDelete &&
+        secondaryUploadMayHoldValues(secondaryFileToDelete.status, isDryRunReq)
+            ? deleteDatasetValuesOrEventsFromSecondaryUploaded(
+                  currentModule,
+                  secondaryFileToDelete,
+                  secondaryArrayBuffer,
+                  repositories
+              )
+            : Future.success(undefined);
+
+    // An AMR RIS file and its SAMPLE file: SAMPLE first, so that a refused SAMPLE delete leaves the RIS values too.
+    return deletePrimaryAndSecondaryFiles(
+        !!moduleProperties.get(currentModule.name)?.isSecondaryRelated,
+        deleteSecondary,
+        deletePrimary
+    );
 }
 
 type DeletionRepositories = {

@@ -19,6 +19,7 @@ import { SupportButtons } from "./SupportButtons";
 import { moduleProperties } from "../../../domain/utils/ModuleProperties";
 import { useSnackbar } from "@eyeseetea/d2-ui-components";
 import { csvTextCell } from "../../utils/csv";
+import { userSafeDetail, withUserReason } from "../../utils/userMessage";
 import { useWarnBeforeLeaving } from "../../hooks/useWarnBeforeLeaving";
 import {
     FailedImport,
@@ -76,7 +77,7 @@ export const ConsistencyChecks: React.FC<ConsistencyChecksProps> = ({
     const hasFileTabs = !!moduleProps?.isSecondaryFileApplicable && !moduleProps?.isSingleFileTypePerSubmission;
 
     const showErrorListNotSaved = (error: string) =>
-        snackbar.error(`${i18n.t("The list of errors found in the file could not be saved")}: ${error}`);
+        snackbar.error(withUserReason(i18n.t("The list of errors found in the file could not be saved"), error));
 
     const downloadErrorsClick = useCallback(() => {
         const csvContent = [
@@ -124,7 +125,7 @@ export const ConsistencyChecks: React.FC<ConsistencyChecksProps> = ({
                                     setImportLoading(false);
                                 },
                                 error => {
-                                    snackbar.error(`${i18n.t("Failed to set upload status")}: ${error}`);
+                                    snackbar.error(withUserReason(i18n.t("Failed to set upload status"), error));
                                     setImportLoading(false);
                                 }
                             );
@@ -134,7 +135,7 @@ export const ConsistencyChecks: React.FC<ConsistencyChecksProps> = ({
                     }
                 },
                 error => {
-                    snackbar.error(`${i18n.t("Failed to set upload status")}: ${error}`);
+                    snackbar.error(withUserReason(i18n.t("Failed to set upload status"), error));
                     setImportLoading(false);
                 }
             );
@@ -221,7 +222,8 @@ export const ConsistencyChecks: React.FC<ConsistencyChecksProps> = ({
                                     })
                                     .run(
                                         () => {},
-                                        error => snackbar.error(`${i18n.t("Failed to set upload status")}: ${error}`)
+                                        error =>
+                                            snackbar.error(withUserReason(i18n.t("Failed to set upload status"), error))
                                     );
                             } else {
                                 snackbar.error(i18n.t("Failed to calculate consumption data"));
@@ -234,7 +236,8 @@ export const ConsistencyChecks: React.FC<ConsistencyChecksProps> = ({
                                     })
                                     .run(
                                         () => {},
-                                        error => snackbar.error(`${i18n.t("Failed to set upload status")}: ${error}`)
+                                        error =>
+                                            snackbar.error(withUserReason(i18n.t("Failed to set upload status"), error))
                                     );
                             }
                             console.debug(importSummary);
@@ -242,7 +245,7 @@ export const ConsistencyChecks: React.FC<ConsistencyChecksProps> = ({
                             setIsRunningCalculation(false);
                         },
                         error => {
-                            snackbar.error(`Failed to calculate consumption data: ${error}`);
+                            snackbar.error(withUserReason(i18n.t("Failed to calculate consumption data"), error));
                             setImportLoading(false);
                             setIsRunningCalculation(false);
                             console.error(error);
@@ -257,7 +260,8 @@ export const ConsistencyChecks: React.FC<ConsistencyChecksProps> = ({
                                 })
                                 .run(
                                     () => {},
-                                    error => snackbar.error(`${i18n.t("Failed to set upload status")}: ${error}`)
+                                    error =>
+                                        snackbar.error(withUserReason(i18n.t("Failed to set upload status"), error))
                                 );
                         }
                     );
@@ -281,7 +285,8 @@ export const ConsistencyChecks: React.FC<ConsistencyChecksProps> = ({
                                     })
                                     .run(
                                         () => {},
-                                        error => snackbar.error(`${i18n.t("Failed to set upload status")}: ${error}`)
+                                        error =>
+                                            snackbar.error(withUserReason(i18n.t("Failed to set upload status"), error))
                                     );
                             } else {
                                 snackbar.error(i18n.t("Failed to calculate consumption data"));
@@ -294,7 +299,8 @@ export const ConsistencyChecks: React.FC<ConsistencyChecksProps> = ({
                                     })
                                     .run(
                                         () => {},
-                                        error => snackbar.error(`${i18n.t("Failed to set upload status")}: ${error}`)
+                                        error =>
+                                            snackbar.error(withUserReason(i18n.t("Failed to set upload status"), error))
                                     );
                             }
                             console.debug(importSummary);
@@ -302,7 +308,7 @@ export const ConsistencyChecks: React.FC<ConsistencyChecksProps> = ({
                             setIsRunningCalculation(false);
                         },
                         error => {
-                            snackbar.error(`Failed to calculate consumption data: ${error}`);
+                            snackbar.error(withUserReason(i18n.t("Failed to calculate consumption data"), error));
                             setImportLoading(false);
                             setIsRunningCalculation(false);
                             console.error(error);
@@ -317,7 +323,8 @@ export const ConsistencyChecks: React.FC<ConsistencyChecksProps> = ({
                                 })
                                 .run(
                                     () => {},
-                                    error => snackbar.error(`${i18n.t("Failed to set upload status")}: ${error}`)
+                                    error =>
+                                        snackbar.error(withUserReason(i18n.t("Failed to set upload status"), error))
                                 );
                         }
                     );
@@ -339,12 +346,14 @@ export const ConsistencyChecks: React.FC<ConsistencyChecksProps> = ({
                   "The import stopped and some data may have been saved. Delete this upload in the list of uploads, then upload the files again."
               )
             : i18n.t("The import could not start, so nothing was saved. Please upload the files again.");
+        // Raw HTTP or JavaScript text is kept for the console, not shown
+        const reason = userSafeDetail(error);
 
         setPrimaryFileImportSummary({
             status: "ERROR",
             importCount: { ignored: 0, imported: 0, deleted: 0, updated: 0, total: 0 },
             nonBlockingErrors: [],
-            blockingErrors: [{ error: `${message} (${error})`, count: 1 }],
+            blockingErrors: [{ error: reason ? `${message} (${reason})` : message, count: 1 }],
         });
 
         setImportLoading(false);
@@ -508,7 +517,7 @@ export const ConsistencyChecks: React.FC<ConsistencyChecksProps> = ({
                                 setImportLoading(false);
                             },
                             error => {
-                                snackbar.error(`${i18n.t("Failed to set upload status")}: ${error}`);
+                                snackbar.error(withUserReason(i18n.t("Failed to set upload status"), error));
                                 setImportLoading(false);
                             }
                         );

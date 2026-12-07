@@ -180,6 +180,34 @@ describe("AMR aggregate file checks", () => {
             const rows = [risRow({ RESISTANT: null as unknown as number })];
             expect(checkWholeNumbers(rows, [...columns])).toEqual([]);
         });
+
+        it("reports a blank cell (null or undefined) of a required column as missing, and a zero as fine", () => {
+            const rows = onLines(
+                [
+                    risRow({ RESISTANT: null as unknown as number }),
+                    risRow({ RESISTANT: 0 }),
+                    risRow({ SUSCEPTIBLE: undefined as unknown as number }),
+                ],
+                [2, 3, 4]
+            );
+            expect(checkWholeNumbers(rows, [...columns], ["RESISTANT", "SUSCEPTIBLE"])).toEqual([
+                {
+                    error: "RESISTANT is required and is blank or missing. Enter a whole number 0 or higher (0 if none)",
+                    count: 1,
+                    lines: [2],
+                },
+                {
+                    error: "SUSCEPTIBLE is required and is blank or missing. Enter a whole number 0 or higher (0 if none)",
+                    count: 1,
+                    lines: [4],
+                },
+            ]);
+        });
+
+        it("leaves a blank cell of a column that is not required alone", () => {
+            const rows = [risRow({ RESISTANT: null as unknown as number })];
+            expect(checkWholeNumbers(rows, [...columns], ["SUSCEPTIBLE"])).toEqual([]);
+        });
     });
 
     describe("duplicate rows", () => {

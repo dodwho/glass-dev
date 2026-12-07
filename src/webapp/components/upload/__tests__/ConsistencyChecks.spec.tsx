@@ -458,6 +458,24 @@ describe("ConsistencyChecks (AMR - Individual SAMPLE file)", () => {
         await waitFor(() => expect(screen.getByText("Validation rule 'R1' violated")).toBeTruthy());
     });
 
+    // A failed call can end in raw HTTP or JavaScript text; the user is told what to do, never shown that text.
+    it.each([
+        ["an HTTP error", "Request failed with status code 500"],
+        ["a browser network error", "TypeError: Failed to fetch"],
+        ["a stack trace", "TypeError: x is not a function\n    at importValues (webpack-internal:///./src/a.ts:12:5)"],
+    ])("does not show %s to the user when the import fails", async (_name, rawError) => {
+        const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+        renderStep({ dryRunSummary: summary(), realImport: Future.error<string, ImportSummary>(rawError) });
+
+        await userEvent.click(screen.getByRole("button", { name: /continue/i }));
+
+        await waitFor(() => expect(screen.getByText(/some data may have been saved/)).toBeTruthy());
+        expect(document.body.textContent).not.toMatch(/status code 500|Failed to fetch|TypeError|webpack|\bat \w+/);
+        // The raw text is kept for the developer console
+        expect(consoleError.mock.calls.flat().join(" ")).toContain(rawError);
+        consoleError.mockRestore();
+    });
+
     it("removes what the SAMPLE import wrote, keeps the upload IMPORTED and says so when the import fails", async () => {
         const { continueButton, deleteSecondaryFile, changeStep, events } = renderStep({
             dryRunSummary: summary(),

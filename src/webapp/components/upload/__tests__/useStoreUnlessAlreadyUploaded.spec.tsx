@@ -128,6 +128,26 @@ describe("useStoreUnlessAlreadyUploaded: same file after a started import (B-15)
         expect(storeFile).not.toHaveBeenCalled();
     });
 
+    // IMPORTED outside AMC means DHIS2 saved the file with errors: the file stays blocked, and the message says why.
+    it("refuses the same file while the earlier upload is IMPORTED, and says it was imported with errors", async () => {
+        const { storeFile, setIsLoading } = check(Future.success([upload({ status: "IMPORTED" })]));
+
+        await waitFor(() => expect(snackbar.error).toHaveBeenCalledTimes(1));
+        const message: string = snackbar.error.mock.calls[0]?.[0];
+        expect(message).toContain("imported with errors");
+        expect(message).toContain("some of its data may already be in GLASS");
+        expect(message).toContain("delete the earlier upload first");
+        expect(storeFile).not.toHaveBeenCalled();
+        expect(setIsLoading).toHaveBeenCalledWith(false);
+    });
+
+    it("stores the file again once the IMPORTED upload's data was deleted", async () => {
+        const { storeFile } = check(Future.success([upload({ status: "IMPORTED", eventListDataDeleted: true })]));
+
+        await waitFor(() => expect(storeFile).toHaveBeenCalledTimes(1));
+        expect(snackbar.error).not.toHaveBeenCalled();
+    });
+
     it("fails closed: if the uploads cannot be read, the file is not stored", async () => {
         vi.spyOn(console, "error").mockImplementation(() => {});
         const { storeFile, setIsLoading } = check(Future.error("network down"));

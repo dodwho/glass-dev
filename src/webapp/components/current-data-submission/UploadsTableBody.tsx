@@ -45,6 +45,11 @@ import {
 import { GlassUploads, secondaryUploadMayHoldValues } from "../../../domain/entities/GlassUploads";
 import { GlassAsyncUpload } from "../../../domain/entities/GlassAsyncUploads";
 import { UploadDeleted } from "../../../domain/usecases/DeleteDocumentInfoByUploadIdUseCase";
+import { GlassAsyncDeletionStatus } from "../../../domain/entities/GlassAsyncDeletions";
+import { getUploadDisplayState, getUploadStatusNotice, getUploadStatusText } from "./uploadStatusDisplay";
+import { deleteAmrPairSampleFirst } from "../../../domain/usecases/data-entry/amr/deleteAmrPairSampleFirst";
+import { sampleDeleteRefusalKind } from "../../../domain/usecases/data-entry/amr/preflightSampleDelete";
+import { ImportSummary } from "../../../domain/entities/data-entry/ImportSummary";
 
 export interface UploadsTableBodyProps {
     rows?: UploadsDataItem[];
@@ -55,6 +60,25 @@ export interface UploadsTableBodyProps {
     showComplete?: boolean;
     setIsDatasetMarkAsCompleted?: React.Dispatch<React.SetStateAction<boolean>>;
     setRefetchStatus?: React.Dispatch<React.SetStateAction<DataSubmissionStatusTypes | undefined>>;
+}
+
+// What a country user is told when a delete returned an ERROR. A SAMPLE delete that was refused on purpose (the stored
+// values differ from the file, or could not be read) gets a fixed message and never the details, which stay in the logs.
+function deleteErrorMessage(sampleSummary: ImportSummary | undefined): string {
+    switch (sampleDeleteRefusalKind(sampleSummary)) {
+        case "changed-values":
+            return i18n.t(
+                "GLASS did not delete this upload because the data currently stored in GLASS differ from the uploaded file. Nothing was deleted. Please contact the GLASS team so the differences can be reviewed safely."
+            );
+        case "unreadable":
+            return i18n.t(
+                "GLASS did not delete this upload because it could not check the data currently stored in GLASS. Nothing was deleted. Please try again later; if this keeps happening, please contact the GLASS team."
+            );
+        default:
+            return i18n.t(
+                "An Error occured deleting the data, exiting. Please try again or contact your administrator."
+            );
+    }
 }
 
 export const UploadsTableBody: React.FC<UploadsTableBodyProps> = ({
@@ -80,6 +104,7 @@ export const UploadsTableBody: React.FC<UploadsTableBodyProps> = ({
     const [rowToDelete, setRowToDelete] = useState<UploadsDataItem>();
     const [deleteReason, setDeleteReason] = useState("");
     const [rowToComplete, setRowToComplete] = useState<UploadsDataItem>();
+    const [rowOpened, setRowOpened] = useState<UploadsDataItem>();
 
     const { currentPeriod } = useCurrentPeriodContext();
 
@@ -169,6 +194,19 @@ export const UploadsTableBody: React.FC<UploadsTableBodyProps> = ({
         [asyncDeletionsState.kind, currentModuleAccess.moduleName, rows]
     );
 
+    /** Where the upload's deletion is in the queue: DELETING if any of its files is being deleted. */
+    const getQueuedDeletionStatus = useCallback(
+        (uploadDataItem: UploadsDataItem): GlassAsyncDeletionStatus | undefined => {
+            if (asyncDeletionsState.kind !== "loaded") return undefined;
+
+            const ids = getPrimaryAndSecondaryUploadIdsByUploadDataItem(uploadDataItem);
+            const queued = asyncDeletionsState.data.filter(({ uploadId }) => ids.includes(uploadId));
+            if (queued.some(({ status }) => status === "DELETING")) return "DELETING";
+            return queued.length > 0 ? "PENDING" : undefined;
+        },
+        [asyncDeletionsState, getPrimaryAndSecondaryUploadIdsByUploadDataItem]
+    );
+
     const isSetToBeUploadedAsync = useCallback(
         (uploadDataItem: UploadsDataItem): boolean => {
             return (
@@ -190,6 +228,18 @@ export const UploadsTableBody: React.FC<UploadsTableBodyProps> = ({
         },
         [asyncUploads]
     );
+
+    const getDisplayState = (uploadDataItem: UploadsDataItem) =>
+        getUploadDisplayState(uploadDataItem, {
+            moduleName: currentModuleAccess.moduleName,
+            waitingToImport: isSetToBeUploadedAsync(uploadDataItem),
+            importing: isCurrentlyBeingUploadedAsync(uploadDataItem),
+            deletion: getQueuedDeletionStatus(uploadDataItem),
+            deleteFailed: hasErrorAsyncDeleting(uploadDataItem),
+        });
+
+    const getStatusText = (uploadDataItem: UploadsDataItem) =>
+        getUploadStatusText(getDisplayState(uploadDataItem), uploadDataItem.status);
 
     const isInUploadedAsync = useCallback(
         (uploadDataItem: UploadsDataItem): boolean => {
@@ -247,14 +297,9 @@ export const UploadsTableBody: React.FC<UploadsTableBodyProps> = ({
                 }).run(
                     ({ primaryArrayBuffer, secondaryArrayBuffer }) => {
                         if (primaryFileToDelete && primaryArrayBuffer) {
-                            Future.joinObj({
-                                deletePrimaryFileSummary: compositionRoot.fileSubmission.deletePrimaryFile(
-                                    currentModule.data,
-                                    primaryFileToDelete,
-                                    primaryArrayBuffer,
-                                    false
-                                ),
-                                deleteSecondaryFileSummary:
+                            // The SAMPLE delete goes first: if it refuses, the RIS delete is never started.
+                            deleteAmrPairSampleFirst(
+                                () =>
                                     secondaryFileToDelete &&
                                     secondaryArrayBuffer &&
                                     secondaryUploadMayHoldValues(secondaryFileToDelete.status, isDryRunReq)
@@ -265,15 +310,20 @@ export const UploadsTableBody: React.FC<UploadsTableBodyProps> = ({
                                               false
                                           )
                                         : Future.success(undefined),
-                            }).run(
+                                () =>
+                                    compositionRoot.fileSubmission.deletePrimaryFile(
+                                        currentModule.data,
+                                        primaryFileToDelete,
+                                        primaryArrayBuffer,
+                                        false
+                                    )
+                            ).run(
                                 ({ deletePrimaryFileSummary, deleteSecondaryFileSummary }) => {
                                     if (
                                         deletePrimaryFileSummary?.status === "ERROR" ||
                                         deleteSecondaryFileSummary?.status === "ERROR"
                                     ) {
-                                        snackbar.error(
-                                            "An Error occured deleting the data, exiting. Please try again or contact your administrator."
-                                        );
+                                        snackbar.error(deleteErrorMessage(deleteSecondaryFileSummary));
                                         setLoading(false);
                                         return;
                                     }
@@ -387,9 +437,7 @@ export const UploadsTableBody: React.FC<UploadsTableBodyProps> = ({
                                 .run(
                                     deleteSecondaryFileSummary => {
                                         if (deleteSecondaryFileSummary?.status === "ERROR") {
-                                            snackbar.error(
-                                                "An Error occured deleting the data, exiting. Please try again or contact your administrator."
-                                            );
+                                            snackbar.error(deleteErrorMessage(deleteSecondaryFileSummary));
                                             setLoading(false);
                                             return;
                                         }
@@ -734,6 +782,7 @@ export const UploadsTableBody: React.FC<UploadsTableBodyProps> = ({
                                 <ImportSummaryErrorsDialog
                                     importSummaryErrorsToShow={importSummaryErrorsToShow}
                                     onClose={closeImportSummaryErrors}
+                                    notice={rowOpened && getUploadStatusNotice(getDisplayState(rowOpened))}
                                 />
                                 <ConfirmationDialog
                                     isOpen={completeOpen}
@@ -757,7 +806,13 @@ export const UploadsTableBody: React.FC<UploadsTableBodyProps> = ({
                         </TableCell>
                     </TableRow>
                     {rows.map((row: UploadsDataItem) => (
-                        <TableRow key={row.id} onClick={() => showImportSummaryErrors(row)}>
+                        <TableRow
+                            key={row.id}
+                            onClick={() => {
+                                setRowOpened(row);
+                                showImportSummaryErrors(row);
+                            }}
+                        >
                             <TableCell>{row.uploadDate ? dayjs(row.uploadDate).format("DD-MM-YYYY") : ""}</TableCell>
                             <TableCell>{row.uploadedBy ?? i18n.t("Not recorded")}</TableCell>
                             <TableCell>{row.period}</TableCell>
@@ -767,11 +822,7 @@ export const UploadsTableBody: React.FC<UploadsTableBodyProps> = ({
                                 <TableCell style={{ opacity: 0.5 }}>{row.batchId}</TableCell>
                             )}
                             <TableCell>
-                                {isSetToBeUploadedAsync(row)
-                                    ? i18n.t("MARKED TO BE UPLOADED")
-                                    : isCurrentlyBeingUploadedAsync(row)
-                                    ? i18n.t("UPLOADING ASYNC IN PROGRESS")
-                                    : i18n.t(row.status).toUpperCase()}
+                                <span title={getStatusText(row).description}>{getStatusText(row).label}</span>
                             </TableCell>
                             <TableCell style={{ opacity: 0.5 }}>
                                 {hasCurrentUserCaptureAccess ? (

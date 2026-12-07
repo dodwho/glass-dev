@@ -6,7 +6,8 @@ import OldMuiThemeProvider from "material-ui/styles/MuiThemeProvider";
 import muiThemeLegacy from "../../../pages/app/themes/dhis2-legacy.theme";
 import { Future } from "../../../../domain/entities/Future";
 import { GlassUploads, GlassUploadsStatus } from "../../../../domain/entities/GlassUploads";
-import { ImportSummary } from "../../../../domain/entities/data-entry/ImportSummary";
+import { getDefaultErrorImportSummary, ImportSummary } from "../../../../domain/entities/data-entry/ImportSummary";
+import { refusalErrors, unreadableErrors } from "../../../../domain/usecases/data-entry/amr/preflightSampleDelete";
 import { resetStatusWarning, UploadDeleted } from "../../../../domain/usecases/DeleteDocumentInfoByUploadIdUseCase";
 import { UploadsDataItem } from "../../../entities/uploads";
 import { AppContext, AppContextState } from "../../../contexts/app-context";
@@ -95,8 +96,30 @@ function renderList(options: {
     pauseDownload?: boolean;
     /** Upload id to the statusWarning its record delete returns (deleted, status not reset). */
     statusWarnings?: Record<string, string>;
+    /** What deleting the SAMPLE values returns, per call (the last one repeats); a refused delete is an ERROR. */
+    secondarySummaries?: ImportSummary[];
+    /** What deleting the RIS values returns (default: deleted). */
+    primarySummary?: ImportSummary;
 }) {
     const { moduleName, rows, failingRecordDelete, pauseDownload, statusWarnings = {} } = options;
+    const secondarySummaries = options.secondarySummaries ?? [deleted];
+    let secondaryCalls = 0;
+    // The order the two deletes actually ran in (a Future runs when it is forked, not when it is built).
+    const deleteOrder: string[] = [];
+    const deleteSecondaryFile = vi.fn(() =>
+        Future.fromComputation<string, ImportSummary>(resolve => {
+            deleteOrder.push("SAMPLE");
+            resolve(secondarySummaries[Math.min(secondaryCalls++, secondarySummaries.length - 1)] as ImportSummary);
+            return () => {};
+        })
+    );
+    const deletePrimaryFile = vi.fn(() =>
+        Future.fromComputation<string, ImportSummary>(resolve => {
+            deleteOrder.push("RIS");
+            resolve(options.primarySummary ?? deleted);
+            return () => {};
+        })
+    );
     let release: () => void = () => {};
     const deleteByUploadId = vi.fn((id: string) =>
         id === failingRecordDelete
@@ -127,8 +150,8 @@ function renderList(options: {
             deleteByUploadId,
         },
         fileSubmission: {
-            deletePrimaryFile: () => Future.success(deleted),
-            deleteSecondaryFile: () => Future.success(deleted),
+            deletePrimaryFile,
+            deleteSecondaryFile,
         },
     };
     const refreshUploads = vi.fn();
@@ -158,7 +181,15 @@ function renderList(options: {
             </AppContext.Provider>
         </OldMuiThemeProvider>
     );
-    return { deleteByUploadId, download, refreshUploads, release: () => release() };
+    return {
+        deleteByUploadId,
+        deletePrimaryFile,
+        deleteSecondaryFile,
+        deleteOrder,
+        download,
+        refreshUploads,
+        release: () => release(),
+    };
 }
 
 function deleteButtonOf(fileName: string) {
@@ -273,6 +304,171 @@ describe("UploadsTableBody delete", { timeout: 20_000 }, () => {
         release();
         await waitFor(() => expect(refreshUploads).toHaveBeenCalled());
         expect(wouldAsk()).toBe(false);
+    });
+
+    // GLASS-170-SAMPLE-DELETE-PREFLIGHT-GUARD: a SAMPLE delete that refuses (some cell no longer holds the file's
+    // count, or the stored values could not be read) returns an ERROR summary. The record must stay, nothing may say
+    // "deleted", and the same upload must be deletable again.
+    // The summaries the SAMPLE delete really returns, with ids that must never reach the screen.
+    const refused = getDefaultErrorImportSummary({
+        blockingErrors: refusalErrors(
+            [
+                {
+                    cell: {
+                        orgUnit: "ou-secret",
+                        period: "2025",
+                        dataElement: "de-secret",
+                        categoryOptionCombo: "coc-secret",
+                        attributeOptionCombo: "aoc-secret",
+                        value: "5",
+                    },
+                    reason: "changed",
+                    expected: "5",
+                    found: "7777",
+                },
+            ],
+            6
+        ),
+    });
+    const unreadable = getDefaultErrorImportSummary({
+        blockingErrors: unreadableErrors("404 Not Found secret-detail"),
+    });
+    const genericError = getDefaultErrorImportSummary({ blockingErrors: [{ error: "DHIS2 said no", count: 1 }] });
+    const changedValuesMessage =
+        "GLASS did not delete this upload because the data currently stored in GLASS differ from the uploaded file. Nothing was deleted. Please contact the GLASS team so the differences can be reviewed safely.";
+    const unreadableMessage =
+        "GLASS did not delete this upload because it could not check the data currently stored in GLASS. Nothing was deleted. Please try again later; if this keeps happening, please contact the GLASS team.";
+    const genericMessage =
+        "An Error occured deleting the data, exiting. Please try again or contact your administrator.";
+
+    const pairRows = [row("ris-1", "RIS", "IMPORTED"), row("sample-1", "SAMPLE", "IMPORTED", "ris-1")];
+
+    it.each([
+        ["changed values", refused, changedValuesMessage],
+        ["an unreadable store", unreadable, unreadableMessage],
+        ["an unrelated ERROR", genericError, genericMessage],
+    ])(
+        "shows the fixed message for %s when a SAMPLE delete alone is refused, with no cell details",
+        async (_n, summary, message) => {
+            const { deleteByUploadId } = renderList({
+                moduleName: "AMR - Individual",
+                rows: [row("sample-1", "SAMPLE File", "IMPORTED")],
+                secondarySummaries: [summary],
+            });
+
+            await deleteUpload("sample-1.csv");
+
+            await waitFor(() => expect(snackbar.error).toHaveBeenCalledTimes(1));
+            expect(snackbar.error).toHaveBeenCalledWith(message);
+            expect(snackbar.error.mock.calls[0]?.[0]).not.toMatch(/secret|7777|org unit|category option combo/i);
+            expect(snackbar.info).not.toHaveBeenCalled();
+            expect(snackbar.success).not.toHaveBeenCalled();
+            expect(deleteByUploadId).not.toHaveBeenCalled();
+        }
+    );
+
+    it.each([
+        ["changed values", refused, changedValuesMessage],
+        ["an unreadable store", unreadable, unreadableMessage],
+        ["an unrelated ERROR", genericError, genericMessage],
+    ])(
+        "shows the fixed message for %s when the SAMPLE delete of an AMR pair is refused, and starts no RIS delete",
+        async (_n, summary, message) => {
+            const { deleteByUploadId, deletePrimaryFile } = renderList({
+                moduleName: "AMR",
+                rows: pairRows,
+                secondarySummaries: [summary],
+            });
+
+            await deleteUpload("ris-1.csv");
+
+            await waitFor(() => expect(snackbar.error).toHaveBeenCalledTimes(1));
+            expect(snackbar.error).toHaveBeenCalledWith(message);
+            expect(snackbar.error.mock.calls[0]?.[0]).not.toMatch(/secret|7777|org unit|category option combo/i);
+            expect(deletePrimaryFile).not.toHaveBeenCalled();
+            expect(snackbar.info).not.toHaveBeenCalled();
+            expect(deleteByUploadId).not.toHaveBeenCalled();
+        }
+    );
+
+    // Not a rollback: the SAMPLE values are gone when the RIS delete fails, so the message is the generic one, both
+    // records stay, and a second try (the SAMPLE cells are gone, so it succeeds) goes on to the RIS values.
+    it("keeps both records and shows the generic message when the RIS delete reports an ERROR after the SAMPLE delete succeeded", async () => {
+        const { deleteByUploadId, deletePrimaryFile, deleteOrder } = renderList({
+            moduleName: "AMR",
+            rows: pairRows,
+            primarySummary: genericError,
+        });
+
+        await deleteUpload("ris-1.csv");
+
+        await waitFor(() => expect(snackbar.error).toHaveBeenCalledWith(genericMessage));
+        expect(deleteOrder).toEqual(["SAMPLE", "RIS"]);
+        expect(deletePrimaryFile).toHaveBeenCalledTimes(1);
+        expect(deleteByUploadId).not.toHaveBeenCalled();
+    });
+
+    it("keeps the upload record, says nothing was deleted and takes the loading screen down when the SAMPLE delete is refused", async () => {
+        const { deleteByUploadId, deleteSecondaryFile, refreshUploads } = renderList({
+            moduleName: "AMR - Individual",
+            rows: [row("sample-1", "SAMPLE File", "IMPORTED")],
+            secondarySummaries: [refused],
+        });
+
+        await deleteUpload("sample-1.csv");
+
+        await waitFor(() => expect(snackbar.error).toHaveBeenCalledWith(changedValuesMessage));
+        expect(deleteSecondaryFile).toHaveBeenCalledTimes(1);
+        expect(deleteByUploadId).not.toHaveBeenCalled();
+        expect(refreshUploads).not.toHaveBeenCalled();
+        expect(snackbar.info).not.toHaveBeenCalled();
+        expect(isLoadingScreenShown()).toBe(false);
+    });
+
+    it("keeps both records of an AMR pair when the SAMPLE delete is refused, and never starts the RIS delete", async () => {
+        const { deleteByUploadId, deletePrimaryFile, refreshUploads } = renderList({
+            moduleName: "AMR",
+            rows: [row("ris-1", "RIS", "IMPORTED"), row("sample-1", "SAMPLE", "IMPORTED", "ris-1")],
+            secondarySummaries: [refused],
+        });
+
+        await deleteUpload("ris-1.csv");
+
+        await waitFor(() => expect(snackbar.error).toHaveBeenCalledWith(changedValuesMessage));
+        expect(deletePrimaryFile).not.toHaveBeenCalled();
+        expect(deleteByUploadId).not.toHaveBeenCalled();
+        expect(refreshUploads).not.toHaveBeenCalled();
+        expect(snackbar.info).not.toHaveBeenCalled();
+        expect(isLoadingScreenShown()).toBe(false);
+    });
+
+    it("deletes the RIS values only after the SAMPLE delete succeeded, then both records", async () => {
+        const { deleteByUploadId, deleteOrder } = renderList({
+            moduleName: "AMR",
+            rows: [row("ris-1", "RIS", "IMPORTED"), row("sample-1", "SAMPLE", "IMPORTED", "ris-1")],
+        });
+
+        await deleteUpload("ris-1.csv");
+
+        await waitFor(() => expect(deleteByUploadId).toHaveBeenCalledTimes(2));
+        expect(deleteOrder).toEqual(["SAMPLE", "RIS"]);
+    });
+
+    it("lets the same upload be deleted again after a refusal, and deletes its record once the delete succeeds", async () => {
+        const { deleteByUploadId, deleteSecondaryFile } = renderList({
+            moduleName: "AMR - Individual",
+            rows: [row("sample-1", "SAMPLE File", "IMPORTED")],
+            secondarySummaries: [refused, deleted],
+        });
+
+        await deleteUpload("sample-1.csv");
+        await waitFor(() => expect(snackbar.error).toHaveBeenCalledTimes(1));
+        expect(deleteByUploadId).not.toHaveBeenCalled();
+
+        await deleteUpload("sample-1.csv");
+
+        await waitFor(() => expect(deleteByUploadId).toHaveBeenCalledWith("sample-1"));
+        expect(deleteSecondaryFile).toHaveBeenCalledTimes(2);
     });
 
     it("takes the loading screen down when the SAMPLE record of an AMR upload cannot be deleted", async () => {

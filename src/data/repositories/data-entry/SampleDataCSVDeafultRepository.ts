@@ -5,6 +5,7 @@ import { Row } from "../../../domain/repositories/SpreadsheetXlsxRepository";
 import { getFileLine, SpreadsheetXlsxDataSource } from "../SpreadsheetXlsxDefaultRepository";
 import {
     doesColumnExist,
+    getNumberOrNull,
     getNumberValue,
     getRowCountAndSelectDistinctFromCsv,
     getTextValue,
@@ -45,8 +46,8 @@ export class SampleDataCSVDeafultRepository implements SampleDataRepository {
                 GENDER: getTextValue(row, "GENDER"),
                 ORIGIN: getTextValue(row, "ORIGIN"),
                 AGEGROUP: getTextValue(row, "AGEGROUP"),
-                NUMINFECTED: getNumberValue(row, "NUMINFECTED"),
-                NUMSAMPLEDPATIENTS: getNumberValue(row, "NUMSAMPLEDPATIENTS"),
+                NUMINFECTED: getNumberOrNull(row, "NUMINFECTED"),
+                NUMSAMPLEDPATIENTS: getNumberOrNull(row, "NUMSAMPLEDPATIENTS"),
                 BATCHIDDS: getTextValue(row, "BATCHID"),
             };
         });
