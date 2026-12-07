@@ -234,8 +234,9 @@ describe.each(STORES)("submissions with the switch on %s", store => {
                 .runAsync();
 
             expect(error).toBeUndefined();
-            expect(data).toHaveLength(1201);
-            expect(_.uniq(data?.map(ds => ds.id))).toHaveLength(1201);
+            expect(data?.submissions).toHaveLength(1201);
+            expect(_.uniq(data?.submissions.map(ds => ds.id))).toHaveLength(1201);
+            expect(data?.blocked).toEqual([]);
         });
 
         it("lists the open submissions of the open year without the modules that have none (EGASP)", async () => {
@@ -247,7 +248,8 @@ describe.each(STORES)("submissions with the switch on %s", store => {
 
             const { data } = await new GetOpenDataSubmissionsByOUUseCase(repository).execute("ou1").runAsync();
 
-            expect(data?.map(ds => ds.id)).toEqual(["amc1"]);
+            expect(data?.submissions.map(ds => ds.id)).toEqual(["amc1"]);
+            expect(data?.blocked).toEqual([]);
         });
     });
 

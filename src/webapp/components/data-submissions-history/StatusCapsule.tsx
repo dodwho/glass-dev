@@ -2,16 +2,22 @@ import React from "react";
 import styled from "styled-components";
 import { glassColors } from "../../pages/app/themes/dhis2.theme";
 import ErrorIcon from "@material-ui/icons/Error";
-import { DataSubmissionStatusTypes } from "../../../domain/entities/GlassDataSubmission";
+import { BLOCKED_SUBMISSION_TEXT, DataSubmissionStatusTypes } from "../../../domain/entities/GlassDataSubmission";
 import i18n from "@eyeseetea/d2-ui-components/locales";
 import { statusMap } from "../current-data-submission/StatusMap";
 
 export interface StatusCapsuleProps {
-    status: DataSubmissionStatusTypes;
+    status: DataSubmissionStatusTypes | "BLOCKED";
 }
 
 export const StatusCapsule: React.FC<StatusCapsuleProps> = ({ status }) => {
     switch (status) {
+        case "BLOCKED":
+            return (
+                <Blocked>
+                    <ErrorIcon /> {i18n.t(BLOCKED_SUBMISSION_TEXT)}
+                </Blocked>
+            );
         case "COMPLETE":
         case "APPROVED":
         case "UPDATE_REQUEST_ACCEPTED":
@@ -41,4 +47,8 @@ const Warning = styled.div`
     display: inline-flex;
     align-items: center;
     gap: 10px;
+`;
+
+const Blocked = styled(Warning)`
+    text-transform: none;
 `;

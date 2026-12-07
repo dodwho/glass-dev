@@ -20,6 +20,33 @@ export interface GlassDataSubmission {
     statusHistory: StatusHistoryType[];
 }
 
+/**
+ * A submission that cannot be trusted but whose key can (MF-10): listed beside the others, never given a status, and
+ * refused every upload and status change. `id` is the tracked entity uid, the reference a country quotes to support.
+ * `diagnostic` is the full reason for WHO/admin tools only: no screen of the glass app renders it.
+ */
+export interface BlockedDataSubmission {
+    id: Id;
+    module: string;
+    orgUnit: string;
+    period: string;
+    diagnostic: string;
+}
+
+/** What the two list reads return: the readable submissions, and the blocked ones that must stay visible. */
+export interface DataSubmissionsRead {
+    submissions: GlassDataSubmission[];
+    blocked: BlockedDataSubmission[];
+}
+
+/** The only text a country sees for a blocked submission. */
+export const BLOCKED_SUBMISSION_TEXT = "Blocked: needs GLASS support";
+
+/** Country-safe error for any action on a blocked submission: the fixed text and the reference, nothing else. */
+export function blockedMessage(blocked: Pick<BlockedDataSubmission, "id" | "period">): string {
+    return `${BLOCKED_SUBMISSION_TEXT}. Please contact the GLASS team and quote reference ${blocked.id} (period ${blocked.period}).`;
+}
+
 export type StatusHistoryType = {
     from?: DataSubmissionStatusTypes;
     to: DataSubmissionStatusTypes;
@@ -95,13 +122,16 @@ const MODULES_WITHOUT_OPEN_DATA_SUBMISSIONS = ["EGASP"];
 
 /** The open-submissions list leaves out the modules that have no open-submission workflow (EGASP). */
 export function withoutModulesWithoutOpenSubmissions(
-    dataSubmissions: GlassDataSubmission[],
+    read: DataSubmissionsRead,
     modules: Pick<GlassModule, "id" | "name">[]
-): GlassDataSubmission[] {
+): DataSubmissionsRead {
     const excludedIds = modules
         .filter(module => MODULES_WITHOUT_OPEN_DATA_SUBMISSIONS.includes(module.name))
         .map(module => module.id);
-    return dataSubmissions.filter(({ module }) => !excludedIds.includes(module));
+    return {
+        submissions: read.submissions.filter(({ module }) => !excludedIds.includes(module)),
+        blocked: read.blocked.filter(({ module }) => !excludedIds.includes(module)),
+    };
 }
 
 export function isSameDataSubmissionKey(a: GlassDataSubmission, b: GlassDataSubmission): boolean {

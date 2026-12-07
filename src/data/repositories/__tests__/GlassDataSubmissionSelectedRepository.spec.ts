@@ -1,18 +1,19 @@
 import { vi } from "vitest";
 import { Future } from "../../../domain/entities/Future";
-import { GlassDataSubmission } from "../../../domain/entities/GlassDataSubmission";
+import { DataSubmissionsRead, GlassDataSubmission } from "../../../domain/entities/GlassDataSubmission";
 import { GlassGeneralInfo } from "../../../domain/entities/GlassGeneralInfo";
 import { DataStoreClient } from "../../data-store/DataStoreClient";
 import { GlassDataSubmissionSelectedRepository } from "../GlassDataSubmissionSelectedRepository";
 
 const noSubmissions = () => Future.success<GlassDataSubmission[], string>([]);
+const emptyRead = () => Future.success<DataSubmissionsRead, string>({ submissions: [], blocked: [] });
 const done = () => Future.success<void, string>(undefined);
 
 function stubRepository() {
     return {
         getSpecificDataSubmission: vi.fn(noSubmissions),
-        getDataSubmissionsByModuleAndOU: vi.fn(noSubmissions),
-        getOpenDataSubmissionsByOU: vi.fn(noSubmissions),
+        getDataSubmissionsByModuleAndOU: vi.fn(emptyRead),
+        getOpenDataSubmissionsByOU: vi.fn(emptyRead),
         getOrCreate: vi.fn(),
         saveMultiple: vi.fn(done),
         changeStatus: vi.fn(done),

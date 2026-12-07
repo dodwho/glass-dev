@@ -1,5 +1,6 @@
 import { Future, FutureData } from "../../domain/entities/Future";
 import {
+    DataSubmissionsRead,
     GlassDataSubmission,
     isSameDataSubmissionKey,
     pickDataSubmission,
@@ -28,17 +29,19 @@ export class GlassDataSubmissionsDefaultRepository implements GlassDataSubmissio
         );
     }
 
-    getDataSubmissionsByModuleAndOU(module: string, orgUnit: string): FutureData<GlassDataSubmission[]> {
-        return this.dataStoreClient.getObjectsFilteredByProps<GlassDataSubmission>(
-            DataStoreKeys.DATA_SUBMISSIONS,
-            new Map<keyof GlassDataSubmission, unknown>([
-                ["module", module],
-                ["orgUnit", orgUnit],
-            ])
-        );
+    getDataSubmissionsByModuleAndOU(module: string, orgUnit: string): FutureData<DataSubmissionsRead> {
+        return this.dataStoreClient
+            .getObjectsFilteredByProps<GlassDataSubmission>(
+                DataStoreKeys.DATA_SUBMISSIONS,
+                new Map<keyof GlassDataSubmission, unknown>([
+                    ["module", module],
+                    ["orgUnit", orgUnit],
+                ])
+            )
+            .map(submissions => ({ submissions, blocked: [] }));
     }
 
-    getOpenDataSubmissionsByOU(orgUnit: string, period: string): FutureData<GlassDataSubmission[]> {
+    getOpenDataSubmissionsByOU(orgUnit: string, period: string): FutureData<DataSubmissionsRead> {
         return Future.joinObj({
             dataSubmissions: this.dataStoreClient.getObjectsFilteredByProps<GlassDataSubmission>(
                 DataStoreKeys.DATA_SUBMISSIONS,
@@ -48,7 +51,9 @@ export class GlassDataSubmissionsDefaultRepository implements GlassDataSubmissio
                 ])
             ),
             modules: this.dataStoreClient.listCollection<GlassModule>(DataStoreKeys.MODULES),
-        }).map(({ dataSubmissions, modules }) => withoutModulesWithoutOpenSubmissions(dataSubmissions, modules));
+        }).map(({ dataSubmissions, modules }) =>
+            withoutModulesWithoutOpenSubmissions({ submissions: dataSubmissions, blocked: [] }, modules)
+        );
     }
 
     getOrCreate(candidate: GlassDataSubmission): FutureData<GlassDataSubmission> {

@@ -1,5 +1,10 @@
 import { Future, FutureData } from "../../domain/entities/Future";
-import { GlassDataSubmission, StatusChange, StatusChangedBy } from "../../domain/entities/GlassDataSubmission";
+import {
+    DataSubmissionsRead,
+    GlassDataSubmission,
+    StatusChange,
+    StatusChangedBy,
+} from "../../domain/entities/GlassDataSubmission";
 import { GlassGeneralInfo } from "../../domain/entities/GlassGeneralInfo";
 import { GlassDataSubmissionsRepository } from "../../domain/repositories/GlassDataSubmissionRepository";
 import { D2Api } from "../../types/d2-api";
@@ -36,11 +41,11 @@ export class GlassDataSubmissionSelectedRepository implements GlassDataSubmissio
         return this.use(repository => repository.getSpecificDataSubmission(module, orgUnit, period));
     }
 
-    getDataSubmissionsByModuleAndOU(module: string, orgUnit: string): FutureData<GlassDataSubmission[]> {
+    getDataSubmissionsByModuleAndOU(module: string, orgUnit: string): FutureData<DataSubmissionsRead> {
         return this.use(repository => repository.getDataSubmissionsByModuleAndOU(module, orgUnit));
     }
 
-    getOpenDataSubmissionsByOU(orgUnit: string, period: string): FutureData<GlassDataSubmission[]> {
+    getOpenDataSubmissionsByOU(orgUnit: string, period: string): FutureData<DataSubmissionsRead> {
         return this.use(repository => repository.getOpenDataSubmissionsByOU(orgUnit, period));
     }
 

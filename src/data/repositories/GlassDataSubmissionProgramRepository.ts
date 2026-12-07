@@ -1,6 +1,9 @@
 import _ from "lodash";
 import { Future, FutureData } from "../../domain/entities/Future";
 import {
+    BlockedDataSubmission,
+    blockedMessage,
+    DataSubmissionsRead,
     GlassDataSubmission,
     pickDataSubmission,
     StatusChange,
@@ -96,8 +99,13 @@ type StoredEntity = {
     }[];
 };
 
-/** `keyTrusted`: the problem is in the status history only, so the entity's key can still be believed. */
-type ParsedEntity = { submission?: GlassDataSubmission; enrollment?: string; problem?: string; keyTrusted?: boolean };
+/** `blocked`: the problem is in the status history only, so the entity's key can still be believed (MF-10). */
+type ParsedEntity = {
+    submission?: GlassDataSubmission;
+    enrollment?: string;
+    problem?: string;
+    blocked?: BlockedDataSubmission;
+};
 
 /**
  * The submission an entity holds. An entity that cannot be read as one, or whose key a country may have changed, is
@@ -113,8 +121,13 @@ function parseEntity(entity: StoredEntity): ParsedEntity {
     if (eventProblem) return { problem: `Data submission ${entity.trackedEntity ?? "(no id)"}: ${eventProblem}` };
     // Only after the key passed: a deleted or conflicting status blocks this submission, not the org unit's others.
     const historyProblem = key && keyParts ? problemInStatusChain(entity.orgUnit, enrollment?.events ?? []) : undefined;
-    if (historyProblem)
-        return { problem: `Data submission ${entity.trackedEntity ?? "(no id)"}: ${historyProblem}`, keyTrusted: true };
+    if (historyProblem) {
+        const problem = `Data submission ${entity.trackedEntity ?? "(no id)"}: ${historyProblem}`;
+        // An entity with no id cannot be shown or quoted: it keeps the wider scope (the read of the org unit fails).
+        return keyParts && entity.trackedEntity
+            ? { problem, blocked: { id: entity.trackedEntity, ...keyParts, diagnostic: problem } }
+            : { problem };
+    }
     const statusHistory = historyFromEvents(enrollment?.events ?? []);
     const status = _.last(statusHistory)?.to;
 
@@ -166,16 +179,20 @@ export class GlassDataSubmissionProgramRepository implements GlassDataSubmission
         private readBackoffMs: number[] = DEFAULT_READ_BACKOFF_MS
     ) {}
 
+    /** Fails closed, with the country-safe text only, when the key is blocked: the diagnostic is on the list reads. */
     getSpecificDataSubmission(module: string, orgUnit: string, period: string): FutureData<GlassDataSubmission[]> {
         const key = dataSubmissionKey({ module, orgUnit, period });
-        return this.readSubmissions({ orgUnit, filter: `${ids.keyAttribute}:eq:${key}` });
+        return this.readSubmissions({ orgUnit, filter: `${ids.keyAttribute}:eq:${key}` }).flatMap(
+            ({ submissions, blocked }) =>
+                blocked[0] ? Future.error(blockedMessage(blocked[0])) : Future.success(submissions)
+        );
     }
 
-    getDataSubmissionsByModuleAndOU(module: string, orgUnit: string): FutureData<GlassDataSubmission[]> {
+    getDataSubmissionsByModuleAndOU(module: string, orgUnit: string): FutureData<DataSubmissionsRead> {
         return this.readSubmissions({ orgUnit, filter: `${ids.keyAttribute}:sw:${module}|` });
     }
 
-    getOpenDataSubmissionsByOU(orgUnit: string, period: string): FutureData<GlassDataSubmission[]> {
+    getOpenDataSubmissionsByOU(orgUnit: string, period: string): FutureData<DataSubmissionsRead> {
         return Future.joinObj({
             dataSubmissions: this.readSubmissions({ orgUnit, filter: `${ids.keyAttribute}:ew:|${period}` }),
             modules: this.dataStoreClient.listCollection<GlassModule>(DataStoreKeys.MODULES),
@@ -200,7 +217,8 @@ export class GlassDataSubmissionProgramRepository implements GlassDataSubmission
                 const entity = entities.find(e => e.trackedEntity === id);
                 if (!entity) return Future.error("Data Submission does not exist");
 
-                const { submission, enrollment, problem } = parseEntity(entity);
+                const { submission, enrollment, problem, blocked } = parseEntity(entity);
+                if (blocked) return Future.error(blockedMessage(blocked));
                 if (!submission) return Future.error(problem ?? `Data submission ${id} could not be read`);
                 if (!enrollment)
                     return Future.error(`Data submission ${id} has no enrolment in the submissions program`);
@@ -295,7 +313,7 @@ export class GlassDataSubmissionProgramRepository implements GlassDataSubmission
     private getOrCreateNow(candidate: GlassDataSubmission): FutureData<GlassDataSubmission> {
         return this.readStored(candidate).flatMap(existing => {
             if (existing) return Future.success(existing);
-            return this.refuseBesideUntrustedEntity(candidate.orgUnit).flatMap(() => this.createOnce(candidate));
+            return this.refuseBesideUntrustedEntity(candidate).flatMap(() => this.createOnce(candidate));
         });
     }
 
@@ -420,15 +438,18 @@ export class GlassDataSubmissionProgramRepository implements GlassDataSubmission
      * unit is read (only on this path), and an untrusted one stops the creation: it may be this submission. An edit that
      * keeps the org unit and has no WHO decision cannot be told from a real record and is not caught here.
      */
-    private refuseBesideUntrustedEntity(orgUnit: string): FutureData<void> {
-        return this.readEntities({ orgUnit }).flatMap(entities => {
-            // A submission blocked only for its status history has a key that can be believed: it is not "this one".
-            const problems = _.compact(
-                entities.map(entity => {
-                    const { problem, keyTrusted } = parseEntity(entity);
-                    return keyTrusted ? undefined : problem;
-                })
-            );
+    private refuseBesideUntrustedEntity(candidate: GlassDataSubmission): FutureData<void> {
+        const candidateKey = dataSubmissionKey(candidate);
+        const candidateId = submissionEntityId(candidateKey);
+        return this.readEntities({ orgUnit: candidate.orgUnit }).flatMap(entities => {
+            const parsed = entities.map(parseEntity);
+            // A blocked submission of this very key, or the entity this key's uid belongs to (its key was edited), is
+            // this submission: never a second identity beside it. Other blocked submissions have a key to believe.
+            const sameSubmission = parsed.find(
+                ({ blocked }) => blocked && (blocked.id === candidateId || dataSubmissionKey(blocked) === candidateKey)
+            )?.blocked;
+            if (sameSubmission) return Future.error(blockedMessage(sameSubmission));
+            const problems = _.compact(parsed.map(({ problem, blocked }) => (blocked ? undefined : problem)));
             return problems.length > 0
                 ? Future.error(
                       `No data submission was created: a stored submission of this organisation unit cannot be trusted and may be this one with a changed key. ${problems.join(
@@ -439,13 +460,21 @@ export class GlassDataSubmissionProgramRepository implements GlassDataSubmission
         });
     }
 
-    private readSubmissions(query: Query): FutureData<GlassDataSubmission[]> {
+    /**
+     * A blocked submission (trusted key) is returned beside the others; a key that cannot be believed still fails the
+     * whole read and names the entity (R-27). A key with a blocked entity is blocked even if a duplicate reads fine.
+     */
+    private readSubmissions(query: Query): FutureData<DataSubmissionsRead> {
         return this.readEntities(query).flatMap(entities => {
             const parsed = entities.map(parseEntity);
-            const problems = _.compact(parsed.map(({ problem }) => problem));
-            return problems.length > 0
-                ? Future.error(problems.join("; "))
-                : Future.success(_.compact(parsed.map(({ submission }) => submission)));
+            const problems = _.compact(parsed.map(({ problem, blocked }) => (blocked ? undefined : problem)));
+            if (problems.length > 0) return Future.error(problems.join("; "));
+            const blocked = _.compact(parsed.map(item => item.blocked));
+            const blockedKeys = new Set(blocked.map(dataSubmissionKey));
+            const submissions = _.compact(parsed.map(({ submission }) => submission)).filter(
+                submission => !blockedKeys.has(dataSubmissionKey(submission))
+            );
+            return Future.success({ submissions, blocked });
         });
     }
 

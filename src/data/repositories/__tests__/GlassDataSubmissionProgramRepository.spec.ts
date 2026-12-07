@@ -1,7 +1,12 @@
 import _ from "lodash";
+import { vi } from "vitest";
 import { Future } from "../../../domain/entities/Future";
 import { GlassDataSubmission } from "../../../domain/entities/GlassDataSubmission";
 import { GlassModule } from "../../../domain/entities/GlassModule";
+import { GlassDocumentsRepository } from "../../../domain/repositories/GlassDocumentsRepository";
+import { GlassUploadsRepository } from "../../../domain/repositories/GlassUploadsRepository";
+import { ensureEditMode } from "../../../domain/usecases/ensureEditMode";
+import { UploadDocumentUseCase } from "../../../domain/usecases/UploadDocumentUseCase";
 import { DataStoreClient } from "../../data-store/DataStoreClient";
 import { GlassDataSubmissionProgramRepository } from "../GlassDataSubmissionProgramRepository";
 import {
@@ -22,6 +27,9 @@ import {
 function dataStoreWithModules(modules: Pick<GlassModule, "id" | "name">[]): DataStoreClient {
     return { listCollection: () => Future.success(modules) } as unknown as DataStoreClient;
 }
+
+/** The only text a country sees for a blocked submission. */
+const COUNTRY_TEXT = "Blocked: needs GLASS support";
 
 const makeHarness = (
     initial: GlassDataSubmission[],
@@ -63,7 +71,8 @@ describe("GlassDataSubmissionProgramRepository", () => {
 
         const found = await repository.getDataSubmissionsByModuleAndOU("AMC", "ou1").toPromise();
 
-        expect(found).toHaveLength(501);
+        expect(found.submissions).toHaveLength(501);
+        expect(found.blocked).toEqual([]);
     });
 
     it("shows an org unit outside the user's scope as an error, and creates nothing", async () => {
@@ -223,7 +232,7 @@ describe("GlassDataSubmissionProgramRepository", () => {
 
         expect(withFuture.error).toBeUndefined();
         expect(withFuture.data).toEqual(without.data);
-        expect(withFuture.data?.[0]?.status).toBe("COMPLETE");
+        expect(withFuture.data?.submissions[0]?.status).toBe("COMPLETE");
     });
 
     it("names the entities that cannot be read as a submission (bad key, no status), instead of leaving them out", async () => {
@@ -386,15 +395,22 @@ describe("GlassDataSubmissionProgramRepository: deleted status events (MF-10)", 
         const program = fakeProgram([pending("a")]);
         program.deleteEvent(eventOf(program, "a", 2), "country_a");
 
-        const result = await repositoryFor(program).getSpecificDataSubmission("AMC", "ou1", "2024").runAsync();
+        const repository = repositoryFor(program);
+
+        const result = await repository.getSpecificDataSubmission("AMC", "ou1", "2024").runAsync();
+        const list = await repository.getDataSubmissionsByModuleAndOU("AMC", "ou1").runAsync();
 
         expect(result.data).toBeUndefined();
-        expect(result.error).toContain("Data submission a");
-        expect(result.error).toContain("PENDING_APPROVAL");
-        expect(result.error).toContain("country_a");
+        expect(result.error).toContain(COUNTRY_TEXT);
+        expect(result.error).not.toMatch(/PENDING_APPROVAL|country_a/);
+        const [blocked] = list.data?.blocked ?? [];
+        expect(list.data?.submissions).toEqual([]);
+        expect(blocked?.diagnostic).toContain("Data submission a");
+        expect(blocked?.diagnostic).toContain("PENDING_APPROVAL");
+        expect(blocked?.diagnostic).toContain("country_a");
     });
 
-    it("R2b: changing the status of it is refused with that reason and posts nothing", async () => {
+    it("R2b: changing the status of it is refused with the country text and posts nothing", async () => {
         const program = fakeProgram([pending("a")]);
         program.deleteEvent(eventOf(program, "a", 2));
 
@@ -402,17 +418,18 @@ describe("GlassDataSubmissionProgramRepository: deleted status events (MF-10)", 
             .changeStatus("a", { from: ["COMPLETE"], to: "PENDING_APPROVAL" }, changedBy)
             .runAsync();
 
-        expect(result.error).toMatch(/Data submission a: .*deleted/);
+        expect(result.error).toContain(COUNTRY_TEXT);
+        expect(result.error).not.toMatch(/deleted/);
         expect(program.writes()).toBe(0);
     });
 
-    it("R3: opening the page for its key shows the error and creates no second entity", async () => {
+    it("R3: opening the page for its key shows the country text and creates no second entity", async () => {
         const program = fakeProgram([pending("a")]);
         program.deleteEvent(eventOf(program, "a", 2));
 
         const result = await repositoryFor(program).getOrCreate(submission("new12345678")).runAsync();
 
-        expect(result.error).toMatch(/deleted/);
+        expect(result.error).toContain(COUNTRY_TEXT);
         expect(program.writes()).toBe(0);
         expect(program.stored()).toHaveLength(1);
     });
@@ -444,18 +461,18 @@ describe("GlassDataSubmissionProgramRepository: deleted status events (MF-10)", 
         const program = fakeProgram([submission("a")]);
         program.deleteEvent(eventOf(program, "a", 0));
 
-        const result = await repositoryFor(program).getSpecificDataSubmission("AMC", "ou1", "2024").runAsync();
+        const result = await repositoryFor(program).getDataSubmissionsByModuleAndOU("AMC", "ou1").runAsync();
 
-        expect(result.error).toMatch(/Data submission a: .*no status change is left/);
+        expect(result.data?.blocked[0]?.diagnostic).toMatch(/Data submission a: .*no status change is left/);
     });
 
     it("R6: an older status deleted blocks that submission", async () => {
         const program = fakeProgram([pending("a")]);
         program.deleteEvent(eventOf(program, "a", 1));
 
-        const result = await repositoryFor(program).getSpecificDataSubmission("AMC", "ou1", "2024").runAsync();
+        const result = await repositoryFor(program).getDataSubmissionsByModuleAndOU("AMC", "ou1").runAsync();
 
-        expect(result.error).toMatch(/deleted/);
+        expect(result.data?.blocked[0]?.diagnostic).toMatch(/deleted/);
     });
 
     it("R7: a bad submission does not stop another one: its own read, a status change and a new submission still work", async () => {
@@ -475,10 +492,10 @@ describe("GlassDataSubmissionProgramRepository: deleted status events (MF-10)", 
         expect(change.error).toBeUndefined();
         expect(created.error).toBeUndefined();
         expect(created.data?.period).toBe("2022");
-        expect(bad.error).toMatch(/deleted/);
+        expect(bad.error).toContain(COUNTRY_TEXT);
     });
 
-    it("R7b: another country's submissions read normally, and the list of the blocked country names the bad one", async () => {
+    it("R7b: another country's submissions read normally, and the list of the blocked country shows the bad one blocked", async () => {
         const program = fakeProgram([pending("bad"), pending("other", { orgUnit: "ou2" })]);
         program.deleteEvent(eventOf(program, "bad", 2));
         const repository = repositoryFor(program);
@@ -487,9 +504,9 @@ describe("GlassDataSubmissionProgramRepository: deleted status events (MF-10)", 
         const blocked = await repository.getDataSubmissionsByModuleAndOU("AMC", "ou1").runAsync();
 
         expect(other.error).toBeUndefined();
-        expect(other.data?.map(item => item.id)).toEqual(["other"]);
-        // known limit: the list has no way to show one blocked item, so it names it instead of leaving it out
-        expect(blocked.error).toContain("Data submission bad");
+        expect(other.data?.submissions.map(item => item.id)).toEqual(["other"]);
+        expect(blocked.error).toBeUndefined();
+        expect(blocked.data?.blocked[0]?.diagnostic).toContain("Data submission bad");
     });
 
     it("R8: a submission whose key an edit made untrusted still blocks creation beside it, as before", async () => {
@@ -545,5 +562,287 @@ describe("GlassDataSubmissionProgramRepository: deleted status events (MF-10)", 
 
         expect(repaired.error).toBeUndefined();
         expect(repaired.data?.[0]?.status).toBe("NOT_COMPLETED");
+    });
+});
+
+describe("GlassDataSubmissionProgramRepository: one blocked submission does not hide the others (G-iso)", () => {
+    const repositoryFor = (program: ReturnType<typeof fakeProgram>, modules: Pick<GlassModule, "id" | "name">[] = []) =>
+        new GlassDataSubmissionProgramRepository(program.api, dataStoreWithModules(modules));
+    const history = [
+        { to: "NOT_COMPLETED", changedAt: "2024-01-01T00:00:00.000Z" },
+        { from: "NOT_COMPLETED", to: "COMPLETE", changedAt: "2024-02-01T00:00:00.000Z" },
+        { from: "COMPLETE", to: "PENDING_APPROVAL", changedAt: "2024-03-01T00:00:00.000Z" },
+    ] as GlassDataSubmission["statusHistory"];
+    const pending = (id: string, overrides: Partial<GlassDataSubmission> = {}) =>
+        submission(id, { status: "PENDING_APPROVAL", statusHistory: history, ...overrides });
+    const eventOf = (program: ReturnType<typeof fakeProgram>, id: string, index: number) =>
+        _.sortBy(program.entity(id)?.enrollments[0]?.events ?? [], event => event.occurredAt)[index]?.event as string;
+    /** Deletes the newest status change of the entity: a trusted-key MF-10 problem. */
+    const breakTail = (program: ReturnType<typeof fakeProgram>, id: string) =>
+        program.deleteEvent(eventOf(program, id, 2), "country_user_x");
+
+    it("G-1: one good and one bad submission: the good one is returned and the bad one is BLOCKED with its reference and diagnostic", async () => {
+        const program = fakeProgram([pending("good", { period: "2023" }), pending("bad")]);
+        breakTail(program, "bad");
+
+        const result = await repositoryFor(program).getDataSubmissionsByModuleAndOU("AMC", "ou1").runAsync();
+
+        expect(result.error).toBeUndefined();
+        expect(result.data?.submissions.map(item => item.id)).toEqual(["good"]);
+        expect(result.data?.blocked).toEqual([
+            {
+                id: "bad",
+                module: "AMC",
+                orgUnit: "ou1",
+                period: "2024",
+                diagnostic: expect.stringContaining("deleted"),
+            },
+        ]);
+    });
+
+    it("G-2: several good and one bad: only the bad one is blocked, the order of the good ones is unchanged", async () => {
+        const program = fakeProgram([
+            pending("g1", { period: "2021" }),
+            pending("g2", { period: "2022" }),
+            pending("bad", { period: "2024" }),
+            pending("g3", { period: "2023" }),
+        ]);
+        breakTail(program, "bad");
+        const plain = fakeProgram([
+            pending("g1", { period: "2021" }),
+            pending("g2", { period: "2022" }),
+            pending("g3", { period: "2023" }),
+        ]);
+
+        const result = await repositoryFor(program).getDataSubmissionsByModuleAndOU("AMC", "ou1").runAsync();
+        const expected = await repositoryFor(plain).getDataSubmissionsByModuleAndOU("AMC", "ou1").runAsync();
+
+        expect(result.data?.submissions).toEqual(expected.data?.submissions);
+        expect(result.data?.submissions).toHaveLength(3);
+        expect(result.data?.blocked.map(item => item.id)).toEqual(["bad"]);
+    });
+
+    it("G-3: a bad submission of another org unit leaves this org unit's list untouched, and shows blocked in its own", async () => {
+        const program = fakeProgram([pending("a"), pending("bad", { orgUnit: "ou2" })]);
+        breakTail(program, "bad");
+        const repository = repositoryFor(program);
+
+        const ouA = await repository.getDataSubmissionsByModuleAndOU("AMC", "ou1").runAsync();
+        const ouB = await repository.getDataSubmissionsByModuleAndOU("AMC", "ou2").runAsync();
+
+        expect(ouA.error).toBeUndefined();
+        expect(ouA.data?.submissions.map(item => item.id)).toEqual(["a"]);
+        expect(ouA.data?.blocked).toEqual([]);
+        expect(ouB.data?.submissions).toEqual([]);
+        expect(ouB.data?.blocked.map(item => item.id)).toEqual(["bad"]);
+    });
+
+    it("G-3b: an entity whose key a country edited (untrusted key) keeps the wider R-27 scope: the org unit's list still fails and names it", async () => {
+        const program = fakeProgram([pending("good", { period: "2023" }), pending("edited12345")]);
+        const attribute = program.entity("edited12345")?.attributes[0];
+        if (attribute) attribute.value = "AMC|ou2|2024";
+        const repository = repositoryFor(program);
+
+        const list = await repository.getDataSubmissionsByModuleAndOU("AMC", "ou1").runAsync();
+        const open = await repository.getOpenDataSubmissionsByOU("ou1", "2024").runAsync();
+
+        expect(list.data).toBeUndefined();
+        expect(list.error).toMatch(/edited12345: its key AMC\|ou2\|2024 names org unit ou2/);
+        expect(open.error).toMatch(/edited12345/);
+    });
+
+    it("G-5: the open list keeps the good submission of the period and reports the bad one as blocked", async () => {
+        const program = fakeProgram([
+            pending("good", { module: "AMR" }),
+            pending("bad"),
+            pending("old", { period: "2023" }),
+        ]);
+        breakTail(program, "bad");
+
+        const result = await repositoryFor(program).getOpenDataSubmissionsByOU("ou1", "2024").runAsync();
+
+        expect(result.error).toBeUndefined();
+        expect(result.data?.submissions.map(item => item.id)).toEqual(["good"]);
+        expect(result.data?.blocked.map(item => item.id)).toEqual(["bad"]);
+    });
+
+    it("G-6: a blocked EGASP submission is dropped from the open list like an EGASP one", async () => {
+        const program = fakeProgram([pending("bad", { module: "EGASP-ID" }), pending("good")]);
+        breakTail(program, "bad");
+
+        const result = await repositoryFor(program, [{ id: "EGASP-ID", name: "EGASP" }])
+            .getOpenDataSubmissionsByOU("ou1", "2024")
+            .runAsync();
+
+        expect(result.data?.submissions.map(item => item.id)).toEqual(["good"]);
+        expect(result.data?.blocked).toEqual([]);
+    });
+
+    it("G-7: an upload against the blocked key is refused before any file or upload record is saved, with no diagnostic in the message", async () => {
+        const program = fakeProgram([pending("bad")]);
+        breakTail(program, "bad");
+        const saveDocument = vi.fn(() => Future.success("file-1"));
+        const saveUpload = vi.fn(() => Future.success(undefined));
+        const useCase = new UploadDocumentUseCase(
+            { save: saveDocument } as unknown as GlassDocumentsRepository,
+            { save: saveUpload } as unknown as GlassUploadsRepository,
+            repositoryFor(program)
+        );
+
+        const result = await useCase
+            .execute({
+                file: new File(["x"], "f.csv"),
+                data: {
+                    batchId: "DS1",
+                    fileType: "RIS",
+                    dataSubmission: "bad",
+                    moduleId: "AMC",
+                    moduleName: "AMC",
+                    period: "2024",
+                    orgUnitId: "ou1",
+                    orgUnitCode: "FRA",
+                    rows: 1,
+                    specimens: [],
+                },
+            })
+            .runAsync();
+
+        expect(result.error).toContain(COUNTRY_TEXT);
+        expect(saveDocument).not.toHaveBeenCalled();
+        expect(saveUpload).not.toHaveBeenCalled();
+    });
+
+    it("G-7b: an upload against another period of the same country still works", async () => {
+        const program = fakeProgram([pending("bad"), submission("good", { period: "2023", status: "COMPLETE" })]);
+        breakTail(program, "bad");
+
+        const result = await ensureEditMode(
+            repositoryFor(program),
+            [{ module: "AMC", orgUnit: "ou1", period: "2023" }],
+            "Upload"
+        ).runAsync();
+
+        expect(result.error).toBeUndefined();
+    });
+
+    it("G-8: a status change on the blocked submission is refused with the country text and posts nothing; another one still changes", async () => {
+        const program = fakeProgram([pending("bad"), pending("good", { period: "2023" })]);
+        breakTail(program, "bad");
+        const repository = repositoryFor(program);
+
+        const refused = await repository
+            .changeStatus("bad", { from: ["COMPLETE"], to: "PENDING_APPROVAL" }, changedBy)
+            .runAsync();
+        const writesAfterRefusal = program.writes();
+        const other = await repository
+            .changeStatus("good", { from: ["PENDING_APPROVAL"], to: "PENDING_UPDATE_APPROVAL" }, changedBy)
+            .runAsync();
+
+        expect(refused.error).toContain(COUNTRY_TEXT);
+        expect(refused.error).toContain("bad");
+        expect(writesAfterRefusal).toBe(0);
+        expect(other.error).toBeUndefined();
+    });
+
+    it("G-9: two entities of one key, one blocked: the key is blocked and the good duplicate is not shown", async () => {
+        const program = fakeProgram([pending("dupgood"), pending("dupbad")]);
+        breakTail(program, "dupbad");
+        const repository = repositoryFor(program);
+
+        const list = await repository.getDataSubmissionsByModuleAndOU("AMC", "ou1").runAsync();
+        const specific = await repository.getSpecificDataSubmission("AMC", "ou1", "2024").runAsync();
+
+        expect(list.data?.submissions).toEqual([]);
+        expect(list.data?.blocked.map(item => item.id)).toEqual(["dupbad"]);
+        expect(specific.error).toContain(COUNTRY_TEXT);
+    });
+
+    it("G-10: the single-key read of the blocked key fails closed; a good key returns its submission", async () => {
+        const program = fakeProgram([pending("bad"), pending("good", { period: "2023" })]);
+        breakTail(program, "bad");
+        const repository = repositoryFor(program);
+
+        const blocked = await repository.getSpecificDataSubmission("AMC", "ou1", "2024").runAsync();
+        const good = await repository.getSpecificDataSubmission("AMC", "ou1", "2023").runAsync();
+
+        expect(blocked.data).toBeUndefined();
+        expect(blocked.error).toContain(COUNTRY_TEXT);
+        expect(good.data?.map(item => item.id)).toEqual(["good"]);
+    });
+
+    it("privacy: no read, change or creation error shown to a country carries the diagnostic, status, date or DHIS2 user name", async () => {
+        const program = fakeProgram([pending("bad")]);
+        breakTail(program, "bad");
+        const repository = repositoryFor(program);
+
+        const errors = [
+            (await repository.getSpecificDataSubmission("AMC", "ou1", "2024").runAsync()).error,
+            (await repository.changeStatus("bad", { from: ["COMPLETE"], to: "PENDING_APPROVAL" }, changedBy).runAsync())
+                .error,
+            (await repository.getOrCreate(submission("new12345678")).runAsync()).error,
+        ];
+
+        errors.forEach(error => {
+            expect(error).toContain(COUNTRY_TEXT);
+            expect(error).not.toMatch(/country_user_x|PENDING_APPROVAL|COMPLETE|deleted|\d{4}-\d{2}-\d{2}|updated/i);
+        });
+    });
+
+    it("WHO/admin: the list read carries the reference (entity id) and the full diagnostic, with who and when DHIS2 changed it", async () => {
+        const program = fakeProgram([pending("bad")]);
+        breakTail(program, "bad");
+
+        const result = await repositoryFor(program).getDataSubmissionsByModuleAndOU("AMC", "ou1").runAsync();
+
+        const [blocked] = result.data?.blocked ?? [];
+        expect(blocked?.id).toBe("bad");
+        expect(blocked?.diagnostic).toMatch(/bad: .*deleted.*country_user_x/);
+    });
+
+    it("G-13: the only status deleted and the key edited inside the org unit: opening the original period creates no second entity", async () => {
+        const originalId = submissionEntityId(dataSubmissionKey(submission("x", { period: "2022" })));
+        const program = fakeProgram([submission(originalId, { period: "2022", status: "COMPLETE" })]);
+        program.deleteEvent(eventOf(program, originalId, 0), "country_user_x");
+        const attribute = program.entity(originalId)?.attributes[0];
+        if (attribute) attribute.value = "AMC|ou1|2023";
+        const repository = repositoryFor(program);
+
+        const listed = await repository.getDataSubmissionsByModuleAndOU("AMC", "ou1").runAsync();
+        const result = await repository.getOrCreate(submission("new12345678", { period: "2022" })).runAsync();
+
+        expect(listed.data?.blocked.map(item => item.id)).toEqual([originalId]);
+        expect(result.data).toBeUndefined();
+        expect(result.error).toContain(COUNTRY_TEXT);
+        expect(program.writes()).toBe(0);
+        expect(program.stored().map(item => item.id)).toEqual([originalId]);
+    });
+
+    it("G-13b: a blocked submission of another period does not stop a new period being created", async () => {
+        const program = fakeProgram([pending("bad", { period: "2024" })]);
+        breakTail(program, "bad");
+
+        const result = await repositoryFor(program)
+            .getOrCreate(submission("new12345678", { period: "2022" }))
+            .runAsync();
+
+        expect(result.error).toBeUndefined();
+        expect(result.data?.period).toBe("2022");
+    });
+
+    it("G-12a: an event of the unknown stage FutureStg01 stays ignored by the new list read (D-g)", async () => {
+        const program = fakeProgram([pending("a")]);
+        const events: any[] = program.entity("a")?.enrollments[0]?.events ?? [];
+        events.push({
+            ...events[0],
+            event: "futureEvt01",
+            programStage: "FutureStg01",
+            orgUnit: "ou9",
+            status: "ACTIVE",
+        });
+
+        const result = await repositoryFor(program).getDataSubmissionsByModuleAndOU("AMC", "ou1").runAsync();
+
+        expect(result.data?.submissions.map(item => item.id)).toEqual(["a"]);
+        expect(result.data?.blocked).toEqual([]);
     });
 });

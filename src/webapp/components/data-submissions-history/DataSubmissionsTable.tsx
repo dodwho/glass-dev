@@ -6,12 +6,12 @@ import { glassColors } from "../../pages/app/themes/dhis2.theme";
 import { useHistory } from "react-router-dom";
 import { StatusCapsule } from "./StatusCapsule";
 import ChevronRightIcon from "@material-ui/icons/ChevronRight";
-import { GlassDataSubmission } from "../../../domain/entities/GlassDataSubmission";
+import { DataSubmissionRow } from "../../hooks/useGlassDataSubmissionsByModuleAndOU";
 import { SortDirection } from "../data-file-history/DataFileTable";
 import { ArrowDownward, ArrowUpward } from "@material-ui/icons";
 
 export interface DataSubmissionsTableProps {
-    items?: GlassDataSubmission[];
+    items?: DataSubmissionRow[];
     sortByColumn: (columnName: string, sortDirection: SortDirection) => void;
 }
 
@@ -70,15 +70,24 @@ export const DataSubmissionsTable: React.FC<DataSubmissionsTableProps> = ({ item
                     </StyledTableHead>
                     <StyledTableBody>
                         {items && items.length ? (
-                            items.map((row: GlassDataSubmission) => (
-                                <TableRow key={row.id} onClick={() => handleClick(row.period)}>
+                            items.map((row: DataSubmissionRow) => (
+                                <TableRow
+                                    key={row.id}
+                                    // A blocked submission has no page to open: nothing can be done with it by a country.
+                                    onClick={row.kind === "blocked" ? undefined : () => handleClick(row.period)}
+                                    style={row.kind === "blocked" ? { cursor: "default" } : undefined}
+                                >
                                     <TableCell>{row.period}</TableCell>
                                     <TableCell>
                                         <StatusCapsule status={row.status} />
                                     </TableCell>
-                                    <StyledCTACell className="cta">
-                                        <ChevronRightIcon />
-                                    </StyledCTACell>
+                                    {row.kind === "blocked" ? (
+                                        <TableCell />
+                                    ) : (
+                                        <StyledCTACell className="cta">
+                                            <ChevronRightIcon />
+                                        </StyledCTACell>
+                                    )}
                                 </TableRow>
                             ))
                         ) : (

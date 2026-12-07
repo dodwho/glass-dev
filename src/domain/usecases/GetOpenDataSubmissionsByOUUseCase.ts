@@ -1,13 +1,13 @@
 import { UseCase } from "../UseCase";
 import { getCurrentOpenQuarterlyPeriod, getCurrentOpenYearlyPeriod } from "../../utils/currentPeriodHelper";
 import { Future, FutureData } from "../entities/Future";
-import { GlassDataSubmission } from "../entities/GlassDataSubmission";
+import { DataSubmissionsRead } from "../entities/GlassDataSubmission";
 import { GlassDataSubmissionsRepository } from "../repositories/GlassDataSubmissionRepository";
 
 export class GetOpenDataSubmissionsByOUUseCase implements UseCase {
     constructor(private glassDataSubmissionRepository: GlassDataSubmissionsRepository) {}
 
-    public execute(orgUnit: string): FutureData<GlassDataSubmission[]> {
+    public execute(orgUnit: string): FutureData<DataSubmissionsRead> {
         //Open Data Submissions are for the previous year and quarter
         return Future.joinObj({
             yearlyDataSubmissions: this.glassDataSubmissionRepository.getOpenDataSubmissionsByOU(
@@ -19,8 +19,10 @@ export class GetOpenDataSubmissionsByOUUseCase implements UseCase {
                 getCurrentOpenQuarterlyPeriod()
             ),
         }).flatMap(({ yearlyDataSubmissions, quarterlyDataSubmissions }) => {
-            const consolidatedDataSubmissions = [...yearlyDataSubmissions, ...quarterlyDataSubmissions];
-            return Future.success(consolidatedDataSubmissions);
+            return Future.success({
+                submissions: [...yearlyDataSubmissions.submissions, ...quarterlyDataSubmissions.submissions],
+                blocked: [...yearlyDataSubmissions.blocked, ...quarterlyDataSubmissions.blocked],
+            });
         });
     }
 }

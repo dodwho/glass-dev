@@ -87,7 +87,8 @@ export function describeDataSubmissionsContract(storeName: string, makeHarness: 
 
             const found = await repository.getDataSubmissionsByModuleAndOU("AMC", "ou1").toPromise();
 
-            expect(found.map(ds => ds.id).sort()).toEqual(["a", "b"]);
+            expect(found.submissions.map(ds => ds.id).sort()).toEqual(["a", "b"]);
+            expect(found.blocked).toEqual([]);
         });
 
         it("lists the submissions of one period in one org unit, without the modules that have no open submissions", async () => {
@@ -106,7 +107,8 @@ export function describeDataSubmissionsContract(storeName: string, makeHarness: 
 
             const found = await repository.getOpenDataSubmissionsByOU("ou1", "2024").toPromise();
 
-            expect(found.map(ds => ds.id)).toEqual(["a"]);
+            expect(found.submissions.map(ds => ds.id)).toEqual(["a"]);
+            expect(found.blocked).toEqual([]);
         });
     });
 
