@@ -453,7 +453,7 @@ async function submitYear(
             return { ...row, after, note: after === expected ? "" : `read back as ${after}, expected ${expected}` };
         });
     } catch (error) {
-        return { ...row, note: `not changed: ${errorText(error)}` };
+        return { ...row, note: `not changed or not confirmed (the write is never repeated): ${errorText(error)}` };
     }
 }
 

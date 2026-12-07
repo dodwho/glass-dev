@@ -1,0 +1,367 @@
+import fs from "node:fs";
+import path from "node:path";
+import { DataSubmissionStatusTypes } from "../../domain/entities/GlassDataSubmission";
+import { GlassModule } from "../../domain/entities/GlassModule";
+import { RepairAppended, RepairRead } from "../../data/repositories/GlassDataSubmissionProgramRepository";
+import {
+    DATA_SUBMISSION_STATUSES,
+    parseDataSubmissionKey,
+    stageOfStatusChange,
+} from "../../data/repositories/utils/dataSubmissionsProgram";
+import {
+    buildOperatorPlan,
+    ConfirmationReader,
+    exitCodeFor,
+    OperatorAudit,
+    OperatorRunRequest,
+    runGuardedOperation,
+} from "./operatorGuard";
+
+/*
+ * `yarn submissions-repair-status`: the WHO repair of ONE blocked submission (MF-10 design, package M-repair). A country
+ * can delete its own status events, or two tabs can write at once; the app then refuses the submission (fail closed)
+ * until WHO appends ONE event that follows on from the newest live one. This file decides whether that is allowed and
+ * what the event is; the write itself is the repository's `appendRepairStatus`: one POST, a bounded read-back, never
+ * posted again. Nothing here is called by the readiness reader.
+ */
+
+export type RepairInput = {
+    /** The submission's tracked entity id. */
+    id: string;
+    /** The exact key (module|org unit|period) the operator expects it to hold. */
+    key: string;
+    /** The uid of the newest live status event the operator saw in the dry run. */
+    tail: string;
+    to: string;
+    /** A ticket or a reason: it is in the plan, the audit record and the report. */
+    reason: string;
+};
+
+/** The account as read from `/me`: its user groups decide, never its authorities. */
+export type RepairUser = { id: string; username: string; userGroups: { id: string }[] };
+
+/**
+ * The sharing of the WHO decision stage (`dataSubmissionsProgramIds.whoStage`), as DHIS2 returns it. Its user groups
+ * with data write ARE the WHO operator groups: owner decision of 6 Nov 2026, "the WHO decision stage is writable (data)
+ * by the six module admin groups; no new approver group" (verified on the PREPROD snapshot of 7 Dec 2026: exactly
+ * those six groups write it, public access none, no user writes it).
+ */
+export type WhoStageSharing = {
+    publicAccess?: unknown;
+    userGroupAccesses?: unknown;
+};
+
+export interface RepairRun {
+    request: OperatorRunRequest;
+    actualUrl: string;
+    input: RepairInput;
+    repository: {
+        readForRepair(id: string): { toPromise(): Promise<RepairRead> };
+        appendRepairStatus(repair: {
+            id: string;
+            key: string;
+            enrollment: string;
+            from: DataSubmissionStatusTypes;
+            to: DataSubmissionStatusTypes;
+            changedBy: { id: string; username: string };
+        }): { toPromise(): Promise<RepairAppended> };
+    };
+    readUser: () => Promise<RepairUser>;
+    /** glass/modules: each module's approval user groups. */
+    readModules: () => Promise<GlassModule[]>;
+    /** The WHO decision stage's sharing: which user groups are WHO operators. */
+    readWhoStageSharing: () => Promise<WhoStageSharing>;
+    beforeReads?: () => Promise<void>;
+    confirm: ConfirmationReader;
+    secrets: string[];
+    auditDir: string;
+    log?: (line: string) => void;
+}
+
+export type RepairPlan = {
+    id: string;
+    key: string;
+    enrollment: string;
+    from: DataSubmissionStatusTypes;
+    to: DataSubmissionStatusTypes;
+    stage: "COUNTRY" | "WHO";
+    reason: string;
+    changedBy: { id: string; username: string };
+};
+
+const REFUSED = (text: string) => ({ refusal: text } as const);
+
+const hasIds = (list: unknown): list is { id: string }[] =>
+    Array.isArray(list) && list.every(item => typeof item?.id === "string" && item.id !== "");
+
+/** `rwrw----`: characters 3-4 are data access; the fourth is data write. */
+const writesData = (access: unknown): boolean | undefined =>
+    typeof access === "string" && /^[r-][w-][r-][w-]/.test(access) ? access[3] === "w" : undefined;
+
+/**
+ * The WHO operator groups: the user groups that may write data on the WHO decision stage, or a refusal. A stage anyone
+ * can write (public data write) has no WHO-only group; sharing that cannot be read exactly refuses.
+ */
+export function whoOperatorGroups(sharing: WhoStageSharing): { groups: string[] } | { refusal: string } {
+    const publicWrite = writesData(sharing?.publicAccess);
+    if (publicWrite === undefined)
+        return REFUSED(
+            "The WHO decision stage's public access could not be read: the WHO operator groups are unknown."
+        );
+    if (publicWrite)
+        return REFUSED("The WHO decision stage is writable by everyone (public data write): no group is WHO-only.");
+    const accesses = sharing.userGroupAccesses as { id: string; access?: unknown }[] | undefined;
+    if (!Array.isArray(accesses) || !hasIds(accesses) || accesses.some(item => writesData(item.access) === undefined))
+        return REFUSED("The WHO decision stage's user group sharing could not be read exactly.");
+    const groups = accesses.filter(item => writesData(item.access)).map(item => item.id);
+    if (groups.length === 0) return REFUSED("No user group may write the WHO decision stage: no WHO operator group.");
+    return { groups };
+}
+
+/**
+ * WHO only, by two rules that must BOTH hold through one and the same user group of the account:
+ * A. a WHO operator group: a group with data write on the WHO decision stage (`whoOperatorGroups`; owner decision of
+ *    6 Nov 2026: the six module admin groups);
+ * B. an approval group of the module the key names (`userGroups.approveAccess` in glass/modules: the rule the WHO apps
+ *    use, d2-reports `getUserModules`).
+ * B alone is not enough: the AMC approval list holds the country group "AMR-AMC data capture". A alone is not enough:
+ * the admin group of another module does not approve this one. The DHIS2 `ALL` authority is not part of either: a
+ * superuser of the shared instance in neither group is refused. Anything that cannot be read or matched exactly (no
+ * such module, no approval groups, stage sharing or membership not readable) is a refusal.
+ */
+export function authorizeRepair(
+    user: RepairUser,
+    modules: GlassModule[],
+    whoStage: WhoStageSharing,
+    key: string
+): { refusal?: string } {
+    const parts = parseDataSubmissionKey(key);
+    if (!parts) return REFUSED(`--key "${key}" is not a submission key (module|org unit|period).`);
+    if (!Array.isArray(modules)) return REFUSED("glass/modules could not be read: the account cannot be checked.");
+    const matching = modules.filter(item => item?.id === parts.module);
+    if (matching.length !== 1)
+        return REFUSED(`glass/modules has ${matching.length} modules with the id ${parts.module}: not one.`);
+    const [glassModule] = matching;
+    const approvers = glassModule?.userGroups?.approveAccess;
+    if (!hasIds(approvers) || approvers.length === 0)
+        return REFUSED(`Module ${glassModule?.name ?? parts.module} has no readable approval user groups.`);
+    const operators = whoOperatorGroups(whoStage);
+    if ("refusal" in operators) return operators;
+    if (!hasIds(user.userGroups))
+        return REFUSED(`The user groups of ${user.username} could not be read: the account cannot be checked.`);
+    const mine = new Set(user.userGroups.map(group => group.id));
+    const operatorIds = new Set(operators.groups);
+    const eligible = approvers.filter(group => operatorIds.has(group.id));
+    if (eligible.length === 0)
+        return REFUSED(
+            `No approval user group of module ${glassModule?.name} is a WHO operator group (data write on the WHO decision stage).`
+        );
+    if (!eligible.some(group => mine.has(group.id)))
+        return REFUSED(
+            `${user.username} is not in a user group that both approves module ${glassModule?.name} and is a WHO operator ` +
+                `group (data write on the WHO decision stage): a country account, the admin of another module, or a ` +
+                `superuser outside those groups never repairs it.`
+        );
+    return {};
+}
+
+/**
+ * What the repair would do, or why it must not. The account was authorized for the key's module first
+ * (`authorizeRepair`); every check here is on what was read: the exact identity, that the submission really is
+ * blocked, and that the newest live event is the one the operator named.
+ */
+export function planRepair(
+    read: RepairRead,
+    user: { id: string; username: string },
+    input: RepairInput
+): { plan: RepairPlan } | { refusal: string } {
+    if (!input.reason.trim()) return REFUSED("--reason (a ticket or a few words) is required.");
+    if (!parseDataSubmissionKey(input.key))
+        return REFUSED(`--key "${input.key}" is not a submission key (module|org unit|period).`);
+    if (!DATA_SUBMISSION_STATUSES.includes(input.to as DataSubmissionStatusTypes))
+        return REFUSED(`--to "${input.to}" is not a submission status.`);
+    if (read.kind === "ABSENT") return REFUSED(`No submission ${input.id} can be read.`);
+
+    if (read.id !== input.id) return REFUSED(`The entity read is ${read.id}, not ${input.id}.`);
+    if (read.key !== input.key)
+        return REFUSED(`${input.id} holds the key ${read.key ?? "(none)"}, not the expected ${input.key}.`);
+    if (!read.blocked)
+        return REFUSED(
+            read.problem
+                ? `${input.id} cannot be trusted and a repair event would not help: ${read.problem}`
+                : `${input.id} is not blocked: there is nothing to repair.`
+        );
+    if (!read.enrollment) return REFUSED(`${input.id} has no enrolment in the submissions program.`);
+    if (read.tails.length === 0)
+        return REFUSED(
+            `${input.id} has no live status change to follow on from (every one was deleted): not supported by this tool.`
+        );
+    const tail = read.tails.find(item => item.event === input.tail);
+    if (!tail)
+        return REFUSED(
+            `The newest live status event is ${read.tails.map(item => item.event).join(", ")}, not ${
+                input.tail
+            }: it changed since the dry run.`
+        );
+    if (!tail.status || !DATA_SUBMISSION_STATUSES.includes(tail.status))
+        return REFUSED(`The newest status event ${tail.event} holds no valid status.`);
+
+    const to = input.to as DataSubmissionStatusTypes;
+    return {
+        plan: {
+            id: input.id,
+            key: input.key,
+            enrollment: read.enrollment,
+            from: tail.status,
+            to,
+            stage: stageOfStatusChange({ from: tail.status, to }),
+            reason: input.reason.trim(),
+            changedBy: { id: user.id, username: user.username },
+        },
+    };
+}
+
+export interface RepairResult {
+    exitCode: number;
+    audit?: OperatorAudit;
+    outcome: "DRY_RUN" | "REFUSED" | "SAVED" | "NOT_SAVED" | "COULD_NOT_VERIFY" | "FAILED";
+    reportPath?: string;
+}
+
+/**
+ * One target per run. Dry run by default (GET only). With --execute, and on PROD the typed phrase: one write attempt, no
+ * replay when the answer is unclear, a bounded read-back, and a report file that says exactly what is known.
+ */
+export async function runRepair(run: RepairRun): Promise<RepairResult> {
+    const lines: string[] = [];
+    const log = (line: string) => {
+        lines.push(line);
+        (run.log ?? console.log)(line);
+    };
+    let appended: RepairAppended | undefined;
+    let before: RepairRead | undefined;
+    let refusal: string | undefined;
+
+    const finish = (outcome: RepairResult["outcome"], exitCode: number, audit?: OperatorAudit): RepairResult => {
+        log(`Outcome: ${outcome} for ${run.input.id} (${run.input.key})`);
+        fs.mkdirSync(run.auditDir, { recursive: true });
+        const reportPath = path.join(
+            run.auditDir,
+            `repair-${run.input.id}_${new Date().toISOString().replace(/[:.]/g, "-")}.txt`
+        );
+        fs.writeFileSync(reportPath, lines.join("\n") + "\n", { flag: "wx" });
+        return { exitCode, audit, outcome, reportPath };
+    };
+
+    const repairPlan = (items: RepairPlan[]) =>
+        buildOperatorPlan<RepairPlan>({
+            operation: "repair-submission-status",
+            objectType: "submission",
+            ownershipBasis:
+                "a Tracker data submission whose key and id are the ones named, blocked in its status chain, repaired by a " +
+                "WHO operator (a group with data write on the WHO decision stage) that approves its module (approval user groups " +
+                "in glass/modules) by appending one event after the newest live status event",
+            scope: {
+                id: run.input.id,
+                key: run.input.key,
+                tailEvent: run.input.tail,
+                to: run.input.to,
+                reason: run.input.reason,
+            },
+            items,
+            describe: item => `${item.id} ${item.from} -> ${item.to}`,
+            checkOwnership: () => (refusal ? { owned: false, reason: refusal } : { owned: true }),
+            concurrency: 1,
+        });
+    const refusedPlan = (reason: string) => {
+        refusal = reason;
+        return repairPlan([]);
+    };
+
+    const { audit } = await runGuardedOperation<RepairPlan>({
+        request: run.request,
+        actualUrl: run.actualUrl,
+        buildPlan: async () => {
+            await run.beforeReads?.();
+            // The account first: a refused or unreadable account never reads the submission. A failed read refuses.
+            let user: RepairUser | undefined;
+            try {
+                user = await run.readUser();
+                refusal = authorizeRepair(
+                    user,
+                    await run.readModules(),
+                    await run.readWhoStageSharing(),
+                    run.input.key
+                ).refusal;
+            } catch (error) {
+                // Message only: a d2-api error object carries the request headers, including the access token.
+                refusal = `The account, glass/modules or the WHO decision stage's sharing could not be read, so the account cannot be checked: ${
+                    error instanceof Error ? error.message : String(error)
+                }`;
+            }
+            if (!user || refusal) {
+                log(`REFUSED: ${refusal}`);
+                return refusedPlan(refusal ?? "the account could not be read");
+            }
+            before = await run.repository.readForRepair(run.input.id).toPromise();
+            if (before.kind === "FOUND")
+                log(
+                    `Before: ${before.id} key ${before.key ?? "(none)"} blocked=${
+                        before.blocked
+                    }; newest live status event(s): ${
+                        before.tails
+                            .map(item => `${item.event} ${item.status ?? "?"} at ${item.occurredAt}`)
+                            .join("; ") || "none"
+                    }${before.problem ? `; reason: ${before.problem}` : ""}`
+                );
+            const planned = planRepair(before, user, run.input);
+            refusal = "refusal" in planned ? planned.refusal : undefined;
+            if (refusal) log(`REFUSED: ${refusal}`);
+            else if ("plan" in planned)
+                log(
+                    `Plan: append ${planned.plan.stage} event ${planned.plan.from} -> ${planned.plan.to} to ${planned.plan.id} (${planned.plan.reason})`
+                );
+            return repairPlan("plan" in planned ? [planned.plan] : []);
+        },
+        policy: {
+            maxObjects: 1,
+            expectedCount: 1,
+            requireExpectedCount: false,
+            maxConcurrency: 1,
+            requiredScope: ["id", "key", "tailEvent", "to", "reason"],
+        },
+        stopOnFailure: true,
+        apply: async plan => {
+            appended = await run.repository.appendRepairStatus(plan).toPromise();
+            if (appended.result === "SAVED") return;
+            // Never posted again: say what is known and what is not.
+            throw new Error(
+                appended.result === "NOT_SAVED"
+                    ? `NOT_SAVED (DHIS2 refused it): ${appended.reason}`
+                    : `COULD_NOT_VERIFY: ${appended.reason}. The event may still be stored. Do not run this again: read the submission first.`
+            );
+        },
+        verify: async () => {
+            const after = await run.repository.readForRepair(run.input.id).toPromise();
+            if (after.kind !== "FOUND") return "the submission cannot be read after the repair";
+            log(
+                `After: blocked=${after.blocked}; newest live status event(s): ${after.tails
+                    .map(item => `${item.event} ${item.status ?? "?"}`)
+                    .join("; ")}`
+            );
+            if (after.blocked || after.problem) return `the submission is still blocked: ${after.problem ?? "unknown"}`;
+            return undefined;
+        },
+        confirm: run.confirm,
+        secrets: run.secrets,
+        auditDir: run.auditDir,
+        log,
+    });
+
+    if (audit.mode === "dry-run") return finish(refusal ? "REFUSED" : "DRY_RUN", exitCodeFor(audit), audit);
+    if (audit.outcome === "REFUSED") return finish("REFUSED", exitCodeFor(audit), audit);
+    if (audit.outcome === "SUCCEEDED") return finish("SAVED", 0, audit);
+    // After the write: the repository's own word when it spoke, otherwise the write was not attempted or the read-back failed.
+    if (appended?.result === "SAVED") return finish("COULD_NOT_VERIFY", exitCodeFor(audit), audit);
+    return finish(appended ? appended.result : "FAILED", exitCodeFor(audit), audit);
+}

@@ -32,7 +32,7 @@ function setup(moduleName: string, options: FakeOptions, storedPeriods: string[]
         storedPeriods.map(period => submission(`stored${period}`, { period, module: `id-${moduleName}` })),
         options
     );
-    const repository = new GlassDataSubmissionProgramRepository(program.api, noModules, [0, 0], [0, 0]);
+    const repository = new GlassDataSubmissionProgramRepository(program.api, noModules, [0, 0]);
     const appContext = {
         compositionRoot: {
             glassDataSubmission: {

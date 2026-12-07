@@ -7,7 +7,8 @@ import { changedBy, submission } from "./glassDataSubmissionsContract";
 
 // A status change adds one event. When the answer is a 500, a timeout or a lost response, the submission's events are
 // read back by its stored entity id and the intended event is looked for by its content (stage, status, org unit,
-// enrolment): SAVED, NOT_SAVED (write again, same event uid, bounded) or COULD_NOT_VERIFY (stop, never write again).
+// enrolment): SAVED, NOT_SAVED (only a definite refusal) or COULD_NOT_VERIFY. A status change is posted ONCE (decision
+// D1, 7 Dec 2026): an ambiguous answer is never evidence that the write failed, and nothing is ever posted again.
 
 const ID = "ds1";
 const complete = () =>
@@ -17,9 +18,15 @@ const change = { from: ["COMPLETE" as const], to: "PENDING_APPROVAL" as const };
 const noModules = { listCollection: () => Future.success([]) } as unknown as DataStoreClient;
 
 /** Waits are zero in tests; the real defaults are 250 ms and then 750 ms. */
-function repositoryFor(program: ReturnType<typeof fakeProgram>, writeBackoffMs = [0, 0], readBackoffMs = [0, 0]) {
-    return new GlassDataSubmissionProgramRepository(program.api, noModules, writeBackoffMs, readBackoffMs);
+function repositoryFor(program: ReturnType<typeof fakeProgram>, readBackoffMs = [0, 0]) {
+    return new GlassDataSubmissionProgramRepository(program.api, noModules, readBackoffMs);
 }
+
+const errorOf = (promise: Promise<unknown>) =>
+    promise.then(
+        () => undefined,
+        (e: unknown) => String(e)
+    );
 
 const events = (program: ReturnType<typeof fakeProgram>) => program.entity(ID)?.enrollments[0]?.events ?? [];
 const statusPosts = (program: ReturnType<typeof fakeProgram>) => program.requests.posts.map(post => post.request);
@@ -61,34 +68,52 @@ describe("GlassDataSubmissionProgramRepository.changeStatus: ambiguous answers a
         }
     );
 
-    it("HTTP 500 with nothing stored: the same event is posted again, once stored it is saved exactly once", async () => {
-        const program = programWith({ ambiguousPost: { mode: "http-500", persisted: false } });
+    it.each(["lose-response", "http-500"] as const)(
+        "%s with nothing stored: one post, could not be confirmed (never 'not saved'), nothing written",
+        async mode => {
+            const program = programWith({ ambiguousPost: { mode, persisted: false, times: 10 } });
 
-        await repositoryFor(program).changeStatus(ID, change, changedBy).toPromise();
+            const error = await errorOf(repositoryFor(program).changeStatus(ID, change, changedBy).toPromise());
 
-        const posted = statusPosts(program);
-        expect(posted).toHaveLength(2);
-        expect(posted[1].events[0].event).toBe(posted[0].events[0].event);
+            expect(error).toMatch(/could not be confirmed/);
+            expect(error).toMatch(/do not repeat/);
+            expect(error).not.toMatch(/was not saved/);
+            expect(program.requests.posts).toHaveLength(1);
+            expect(events(program)).toHaveLength(1);
+        }
+    );
+
+    it("the write lands after the answer was lost and the reads were empty: still one post, and no second event ever", async () => {
+        const program = programWith({ ambiguousPost: { mode: "lose-response", persisted: false, times: 10 } });
+
+        const error = await errorOf(repositoryFor(program).changeStatus(ID, change, changedBy).toPromise());
+        // The first write commits late, after the verification gave up.
+        const posted = statusPosts(program)[0].events[0];
+        events(program).push({
+            event: posted.event,
+            program: ids.program,
+            programStage: posted.programStage,
+            orgUnit: posted.orgUnit,
+            occurredAt: posted.occurredAt,
+            status: "COMPLETED",
+            dataValues: posted.dataValues,
+        });
+        await new Promise(resolve => setTimeout(resolve, 20));
+
+        expect(error).toMatch(/could not be confirmed/);
+        expect(program.requests.posts).toHaveLength(1);
         expect(events(program)).toHaveLength(2);
     });
 
-    it("HTTP 500 every time with nothing stored: three posts at most, then an error that says it was not saved", async () => {
+    it("a 5xx while the old status is still shown does not make a second post on its own, whatever the number of reads", async () => {
         const program = programWith({ ambiguousPost: { mode: "http-500", persisted: false, times: 10 } });
 
-        const error = await repositoryFor(program)
-            .changeStatus(ID, change, changedBy)
-            .toPromise()
-            .then(
-                () => undefined,
-                (e: unknown) => String(e)
-            );
+        await errorOf(repositoryFor(program, [0, 0, 0, 0, 0]).changeStatus(ID, change, changedBy).toPromise());
 
-        expect(error).toMatch(/was not saved/);
-        expect(program.requests.posts).toHaveLength(3);
-        expect(events(program)).toHaveLength(1);
+        expect(program.requests.posts).toHaveLength(1);
     });
 
-    it("a refusal (409) with nothing stored is final: one post, not saved, no retry", async () => {
+    it("a definite refusal (409) with nothing stored is final: one post, NOT_SAVED, no retry", async () => {
         const program = fakeProgram(
             [
                 submission(ID, {

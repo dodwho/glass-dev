@@ -20,7 +20,7 @@ const noModules = { listCollection: () => Future.success([]) } as unknown as Dat
 
 /** Waits run at once in tests; the real default waits 250 ms and then 750 ms before each repeat of a failed read. */
 function repositoryFor(program: ReturnType<typeof fakeProgram>, readBackoffMs: number[] = [0, 0]) {
-    return new GlassDataSubmissionProgramRepository(program.api, noModules, [0, 0], readBackoffMs);
+    return new GlassDataSubmissionProgramRepository(program.api, noModules, readBackoffMs);
 }
 
 /** The end of one explicit create. A read that failed or an untrusted entity is the error channel, not a result. */

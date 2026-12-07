@@ -19,7 +19,25 @@ const PREPARE_KEY_CLI = [
     "scripts/submissions_prepare_key.ts",
     "scripts/utils/submissionsPrepareKey.ts",
     "scripts/utils/submissionsPrepareKeyRun.ts",
+    // The bulk mode of the same command (`--from <readiness.json>`): the same reads and the same one create per key.
+    "scripts/utils/submissionsPrepareBulk.ts",
 ];
+
+/**
+ * Read-only and WHO-only operator tools of the final safety package (7 Dec 2026). They build the Tracker repository
+ * directly, like the prepare-key command. Only the readiness readers read the old DataStore key (GET only).
+ */
+const OPERATOR_TOOLS = [
+    "scripts/submissions_readiness.ts",
+    "scripts/repair_submission_status.ts",
+    "scripts/utils/repairSubmissionStatus.ts",
+    "scripts/utils/submissionsReadiness.ts",
+    "scripts/utils/submissionsReadinessReaders.ts",
+    "scripts/utils/submissionsReadinessRun.ts",
+    "scripts/utils/submissionsReadinessTypes.ts",
+];
+const ALLOWED_ADAPTER_NAMERS = [...PREPARE_KEY_CLI, ...OPERATOR_TOOLS];
+const LEGACY_KEY_READERS = ["scripts/utils/submissionsReadinessReaders.ts"];
 
 describe("scripts and the data submissions store", () => {
     it("no script builds the DataStore repository itself, so all follow the dataSubmissionsStore setting", () => {
@@ -30,7 +48,7 @@ describe("scripts and the data submissions store", () => {
         const offenders = files.filter(
             file =>
                 readFileSync(file, "utf8").includes("GlassDataSubmissionsDefaultRepository") &&
-                !PREPARE_KEY_CLI.includes(path.relative(srcDir, file).split(path.sep).join("/"))
+                !ALLOWED_ADAPTER_NAMERS.includes(path.relative(srcDir, file).split(path.sep).join("/"))
         );
 
         expect(files.length).toBeGreaterThan(10);
@@ -53,18 +71,24 @@ describe("the app and the stores", () => {
     it("only the selector and the two adapters name an adapter: the webapp, the domain and the scripts never do", () => {
         const namers = sourceFiles.filter(file => adapters.test(read(file)));
 
-        expect(namers.filter(file => !PREPARE_KEY_CLI.includes(file)).sort()).toEqual([
+        expect(namers.filter(file => !ALLOWED_ADAPTER_NAMERS.includes(file)).sort()).toEqual([
             "data/repositories/GlassDataSubmissionDefaultRepository.ts",
             "data/repositories/GlassDataSubmissionProgramRepository.ts",
             "data/repositories/GlassDataSubmissionSelectedRepository.ts",
         ]);
     });
 
-    it("the prepare-key command is the only script that names the Tracker adapter, and it never reads the DataStore key", () => {
+    it("only the prepare-key command and the operator tools name the Tracker adapter, and none but the readers reads the DataStore key", () => {
         const namers = sourceFiles.filter(file => file.startsWith("scripts/") && adapters.test(read(file)));
 
-        expect(namers.sort()).toEqual([...PREPARE_KEY_CLI].sort());
-        expect(PREPARE_KEY_CLI.filter(file => read(file).includes("DataStoreKeys.DATA_SUBMISSIONS"))).toEqual([]);
+        // Every file that names an adapter is on the lists; the lists hold no file that does not exist.
+        expect(namers.filter(file => !ALLOWED_ADAPTER_NAMERS.includes(file)).sort()).toEqual([]);
+        expect(ALLOWED_ADAPTER_NAMERS.filter(file => !sourceFiles.includes(file))).toEqual([]);
+        expect(
+            [...PREPARE_KEY_CLI, ...OPERATOR_TOOLS].filter(
+                file => !LEGACY_KEY_READERS.includes(file) && read(file).includes("DataStoreKeys.DATA_SUBMISSIONS")
+            )
+        ).toEqual([]);
     });
 
     it("the DataStore key of the old store is read only by its adapter and by the migration, which reads it by design", () => {
@@ -73,6 +97,7 @@ describe("the app and the stores", () => {
         expect(readers.sort()).toEqual([
             "data/repositories/GlassDataSubmissionDefaultRepository.ts",
             "scripts/submissions_datastore_to_program_migration.ts",
+            ...LEGACY_KEY_READERS,
         ]);
     });
 });

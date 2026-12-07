@@ -1,6 +1,12 @@
 import { UseCase } from "../UseCase";
 import { Future, FutureData } from "../entities/Future";
-import { DataSubmissionStatusTypes, pickDataSubmission } from "../entities/GlassDataSubmission";
+import {
+    DataSubmissionStatusTypes,
+    GlassDataSubmission,
+    pickDataSubmission,
+    StatusChangedBy,
+    statusChangeFailureOf,
+} from "../entities/GlassDataSubmission";
 import { GlassUploads } from "../entities/GlassUploads";
 import { GlassDataSubmissionsRepository } from "../repositories/GlassDataSubmissionRepository";
 import { GlassDocumentsRepository } from "../repositories/GlassDocumentsRepository";
@@ -15,9 +21,26 @@ export const RESET_AFTER_DELETE_FROM: DataSubmissionStatusTypes[] = ["COMPLETE",
 
 /**
  * The upload and its documents are deleted. statusWarning: its data submission may still claim completed data, because
- * the status reset failed or could not be checked; it names what to fix by hand. Callers show it, never a plain success.
+ * the status reset failed, could not be confirmed, or was not attempted; it says which, and what to do. Callers show
+ * it, never a plain success.
  */
 export type UploadDeleted = { statusWarning: Maybe<string> };
+
+type ResetNeeded = { submission: GlassDataSubmission; changedBy: StatusChangedBy } | undefined;
+
+/** The three ends of a failed reset (decision 7 Dec 2026): refused, sent but unconfirmed, or never sent. */
+export function resetStatusWarning(upload: GlassUploads, error: string, sent: boolean): string {
+    const which = `its data submission (module ${upload.module}, org unit ${upload.orgUnit}, period ${upload.period})`;
+    const { kind, reason } = sent ? statusChangeFailureOf(error) : { kind: "NOT_SENT" as const, reason: error };
+    switch (kind) {
+        case "SENT_REFUSED":
+            return `Upload ${upload.id} was deleted. Submission status could not be reset: the reset of ${which} to NOT_COMPLETED was refused (${reason}). If no completed upload is left, set it to NOT_COMPLETED by hand.`;
+        case "SENT_UNCONFIRMED":
+            return `Upload ${upload.id} was deleted. Submission status reset could not be confirmed. Reload and verify the submission status before taking any further action. Do not repeat the reset until its current state is known. (${which}: ${reason})`;
+        case "NOT_SENT":
+            return `Upload ${upload.id} was deleted. The submission status reset was NOT attempted, because the current state of ${which} could not be established (${reason}). Nothing was sent. Reload and check its status; if no completed upload is left and it still shows completed data, set it to NOT_COMPLETED by hand.`;
+    }
+}
 
 type UploadRead = { upload: GlassUploads } | { readError: string };
 
@@ -73,8 +96,11 @@ export class DeleteDocumentInfoByUploadIdUseCase implements UseCase {
     private resetStatusAfterLastCompletedUpload(upload: GlassUploads): FutureData<UploadDeleted> {
         const done: UploadDeleted = { statusWarning: undefined };
         if (upload.status.toUpperCase() !== "COMPLETED") return Future.success(done);
+        const warn = (error: unknown, sent: boolean) =>
+            Future.success<UploadDeleted, string>({ statusWarning: resetStatusWarning(upload, String(error), sent) });
 
-        return Future.joinObj({
+        // Every read before the reset: a failure here means nothing was sent.
+        const needed: FutureData<ResetNeeded> = Future.joinObj({
             module: this.glassModuleRepository.getById(upload.module),
             uploads: this.glassUploadsRepository.getUploadsByModuleOUPeriod({
                 moduleId: upload.module,
@@ -86,39 +112,44 @@ export class DeleteDocumentInfoByUploadIdUseCase implements UseCase {
                 upload.orgUnit,
                 upload.period
             ),
-        })
-            .flatMap(({ module, uploads, submissions }): FutureData<UploadDeleted> => {
-                const completeStatusChange = moduleProperties.get(module.name)?.completeStatusChange;
-                const completesByDataset =
-                    completeStatusChange === "DATASET" || completeStatusChange === "QUESTIONNAIRE_AND_DATASET";
-                const completedUploadLeft = uploads.some(
-                    other => other.id !== upload.id && other.status.toUpperCase() === "COMPLETED"
-                );
-                const submission = pickDataSubmission(submissions);
-
-                if (
-                    !completesByDataset ||
-                    completedUploadLeft ||
-                    !submission ||
-                    !RESET_AFTER_DELETE_FROM.includes(submission.status)
-                )
-                    return Future.success(done);
-
-                return this.instanceRepository
-                    .getCurrentUser()
-                    .flatMap(user =>
-                        this.glassDataSubmissionRepository.changeStatus(
-                            submission.id,
-                            { from: RESET_AFTER_DELETE_FROM, to: "NOT_COMPLETED" },
-                            { id: user.id, username: user.username }
-                        )
-                    )
-                    .map(() => done);
-            })
-            .flatMapError(error =>
-                Future.success<UploadDeleted, string>({
-                    statusWarning: `Upload ${upload.id} was deleted, but the status of its data submission (module ${upload.module}, org unit ${upload.orgUnit}, period ${upload.period}) was not reset to NOT_COMPLETED: ${error}. If no completed upload is left, set it to NOT_COMPLETED by hand.`,
-                })
+        }).flatMap(({ module, uploads, submissions }): FutureData<ResetNeeded> => {
+            const completeStatusChange = moduleProperties.get(module.name)?.completeStatusChange;
+            const completesByDataset =
+                completeStatusChange === "DATASET" || completeStatusChange === "QUESTIONNAIRE_AND_DATASET";
+            const completedUploadLeft = uploads.some(
+                other => other.id !== upload.id && other.status.toUpperCase() === "COMPLETED"
             );
+            const submission = pickDataSubmission(submissions);
+
+            if (
+                !completesByDataset ||
+                completedUploadLeft ||
+                !submission ||
+                !RESET_AFTER_DELETE_FROM.includes(submission.status)
+            )
+                return Future.success(undefined);
+
+            return this.instanceRepository
+                .getCurrentUser()
+                .map(user => ({ submission, changedBy: { id: user.id, username: user.username } }));
+        });
+
+        return needed
+            .map((reset): { reset: ResetNeeded } | { readError: string } => ({ reset }))
+            .flatMapError(error => Future.success<{ readError: string }, string>({ readError: String(error) }))
+            .flatMap(step => {
+                if ("readError" in step) return warn(step.readError, false);
+                const { reset } = step;
+                if (!reset) return Future.success<UploadDeleted, string>(done);
+                // Asked once. Its own message says whether it was refused, unconfirmed, or stopped before writing.
+                return this.glassDataSubmissionRepository
+                    .changeStatus(
+                        reset.submission.id,
+                        { from: RESET_AFTER_DELETE_FROM, to: "NOT_COMPLETED" },
+                        reset.changedBy
+                    )
+                    .map(() => done)
+                    .flatMapError(error => warn(error, true));
+            });
     }
 }

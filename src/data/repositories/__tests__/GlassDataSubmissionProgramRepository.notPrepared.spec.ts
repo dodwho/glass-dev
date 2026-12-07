@@ -19,7 +19,7 @@ const noModules = { listCollection: () => Future.success([]) } as unknown as Dat
 const candidate = (period: string) => submission(`candidate${period}`, { period });
 
 function repositoryFor(program: ReturnType<typeof fakeProgram>) {
-    return new GlassDataSubmissionProgramRepository(program.api, noModules, [0, 0], [0, 0]);
+    return new GlassDataSubmissionProgramRepository(program.api, noModules, [0, 0]);
 }
 
 /** A country account: every create would be refused with E5000 listed first, then E1001 (lab MF-1, P4). */

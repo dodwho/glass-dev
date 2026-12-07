@@ -27,6 +27,8 @@ import {
     KeyReadFailed,
     newSubmissionCandidate,
     PrepareKeyRequest,
+    READINESS_AFTER_PREPARATION,
+    requireLegacyFreezeGate,
 } from "./submissionsPrepareKey";
 
 /** The one word the operator reads at the end of a run (the first line of the report, and the audit reason). */
@@ -57,6 +59,8 @@ export interface PrepareKeyRun {
     /** Read-only here: only its `getSpecificDataSubmission` is used, to see a DataStore copy of the key. */
     legacy: GlassDataSubmissionsRepository;
     readModules: () => Promise<GlassModule[]>;
+    /** The operator states that the legacy freeze gate holds (`LEGACY_FREEZE_GATE`): required with --execute. */
+    legacyFrozen: boolean;
     /** Called once, after the target, host and request are checked and before the first read of the key. */
     beforeReads?: () => Promise<void>;
     confirm: ConfirmationReader;
@@ -89,7 +93,8 @@ function readerOf(run: PrepareKeyRun): KeyReader {
  */
 export async function runPrepareKey(run: PrepareKeyRun): Promise<PrepareKeyResult> {
     const log = run.log ?? console.log;
-    resolveOperatorRun(run.request, run.actualUrl);
+    const operator = resolveOperatorRun(run.request, run.actualUrl);
+    requireLegacyFreezeGate(operator.mode === "execute", run.legacyFrozen, log);
     await run.beforeReads?.();
     const request = checkPrepareKeyRequest(run.input, await run.readModules(), run.asOf);
     const key = dataSubmissionKey(request);
@@ -151,6 +156,7 @@ export async function runPrepareKey(run: PrepareKeyRun): Promise<PrepareKeyResul
 
     const outcome = outcomeOf(classification, created, audit);
     log(`Outcome: ${outcome} for ${key}`);
+    if (audit.mode === "execute") log(READINESS_AFTER_PREPARATION);
     return { outcome, exitCode: exitCodeFor(audit), audit };
 }
 

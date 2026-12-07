@@ -208,6 +208,11 @@ export class GlassUploadsProgramRepository implements GlassUploadsRepository {
         });
     }
 
+    /** Reads only, for `yarn submissions-readiness`: every upload that is not deleted, in every org unit. Any failed page fails the read. */
+    getAllUploads(): FutureData<GlassUploads[]> {
+        return this.getUploadsByFilters({ orgUnitMode: "ALL" });
+    }
+
     private getUploadsByFilters(filters: {
         orgUnit?: Id;
         occurredAfter?: string;

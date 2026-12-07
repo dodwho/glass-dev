@@ -19,6 +19,36 @@ const QUARTERLY_PERIOD = /^\d{4}Q[1-4]$/;
 
 export type PrepareKeyRequest = Pick<GlassDataSubmission, "module" | "orgUnit" | "period">;
 
+/**
+ * The cutover runbook gate every `--execute` of this command needs (single key and bulk; owner decision 7 Dec 2026).
+ * `--legacy-frozen` is the operator's statement that it holds: no code can prove that no old browser tab or session can
+ * still write a legacy key. The checks the tool does make (the DataStore fingerprint, the per-key re-read) only catch a
+ * legacy write that has already happened.
+ */
+export const LEGACY_FREEZE_GATE = [
+    "LEGACY FREEZE GATE (cutover runbook). --legacy-frozen states that ALL of these hold; this tool cannot prove them:",
+    "  1. the legacy-key lock/freeze on glass/data-submissions is enabled (checked by reading the key's sharing);",
+    "  2. no legacy GLASS build or session is used to create submissions (no pre-1.7.0 app, no DataStore-writing script);",
+    "  3. superusers and operators were told not to open or use legacy submission creation during the freeze " +
+        "(the lock does not bind ALL accounts);",
+    "  4. a readiness run inside the freeze shows legacy-only = 0 (C3);",
+    "  5. immediately after this preparation, the readiness reader is run again.",
+];
+
+/** Prints the gate before any `--execute`, and refuses it without `--legacy-frozen`. There is no other way past it. */
+export function requireLegacyFreezeGate(execute: boolean, legacyFrozen: boolean, log: (line: string) => void): void {
+    if (!execute) return;
+    LEGACY_FREEZE_GATE.forEach(line => log(line));
+    if (!legacyFrozen)
+        throw new OperatorGuardError(
+            "--execute needs --legacy-frozen: keys are prepared only inside the freeze, once every step of the gate above is done (decision D4)."
+        );
+}
+
+/** Gate step 5, said after every `--execute`, whatever its outcome. */
+export const READINESS_AFTER_PREPARATION =
+    "Gate step 5: run yarn submissions-readiness again now; it must show legacy-only = 0 and the prepared keys READY.";
+
 /** The module the operator named (its id or its name), and the key parts the app stores under. Refuses, never guesses. */
 export function checkPrepareKeyRequest(
     input: { module: string; orgUnit: string; period: string },

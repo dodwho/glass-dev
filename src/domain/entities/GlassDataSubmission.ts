@@ -94,6 +94,35 @@ export function statusConflictMessage(current: DataSubmissionStatusTypes, change
     return `The data submission is now ${current}, so it cannot be changed to ${change.to}. It may have been changed meanwhile: please reload the page.`;
 }
 
+/** A status change that was sent and definitely refused: nothing was stored. */
+export function statusChangeNotSavedMessage(id: string, reason: string): string {
+    return `Data submission ${id}: the status change was not saved: ${reason}`;
+}
+
+/** A status change that was sent once and whose outcome is unknown: it may still be stored, so it is never repeated. */
+export function statusChangeUnconfirmedMessage(id: string, reason: string): string {
+    return (
+        `Data submission ${id} could not be confirmed (${reason}). Reload the page ` +
+        `and check its status before trying again; do not repeat the action.`
+    );
+}
+
+/**
+ * How a failed `changeStatus` ended, from its message, and the reason inside it: SENT_REFUSED and SENT_UNCONFIRMED are
+ * the two texts above; any other failure (a read, a blocked chain, a status conflict) came before the write, so nothing
+ * was sent.
+ */
+export function statusChangeFailureOf(error: string): {
+    kind: "SENT_REFUSED" | "SENT_UNCONFIRMED" | "NOT_SENT";
+    reason: string;
+} {
+    const refused = /^Data submission \S+: the status change was not saved: ([\s\S]*)$/.exec(error);
+    if (refused) return { kind: "SENT_REFUSED", reason: refused[1] ?? "" };
+    const unconfirmed = /^Data submission \S+ could not be confirmed \(([\s\S]*)\)\. Reload the page /.exec(error);
+    if (unconfirmed) return { kind: "SENT_UNCONFIRMED", reason: unconfirmed[1] ?? "" };
+    return { kind: "NOT_SENT", reason: error };
+}
+
 /**
  * What a user sees when the submission for a key was not prepared by the GLASS team. In Tracker mode a page load never
  * creates one (decision 7 Dec 2026): the operator command does. One fixed text, so a screen can tell this expected

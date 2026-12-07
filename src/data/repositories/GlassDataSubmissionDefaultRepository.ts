@@ -6,6 +6,7 @@ import {
     pickDataSubmission,
     StatusChange,
     StatusChangedBy,
+    statusChangeUnconfirmedMessage,
     statusConflictMessage,
     withoutModulesWithoutOpenSubmissions,
 } from "../../domain/entities/GlassDataSubmission";
@@ -113,7 +114,10 @@ export class GlassDataSubmissionsDefaultRepository implements GlassDataSubmissio
                         changedBy,
                     });
                     dataSubmission.status = change.to;
-                    return this.dataStoreClient.saveObject(DataStoreKeys.DATA_SUBMISSIONS, dataSubmissions);
+                    // The write was sent: a failure here does not say whether the list was saved.
+                    return this.dataStoreClient
+                        .saveObject(DataStoreKeys.DATA_SUBMISSIONS, dataSubmissions)
+                        .flatMapError(error => Future.error(statusChangeUnconfirmedMessage(id, String(error))));
                 })
         );
     }

@@ -3,11 +3,14 @@ import { Future, FutureData } from "../../domain/entities/Future";
 import {
     BlockedDataSubmission,
     blockedMessage,
+    DataSubmissionStatusTypes,
     DataSubmissionsRead,
     GlassDataSubmission,
     pickDataSubmission,
     StatusChange,
     StatusChangedBy,
+    statusChangeNotSavedMessage,
+    statusChangeUnconfirmedMessage,
     statusConflictMessage,
     submissionNotPreparedMessage,
     withoutModulesWithoutOpenSubmissions,
@@ -83,7 +86,9 @@ const fields = {
 type Query =
     | { orgUnit: string; filter?: string }
     // A status change knows only the submission id, so it asks for that entity among those the user can reach.
-    | { trackedEntity: string };
+    | { trackedEntity: string }
+    // The readiness reader (read only): every entity of the program.
+    | { all: true };
 
 type StoredEntity = {
     trackedEntity?: string;
@@ -183,14 +188,53 @@ export type DerivedRead =
     /** A live entity: `outcome` is `verifyStoredEntity` for the expected key and org unit. */
     | { kind: "LIVE"; outcome: WriteOutcome };
 
-/** How a status change ended; `retry` says whether posting the same event again can help. */
+/** One stored entity as the readiness reader sees it: what the app's own parser made of it, nothing else. */
+export type SnapshotEntity = {
+    id: string;
+    key?: string;
+    type?: string;
+    orgUnit?: string;
+    /** Live enrolments in the submissions program. */
+    enrollmentCount: number;
+    /** Live events of a stage this app does not know. */
+    unknownStageEvents: number;
+    /** `parseEntity` could not read it, or its key cannot be believed: the text is for the operator only. */
+    problem?: string;
+    /** The key can be believed but the status chain is broken (MF-10): the submission needs a WHO repair. */
+    blocked?: string;
+};
+
+/** Everything the program holds, read only. `mark` changes when anything is added, changed or deleted. */
+export type ProgramSnapshot = { entities: SnapshotEntity[]; deletedIds: string[]; mark: string };
+
+/** One status event as the repair tool needs it. */
+export type RepairEvent = { event: string; status: DataSubmissionStatusTypes | undefined; occurredAt: string };
+
+/** What the repair tool reads about one entity: events judged by the app's own rules, deleted ones included. */
+export type RepairRead =
+    | { kind: "ABSENT" }
+    | {
+          kind: "FOUND";
+          id: string;
+          key?: string;
+          orgUnit?: string;
+          enrollment?: string;
+          /** undefined when the submission reads fine; the app's text when it is blocked or cannot be trusted. */
+          problem?: string;
+          blocked: boolean;
+          /** The live status events with the newest time (more than one when their order is unknown). */
+          tails: RepairEvent[];
+          liveEventIds: string[];
+      };
+
+/** How a repair append ended: the same three results as a status change. */
+export type RepairAppended = StatusSettled;
+
+/** How a status change ended. Only a definite refusal is NOT_SAVED; the event is never posted again. */
 type StatusSettled =
     | { result: "SAVED" }
-    | { result: "NOT_SAVED"; reason: string; retry: boolean }
+    | { result: "NOT_SAVED"; reason: string }
     | { result: "COULD_NOT_VERIFY"; reason: string };
-
-/** A status change is posted once and retried at most this many times, and only when it is known not to be stored. */
-const DEFAULT_RETRY_BACKOFF_MS = [250, 750];
 
 /** A failed read-back is repeated at most twice (3 reads), never with a write in between. */
 const DEFAULT_READ_BACKOFF_MS = [250, 750];
@@ -202,14 +246,11 @@ const DEFAULT_READ_BACKOFF_MS = [250, 750];
  */
 export class GlassDataSubmissionProgramRepository implements GlassDataSubmissionsRepository {
     /**
-     * `retryBackoffMs`: one wait before each retry of a status change known not to be stored; its length is the retry
-     * limit. A create is never retried.
      * `readBackoffMs`: one wait before each repeat of a failed read-back (never a write); 2 waits = 3 reads at most.
      */
     constructor(
         private api: D2Api,
         private dataStoreClient: DataStoreClient,
-        private retryBackoffMs: number[] = DEFAULT_RETRY_BACKOFF_MS,
         private readBackoffMs: number[] = DEFAULT_READ_BACKOFF_MS
     ) {}
 
@@ -300,6 +341,135 @@ export class GlassDataSubmissionProgramRepository implements GlassDataSubmission
         });
     }
 
+    /**
+     * Reads only, for `yarn submissions-readiness`: every entity of the program, deleted ones included, judged by the
+     * app's own parser. A page that fails fails the whole read: there is no partial answer.
+     */
+    readSnapshot(): FutureData<ProgramSnapshot> {
+        return this.readPages({ all: true }).map((raw): ProgramSnapshot => {
+            const stamps = _.compact(
+                raw.flatMap(entity =>
+                    (entity.enrollments ?? []).flatMap(enrollment =>
+                        (enrollment.events ?? []).flatMap(event => [event.updatedAt, event.createdAt])
+                    )
+                )
+            );
+            const live = raw
+                .filter(entity => !entity.deleted)
+                .map(entity => ({ ...entity, enrollments: entity.enrollments?.filter(item => !item.deleted) }));
+            const entities = live.map((entity): SnapshotEntity => {
+                const { problem, blocked } = parseEntity(entity);
+                const enrollments = (entity.enrollments ?? []).filter(item => item.program === ids.program);
+                const events = enrollments.flatMap(item => item.events ?? []).filter(event => !event.deleted);
+                return {
+                    id: entity.trackedEntity ?? "",
+                    key: entity.attributes?.find(attribute => attribute.attribute === ids.keyAttribute)?.value,
+                    type: entity.trackedEntityType,
+                    orgUnit: entity.orgUnit,
+                    enrollmentCount: enrollments.length,
+                    unknownStageEvents: events.filter(
+                        event =>
+                            event.programStage &&
+                            event.programStage !== ids.countryStage &&
+                            event.programStage !== ids.whoStage
+                    ).length,
+                    // A blocked entity has both texts: it is reported as blocked only.
+                    ...(problem && !blocked ? { problem } : {}),
+                    ...(blocked ? { blocked: blocked.diagnostic } : {}),
+                };
+            });
+            const deletedIds = _.compact(raw.filter(entity => entity.deleted).map(entity => entity.trackedEntity));
+            return { entities, deletedIds, mark: `${raw.length}|${stamps.length}|${_.max(stamps) ?? ""}` };
+        });
+    }
+
+    /** Reads only, for the repair tool: the live status events of one entity, deleted ones judged but not listed. */
+    readForRepair(id: string): FutureData<RepairRead> {
+        return this.readEntities({ trackedEntity: id }).map((entities): RepairRead => {
+            const entity = entities.find(item => item.trackedEntity === id);
+            if (!entity) return { kind: "ABSENT" };
+            const { problem, blocked } = parseEntity(entity);
+            const enrollment = entity.enrollments?.find(item => item.program === ids.program);
+            const live = (enrollment?.events ?? []).filter(
+                event =>
+                    !event.deleted && (event.programStage === ids.countryStage || event.programStage === ids.whoStage)
+            );
+            const timeOf = (event: StoredStageEvent) => Date.parse((event.occurredAt ?? "").slice(0, 23) + "Z");
+            const newest = _.max(live.map(timeOf));
+            const statusOf = (event: StoredStageEvent) =>
+                event.dataValues?.find(
+                    value =>
+                        value.dataElement ===
+                        (event.programStage === ids.whoStage ? ids.whoDecision : ids.countryStatus)
+                )?.value as DataSubmissionStatusTypes | undefined;
+            return {
+                kind: "FOUND",
+                id,
+                key: entity.attributes?.find(attribute => attribute.attribute === ids.keyAttribute)?.value,
+                orgUnit: entity.orgUnit,
+                enrollment: enrollment?.enrollment,
+                problem: problem ?? blocked?.diagnostic,
+                blocked: !!blocked,
+                tails: live
+                    .filter(event => timeOf(event) === newest)
+                    .map(event => ({
+                        event: event.event ?? "",
+                        status: statusOf(event),
+                        occurredAt: event.occurredAt ?? "",
+                    })),
+                liveEventIds: _.compact(live.map(event => event.event)),
+            };
+        });
+    }
+
+    /**
+     * The repair: ONE event appended after the newest live one, `from` that event's status (the chain then follows on and
+     * the block clears, MF-10 D1). One POST, then a bounded read-back (`reconcileStatusEvent`). Never posted again: only a
+     * definite refusal is NOT_SAVED, anything unknown is COULD_NOT_VERIFY. The caller has checked the tail and the rights.
+     */
+    appendRepairStatus(repair: {
+        id: string;
+        key: string;
+        enrollment: string;
+        from: DataSubmissionStatusTypes;
+        to: DataSubmissionStatusTypes;
+        changedBy: StatusChangedBy;
+    }): FutureData<RepairAppended> {
+        const keyParts = parseDataSubmissionKey(repair.key);
+        if (!keyParts) return Future.error(`The key ${repair.key} cannot be read`);
+        return this.writes.run(() =>
+            this.readEntities({ trackedEntity: repair.id }).flatMap(entities => {
+                const entity = entities.find(item => item.trackedEntity === repair.id);
+                const enrollment = entity?.enrollments?.find(item => item.enrollment === repair.enrollment);
+                if (!entity || !enrollment) return Future.error("Data Submission or its enrolment does not exist");
+                const events = enrollment.events ?? [];
+                const history = historyFromEvents(events);
+                const submission: GlassDataSubmission = {
+                    id: repair.id,
+                    ...keyParts,
+                    status: repair.to,
+                    statusHistory: history,
+                };
+                const statusChange = {
+                    from: repair.from,
+                    to: repair.to,
+                    changedAt: nextChangedAt(history),
+                    changedBy: repair.changedBy,
+                };
+                const event = {
+                    ...toStageEvent(submission, statusChange),
+                    enrollment: repair.enrollment,
+                    trackedEntity: repair.id,
+                };
+                const eventsBefore = new Set(_.compact(events.map(item => item.event)));
+                return this.postStatusEvent(
+                    { events: [event] },
+                    { id: repair.id, enrollment: repair.enrollment, event, eventsBefore }
+                );
+            })
+        );
+    }
+
     changeStatus(id: string, change: StatusChange, changedBy: StatusChangedBy): FutureData<void> {
         return this.writes.run(() =>
             this.readEntities({ trackedEntity: id }).flatMap(entities => {
@@ -328,20 +498,15 @@ export class GlassDataSubmissionProgramRepository implements GlassDataSubmission
                             ?.events?.map(storedEvent => storedEvent.event)
                     )
                 );
-                return this.postStatusEvent({ events: [event] }, { id, enrollment, event, eventsBefore }, 0).flatMap(
+                return this.postStatusEvent({ events: [event] }, { id, enrollment, event, eventsBefore }).flatMap(
                     settled => {
                         switch (settled.result) {
                             case "SAVED":
                                 return Future.success(undefined);
                             case "NOT_SAVED":
-                                return Future.error(
-                                    `Data submission ${id}: the status change was not saved: ${settled.reason}`
-                                );
+                                return Future.error(statusChangeNotSavedMessage(id, settled.reason));
                             case "COULD_NOT_VERIFY":
-                                return Future.error(
-                                    `Data submission ${id} could not be confirmed (${settled.reason}). Reload the page ` +
-                                        `and check its status before trying again; do not repeat the action.`
-                                );
+                                return Future.error(statusChangeUnconfirmedMessage(id, settled.reason));
                         }
                     }
                 );
@@ -350,23 +515,15 @@ export class GlassDataSubmissionProgramRepository implements GlassDataSubmission
     }
 
     /**
-     * Posts the status event, reads the submission back whatever the answer was, and posts the SAME event again only
-     * when the read proves it is not stored and the answer was ambiguous (5xx, timeout, lost response). The event uid is
-     * kept, so a duplicate is refused by DHIS2 (E1030) instead of stored twice. Same bounds as the create.
+     * One POST, then the submission is read back whatever the answer was. Never posted again: a status change is not
+     * idempotent for the user (a second event with a new uid would follow on the same status and block the submission),
+     * and a lost answer or a 5xx proves nothing. Only a definite refusal is NOT_SAVED.
      */
     private postStatusEvent(
         request: Parameters<D2Api["tracker"]["post"]>[1],
-        expected: ExpectedStatusEvent,
-        retriesDone: number
+        expected: ExpectedStatusEvent
     ): FutureData<StatusSettled> {
-        return this.tryPost(request).flatMap(failure =>
-            this.reconcileStatusEvent(expected, failure).flatMap(settled => {
-                const wait = this.retryBackoffMs[retriesDone];
-                return settled.result === "NOT_SAVED" && settled.retry && wait !== undefined
-                    ? delay(wait).flatMap(() => this.postStatusEvent(request, expected, retriesDone + 1))
-                    : Future.success(settled);
-            })
-        );
+        return this.tryPost(request).flatMap(failure => this.reconcileStatusEvent(expected, failure));
     }
 
     private reconcileStatusEvent(
@@ -380,9 +537,15 @@ export class GlassDataSubmissionProgramRepository implements GlassDataSubmission
                     expected
                 );
                 if (verdict.result !== "NOT_SAVED") return verdict;
-                return failure
-                    ? { result: "NOT_SAVED", reason: failure.message, retry: failure.kind === "ambiguous" }
-                    : { result: "COULD_NOT_VERIFY", reason: "DHIS2 accepted the change but nothing is stored" };
+                // Nothing stored after a refusal is certain; after a lost answer or a 5xx the write may still land.
+                if (!failure)
+                    return { result: "COULD_NOT_VERIFY", reason: "DHIS2 accepted the change but nothing is stored" };
+                return failure.kind === "refused"
+                    ? { result: "NOT_SAVED", reason: failure.message }
+                    : {
+                          result: "COULD_NOT_VERIFY",
+                          reason: `the answer was lost or failed (${failure.message}) and the status change is not stored yet`,
+                      };
             })
             .flatMapError(error =>
                 Future.success<StatusSettled, string>({
@@ -591,7 +754,9 @@ export class GlassDataSubmissionProgramRepository implements GlassDataSubmission
      */
     private readPages(query: Query, page = 1, read: StoredEntity[] = []): FutureData<StoredEntity[]> {
         const where =
-            "trackedEntity" in query
+            "all" in query
+                ? { ouMode: "ALL" as const }
+                : "trackedEntity" in query
                 ? { ouMode: "ACCESSIBLE" as const, trackedEntity: query.trackedEntity }
                 : {
                       ouMode: "SELECTED" as const,

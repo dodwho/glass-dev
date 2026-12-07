@@ -1,6 +1,12 @@
 import { vi } from "vitest";
 import { Future } from "../../entities/Future";
-import { DataSubmissionStatusTypes, GlassDataSubmission } from "../../entities/GlassDataSubmission";
+import {
+    DataSubmissionStatusTypes,
+    GlassDataSubmission,
+    statusChangeFailureOf,
+    statusChangeNotSavedMessage,
+    statusChangeUnconfirmedMessage,
+} from "../../entities/GlassDataSubmission";
 import { GlassUploads } from "../../entities/GlassUploads";
 import { GlassDataSubmissionsRepository } from "../../repositories/GlassDataSubmissionRepository";
 import { GlassDocumentsRepository } from "../../repositories/GlassDocumentsRepository";
@@ -19,7 +25,10 @@ function setup(options: {
     submissionStatus?: DataSubmissionStatusTypes;
     moduleName?: string;
     changeStatusFails?: boolean;
+    changeStatusError?: string;
     getByIdFails?: boolean;
+    /** A read before the reset fails: nothing can be sent. */
+    readFails?: "module" | "uploads" | "submission" | "user";
 }) {
     const submission: GlassDataSubmission = {
         id: "ds1",
@@ -37,26 +46,38 @@ function setup(options: {
         })
     );
     const changeStatus = vi.fn(() =>
-        options.changeStatusFails ? Future.error<string, void>("network down") : Future.success<void, string>(undefined)
+        options.changeStatusFails
+            ? Future.error<string, void>(options.changeStatusError ?? "network down")
+            : Future.success<void, string>(undefined)
     );
     const uploadsRepository = {
         getById: () => (options.getByIdFails ? Future.error("not found") : Future.success(options.deleted)),
         delete: deleteUpload,
-        getUploadsByModuleOUPeriod: () => Future.success([options.deleted, ...(options.left ?? [])]),
+        getUploadsByModuleOUPeriod: () =>
+            options.readFails === "uploads"
+                ? Future.error("uploads read failed")
+                : Future.success([options.deleted, ...(options.left ?? [])]),
     } as unknown as GlassUploadsRepository;
     const documentsRepository = {
         delete: () => Future.success("documentId"),
         deleteDocumentApi: () => Future.success(undefined),
     } as unknown as GlassDocumentsRepository;
     const submissionsRepository = {
-        getSpecificDataSubmission: () => Future.success([submission]),
+        getSpecificDataSubmission: () =>
+            options.readFails === "submission" ? Future.error("submission read failed") : Future.success([submission]),
         changeStatus,
     } as unknown as GlassDataSubmissionsRepository;
     const moduleRepository = {
-        getById: () => Future.success({ id: options.deleted.module, name: options.moduleName ?? "AMC" }),
+        getById: () =>
+            options.readFails === "module"
+                ? Future.error("module read failed")
+                : Future.success({ id: options.deleted.module, name: options.moduleName ?? "AMC" }),
     } as unknown as GlassModuleRepository;
     const instanceRepository = {
-        getCurrentUser: () => Future.success({ id: "user1", username: "country.user" }),
+        getCurrentUser: () =>
+            options.readFails === "user"
+                ? Future.error("user read failed")
+                : Future.success({ id: "user1", username: "country.user" }),
     } as unknown as InstanceRepository;
 
     const useCase = new DeleteDocumentInfoByUploadIdUseCase(
@@ -124,16 +145,84 @@ describe("DeleteDocumentInfoByUploadIdUseCase: status after deleting the last co
         }
     });
 
-    it("deletes, and warns with what identifies the submission, when the status reset fails (B-18)", async () => {
-        const { run, deleteUpload } = setup({ deleted: upload("u1", "COMPLETED"), changeStatusFails: true });
+    it("A. a definite refusal of the reset: deleted, 'Submission status could not be reset', with what identifies it (B-18)", async () => {
+        const { run, deleteUpload, changeStatus } = setup({
+            deleted: upload("u1", "COMPLETED"),
+            changeStatusFails: true,
+            changeStatusError: statusChangeNotSavedMessage("ds1", "E1095 no write access"),
+        });
 
         const { data, error } = await run();
 
         expect(error).toBeUndefined();
         expect(deleteUpload).toHaveBeenCalledWith("u1");
+        expect(changeStatus).toHaveBeenCalledTimes(1);
         expect(data?.statusWarning).toBe(
-            "Upload u1 was deleted, but the status of its data submission (module amcModuleId, org unit ou1, period 2024) was not reset to NOT_COMPLETED: network down. If no completed upload is left, set it to NOT_COMPLETED by hand."
+            "Upload u1 was deleted. Submission status could not be reset: the reset of its data submission (module amcModuleId, org unit ou1, period 2024) to NOT_COMPLETED was refused (E1095 no write access). If no completed upload is left, set it to NOT_COMPLETED by hand."
         );
+        expect(data?.statusWarning).not.toMatch(/could not be confirmed|NOT attempted/);
+    });
+
+    it("B. a reset that was sent and could not be confirmed: asked once, 'could not be confirmed', never 'could not be reset'", async () => {
+        const { run, changeStatus } = setup({
+            deleted: upload("u1", "COMPLETED"),
+            changeStatusFails: true,
+            changeStatusError: statusChangeUnconfirmedMessage("ds1", "the answer was lost (timeout)"),
+        });
+
+        const { data, error } = await run();
+
+        expect(error).toBeUndefined();
+        expect(changeStatus).toHaveBeenCalledTimes(1);
+        expect(data?.statusWarning).toBe(
+            "Upload u1 was deleted. Submission status reset could not be confirmed. Reload and verify the submission status before taking any further action. Do not repeat the reset until its current state is known. (its data submission (module amcModuleId, org unit ou1, period 2024): the answer was lost (timeout))"
+        );
+        expect(data?.statusWarning).not.toMatch(/could not be reset|NOT attempted|trying again/);
+    });
+
+    it.each(["module", "uploads", "submission", "user"] as const)(
+        "C. the %s read before the reset fails: no reset is sent, and it says so (never 'could not be confirmed')",
+        async readFails => {
+            const { run, deleteUpload, changeStatus } = setup({ deleted: upload("u1", "COMPLETED"), readFails });
+
+            const { data, error } = await run();
+
+            expect(error).toBeUndefined();
+            expect(deleteUpload).toHaveBeenCalledWith("u1");
+            expect(changeStatus).not.toHaveBeenCalled();
+            expect(data?.statusWarning).toMatch(
+                /^Upload u1 was deleted\. The submission status reset was NOT attempted, because the current state of its data submission \(module amcModuleId, org unit ou1, period 2024\) could not be established \(\w+ read failed\)\. Nothing was sent\./
+            );
+            expect(data?.statusWarning).not.toMatch(/could not be confirmed|could not be reset/);
+        }
+    );
+
+    it("C. the status change stops at its own check before writing (a conflict, a failed read): not attempted, nothing sent", async () => {
+        const { run, changeStatus } = setup({
+            deleted: upload("u1", "COMPLETED"),
+            changeStatusFails: true,
+            changeStatusError: "network down",
+        });
+
+        const { data } = await run();
+
+        expect(changeStatus).toHaveBeenCalledTimes(1);
+        expect(data?.statusWarning).toContain("The submission status reset was NOT attempted");
+        expect(data?.statusWarning).toContain("(network down). Nothing was sent.");
+    });
+
+    it("the three texts are told apart only by the repository's own two messages", () => {
+        expect(statusChangeFailureOf(statusChangeNotSavedMessage("ds1", "409 (x)"))).toEqual({
+            kind: "SENT_REFUSED",
+            reason: "409 (x)",
+        });
+        expect(statusChangeFailureOf(statusChangeUnconfirmedMessage("ds1", "lost (timeout)"))).toEqual({
+            kind: "SENT_UNCONFIRMED",
+            reason: "lost (timeout)",
+        });
+        expect(statusChangeFailureOf("The data submission is now APPROVED, so it cannot be changed")).toMatchObject({
+            kind: "NOT_SENT",
+        });
     });
 
     it("still deletes when the upload cannot be read first, and warns that the status was not checked", async () => {

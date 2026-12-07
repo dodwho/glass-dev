@@ -5,9 +5,9 @@ import { Table } from "@material-ui/core";
 import OldMuiThemeProvider from "material-ui/styles/MuiThemeProvider";
 import muiThemeLegacy from "../../../pages/app/themes/dhis2-legacy.theme";
 import { Future } from "../../../../domain/entities/Future";
-import { GlassUploadsStatus } from "../../../../domain/entities/GlassUploads";
+import { GlassUploads, GlassUploadsStatus } from "../../../../domain/entities/GlassUploads";
 import { ImportSummary } from "../../../../domain/entities/data-entry/ImportSummary";
-import { UploadDeleted } from "../../../../domain/usecases/DeleteDocumentInfoByUploadIdUseCase";
+import { resetStatusWarning, UploadDeleted } from "../../../../domain/usecases/DeleteDocumentInfoByUploadIdUseCase";
 import { UploadsDataItem } from "../../../entities/uploads";
 import { AppContext, AppContextState } from "../../../contexts/app-context";
 import { CurrentModuleContext, defaultModuleContextState } from "../../../contexts/current-module-context";
@@ -396,8 +396,13 @@ describe("UploadsTableBody raw file download", { timeout: 20_000 }, () => {
 describe("UploadsTableBody delete with a status that was not reset (B-18)", { timeout: 20_000 }, () => {
     beforeEach(() => vi.clearAllMocks());
 
+    /** The use case's own text for a reset that was sent and could not be confirmed. */
     const notReset = (id: string) =>
-        `Upload ${id} was deleted, but the status of its data submission (module module1, org unit ou, period 2024) was not reset to NOT_COMPLETED: network down. If no completed upload is left, set it to NOT_COMPLETED by hand.`;
+        resetStatusWarning(
+            { id, module: "module1", orgUnit: "ou", period: "2024" } as GlassUploads,
+            "Data submission ds1 could not be confirmed (timeout). Reload the page and check its status before trying again; do not repeat the action.",
+            true
+        );
 
     /** The last message shown, over every snackbar level. */
     function lastSnackbar() {

@@ -146,6 +146,8 @@
         "migrate-uploads-from-datastore-to-program": "npx ts-node -r dotenv/config src/scripts/uploads_datastore_to_uploads_event_program_migration.ts",
         "migrate-submissions-to-program": "npx ts-node -r dotenv/config src/scripts/submissions_datastore_to_program_migration.ts",
         "submissions-prepare-key": "npx ts-node -r dotenv/config src/scripts/submissions_prepare_key.ts",
+        "submissions-readiness": "npx ts-node -r dotenv/config src/scripts/submissions_readiness.ts",
+        "submissions-repair-status": "npx ts-node -r dotenv/config src/scripts/repair_submission_status.ts",
         "add-upload-date-uploads-event-program": "npx ts-node -r dotenv/config src/scripts/add_upload_date_uploads_event_program.ts",
         "bulk-download-amc-files": "cross-env NODE_OPTIONS=--max-old-space-size=4096 npx ts-node -r ./src/scripts/registerD2UiComponentsCjsInterop.js -r dotenv/config src/scripts/bulkDownloadAMCFiles.ts",
         "bulk-download-amr-individual-files": "cross-env NODE_OPTIONS=--max-old-space-size=8192 npx ts-node -r ./src/scripts/registerD2UiComponentsCjsInterop.js -r dotenv/config src/scripts/bulkDownloadAMRIndividualFiles.ts",

@@ -1445,9 +1445,9 @@ async function applySubmissionTransitions(
             continue;
         }
 
-        await retryWithBackoff(() =>
-            setSubmissionStatus.execute(submissionId, { from: [current.status], to: target }, changedBy).toPromise()
-        );
+        // Written once, never through `retryWithBackoff`: a status change is not idempotent, so after an answer that
+        // was lost or failed a repeat could add a second event beside the first (decision D1, 7 Dec 2026).
+        await setSubmissionStatus.execute(submissionId, { from: [current.status], to: target }, changedBy).toPromise();
     }
 }
 

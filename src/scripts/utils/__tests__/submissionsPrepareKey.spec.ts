@@ -41,6 +41,7 @@ type Setup = {
     legacy?: PrepareKeyRun["legacy"];
     expectedHost?: string;
     target?: string | undefined;
+    legacyFrozen?: boolean;
 };
 
 function setup(options: Setup = {}) {
@@ -48,7 +49,7 @@ function setup(options: Setup = {}) {
     const program = fakeProgram(options.inProgram ?? [], programOptions);
     const dataStore = fakeStore(options.inDataStore ?? [], []);
     // retryBackoffMs is empty: this command posts once and never again.
-    const repository = new GlassDataSubmissionProgramRepository(program.api, dataStore.client, [], [0, 0]);
+    const repository = new GlassDataSubmissionProgramRepository(program.api, dataStore.client, [0, 0]);
     const legacy = options.legacy ?? new GlassDataSubmissionsDefaultRepository(dataStore.client);
     const log = vi.fn();
     const run = (execute = options.execute) =>
@@ -65,6 +66,7 @@ function setup(options: Setup = {}) {
             repository,
             legacy,
             readModules: async () => modules,
+            legacyFrozen: options.legacyFrozen ?? true,
             confirm: async () => undefined,
             secrets: [],
             log,
@@ -387,5 +389,39 @@ describe("submissions-prepare-key: classification of what the three reads mean (
             orgUnit: OU,
             period: PERIOD,
         });
+    });
+});
+
+describe("submissions_prepare_key: the legacy freeze gate (cutover runbook) before every --execute", () => {
+    it("--execute without --legacy-frozen is refused before any read, after the gate was printed", async () => {
+        const { run, program, log } = setup({ legacyFrozen: false });
+
+        await expect(run(true)).rejects.toThrow(/--legacy-frozen/);
+        expect(program.requests.searches).toHaveLength(0);
+        expect(program.requests.posts).toHaveLength(0);
+        const printed = log.mock.calls.map(call => String(call[0])).join("\n");
+        expect(printed).toMatch(/LEGACY FREEZE GATE/);
+        expect(printed).toMatch(/cannot prove/);
+        expect(printed).toMatch(/superusers and operators/);
+        expect(printed).toMatch(/legacy-only = 0/);
+    });
+
+    it("a dry run needs no statement and prints no gate", async () => {
+        const { run, log } = setup({ legacyFrozen: false });
+
+        expect((await run(false)).exitCode).toBe(0);
+        expect(log.mock.calls.map(call => String(call[0])).join("\n")).not.toMatch(/LEGACY FREEZE GATE/);
+    });
+
+    it("with --legacy-frozen it creates, then says to run readiness again (gate step 5)", async () => {
+        const { run, program, log } = setup();
+
+        const result = await run(true);
+
+        expect(result.outcome).toBe("CREATED");
+        expect(program.requests.posts).toHaveLength(1);
+        expect(log.mock.calls.map(call => String(call[0])).join("\n")).toMatch(
+            /Gate step 5: run yarn submissions-readiness again/
+        );
     });
 });
