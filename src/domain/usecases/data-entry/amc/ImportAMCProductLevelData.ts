@@ -23,9 +23,8 @@ import moment from "moment";
 import { AMCProductDataRepository } from "../../../repositories/data-entry/AMCProductDataRepository";
 import { CODE_PRODUCT_NOT_HAVE_ATC, COMB_CODE_PRODUCT_NOT_HAVE_ATC } from "../../../entities/GlassAtcVersionData";
 import { AMCSubstanceDataRepository } from "../../../repositories/data-entry/AMCSubstanceDataRepository";
-import { downloadIdsAndDeleteTrackedEntities } from "../utils/downloadIdsAndDeleteTrackedEntities";
+import { DeleteAMCProductLevelData } from "./DeleteAMCProductLevelData";
 import { saveIdListBeforeImport } from "../utils/saveIdListBeforeImport";
-import { getStringFromFile } from "../utils/fileToString";
 import { getTEAValueFromOrganisationUnitCountryEntry } from "../utils/getTEAValueFromOrganisationUnitCountryEntry";
 import { Country } from "../../../entities/Country";
 import { InstanceRepository } from "../../../repositories/InstanceRepository";
@@ -75,17 +74,18 @@ export class ImportAMCProductLevelData {
     public importAMCProductFileAsBuffer(
         fileArrayBuffer: ArrayBuffer,
         action: ImportStrategy,
-        eventListId: string | undefined,
+        _eventListId: string | undefined, // Unused since a delete reads the upload record's own lists
         orgUnitId: string,
         orgUnitName: string,
         moduleName: string,
         period: string,
         uploadId: string,
         allCountries: Country[],
-        calculatedEventListFileId?: string
+        _calculatedEventListFileId?: string // Unused since a delete reads the upload record's own lists
     ): FutureData<ImportSummary> {
         const refused = refuseImportWithoutUploadId("importAMCProductFileAsBuffer", action, uploadId);
         if (refused) return refused;
+        if (action === "DELETE") return this.deleteUploadData(uploadId);
 
         console.log("importAMCProductFileAsBuffer Starting AMC Product Level Data Import...");
 
@@ -199,29 +199,7 @@ export class ImportAMCProductLevelData {
                                     });
                                 });
                             } else {
-                                // NOTICE: check also DeleteAMCProductLevelDataUseCase.ts that contains same code adapted for node environment
-                                return downloadIdsAndDeleteTrackedEntities(
-                                    eventListId,
-                                    orgUnitId,
-                                    "DELETE",
-                                    AMR_GLASS_AMC_TET_PRODUCT_REGISTER,
-                                    this.glassDocumentsRepository,
-                                    this.trackerRepository,
-                                    this.metadataRepository
-                                ).flatMap(deleteProductSummary => {
-                                    if (
-                                        (deleteProductSummary.status === "SUCCESS" ||
-                                            deleteProductSummary.status === "WARNING") &&
-                                        calculatedEventListFileId
-                                    ) {
-                                        return this.deleteCalculatedSubstanceConsumptionData(
-                                            deleteProductSummary,
-                                            calculatedEventListFileId
-                                        );
-                                    }
-
-                                    return Future.success(deleteProductSummary);
-                                });
+                                return Future.error(`Action ${action} is not supported for AMC product files`);
                             }
                         });
                     });
@@ -232,16 +210,17 @@ export class ImportAMCProductLevelData {
     public importAMCProductFile(
         file: File,
         action: ImportStrategy,
-        eventListId: string | undefined,
+        _eventListId: string | undefined, // Unused since a delete reads the upload record's own lists
         orgUnitId: string,
         orgUnitName: string,
         moduleName: string,
         period: string,
         uploadId: Maybe<Id>,
         allCountries: Country[],
-        calculatedEventListFileId?: string
+        _calculatedEventListFileId?: string // Unused since a delete reads the upload record's own lists
     ): FutureData<ImportSummary> {
         if (action === "CREATE_AND_UPDATE" && !uploadId) return Future.error(noUploadIdMessage());
+        if (action === "DELETE") return this.deleteUploadData(uploadId);
         console.log("Starting AMC Product Level Data Import...");
 
         // Check the TEIid linking key on the RAW file before the template parser gets a chance to
@@ -340,34 +319,26 @@ export class ImportAMCProductLevelData {
                                 });
                             });
                         } else {
-                            // NOTICE: check also DeleteAMCProductLevelDataUseCase.ts that contains same code adapted for node environment
-                            return downloadIdsAndDeleteTrackedEntities(
-                                eventListId,
-                                orgUnitId,
-                                "DELETE",
-                                AMR_GLASS_AMC_TET_PRODUCT_REGISTER,
-                                this.glassDocumentsRepository,
-                                this.trackerRepository,
-                                this.metadataRepository
-                            ).flatMap(deleteProductSummary => {
-                                if (
-                                    (deleteProductSummary.status === "SUCCESS" ||
-                                        deleteProductSummary.status === "WARNING") &&
-                                    calculatedEventListFileId
-                                ) {
-                                    return this.deleteCalculatedSubstanceConsumptionData(
-                                        deleteProductSummary,
-                                        calculatedEventListFileId
-                                    );
-                                }
-
-                                return Future.success(deleteProductSummary);
-                            });
+                            return Future.error(`Action ${action} is not supported for AMC product files`);
                         }
                     });
                 });
             });
         });
+    }
+
+    // A delete is the deletion server's scope-checked delete, from the upload record's own id lists: the file is not read
+    private deleteUploadData(uploadId: Maybe<Id>): FutureData<ImportSummary> {
+        if (!uploadId) return Future.error("No upload id was given, so nothing was deleted");
+        return this.glassUploadsRepository.getById(uploadId).flatMap(upload =>
+            new DeleteAMCProductLevelData({
+                trackerRepository: this.trackerRepository,
+                glassDocumentsRepository: this.glassDocumentsRepository,
+                metadataRepository: this.metadataRepository,
+                amcSubstanceDataRepository: this.amcSubstanceDataRepository,
+                glassUploadsRepository: this.glassUploadsRepository,
+            }).delete(upload, undefined)
+        );
     }
 
     private getTrackedEntitiesFromAMCProductData(
@@ -606,58 +577,6 @@ export class ImportAMCProductLevelData {
             return Future.success(summary.importSummary);
         }
     };
-
-    private deleteCalculatedSubstanceConsumptionData(
-        deleteProductSummary: ImportSummary,
-        calculatedSubstanceConsumptionListFileId: string
-    ): FutureData<ImportSummary> {
-        return this.glassDocumentsRepository
-            .download(calculatedSubstanceConsumptionListFileId)
-            .flatMap(eventListFile => {
-                return Future.fromPromise(getStringFromFile(eventListFile)).flatMap(_events => {
-                    const calculatedConsumptionIds: string[] = JSON.parse(_events);
-                    return this.amcSubstanceDataRepository
-                        .deleteCalculatedSubstanceConsumptionDataById(calculatedConsumptionIds)
-                        .flatMap(deleteCalculatedSubstanceConsumptionResponse => {
-                            return mapToImportSummary(
-                                deleteCalculatedSubstanceConsumptionResponse,
-                                "event",
-                                this.metadataRepository
-                            ).flatMap(deleteCalculatedSubstanceConsumptionSummary => {
-                                const importSummary: ImportSummary = {
-                                    ...deleteCalculatedSubstanceConsumptionSummary.importSummary,
-                                    importCount: {
-                                        imported:
-                                            deleteCalculatedSubstanceConsumptionSummary.importSummary.importCount
-                                                .imported + deleteProductSummary.importCount.imported,
-                                        updated:
-                                            deleteCalculatedSubstanceConsumptionSummary.importSummary.importCount
-                                                .updated + deleteProductSummary.importCount.updated,
-                                        ignored:
-                                            deleteCalculatedSubstanceConsumptionSummary.importSummary.importCount
-                                                .ignored + deleteProductSummary.importCount.ignored,
-                                        deleted:
-                                            deleteCalculatedSubstanceConsumptionSummary.importSummary.importCount
-                                                .deleted + deleteProductSummary.importCount.deleted,
-                                        total:
-                                            deleteCalculatedSubstanceConsumptionSummary.importSummary.importCount
-                                                .total + deleteProductSummary.importCount.total,
-                                    },
-                                    nonBlockingErrors: [
-                                        ...deleteCalculatedSubstanceConsumptionSummary.importSummary.nonBlockingErrors,
-                                        ...deleteProductSummary.nonBlockingErrors,
-                                    ],
-                                    blockingErrors: [
-                                        ...deleteCalculatedSubstanceConsumptionSummary.importSummary.blockingErrors,
-                                        ...deleteProductSummary.blockingErrors,
-                                    ],
-                                };
-                                return Future.success(importSummary);
-                            });
-                        });
-                });
-            });
-    }
 }
 
 /** Gives each product (tracked entity), its enrolment and its events an id, so they exist before DHIS2 is called. */

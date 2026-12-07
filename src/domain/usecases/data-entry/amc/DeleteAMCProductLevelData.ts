@@ -6,12 +6,22 @@ import { MetadataRepository } from "../../../repositories/MetadataRepository";
 import { AMCSubstanceDataRepository } from "../../../repositories/data-entry/AMCSubstanceDataRepository";
 import { downloadIdsAndDeleteTrackedEntitiesUsingFileBlob } from "../utils/downloadIdsAndDeleteTrackedEntities";
 import { deleteEvents, getDeleteImportSummary } from "../utils/deleteTrackerData";
-import { getStringFromFileBlob } from "../utils/fileToString";
-import { AMC_PRODUCT_REGISTER_PROGRAM_ID, AMR_GLASS_AMC_TET_PRODUCT_REGISTER } from "./ImportAMCProductLevelData";
+import {
+    CheckedEventIds,
+    getCheckedEventIds,
+    getUploadOrgUnitTree,
+    onlyRequestedIds,
+    OrgUnitTree,
+    refuseDeletion,
+} from "../utils/scopeGuard";
+import {
+    AMC_PRODUCT_REGISTER_PROGRAM_ID,
+    AMR_GLASS_AMC_TET_PRODUCT_REGISTER,
+} from "../../../entities/GlassMetadataReferences";
 import { GlassUploadsRepository } from "../../../repositories/GlassUploadsRepository";
 import { GlassUploads } from "../../../entities/GlassUploads";
 import { Id } from "../../../entities/Ref";
-import { AMC_SUBSTANCE_CALCULATED_CONSUMPTION_PROGRAM_ID } from "./ImportAMCSubstanceLevelData";
+import { AMC_CALCULATED_CONSUMPTION_DATA_PROGRAM_ID as AMC_SUBSTANCE_CALCULATED_CONSUMPTION_PROGRAM_ID } from "../../../entities/data-entry/amc/amcProgramIds";
 import { Maybe } from "../../../../utils/ts-utils";
 import { MODULE_NAMES } from "../../../entities/GlassModule";
 
@@ -33,64 +43,87 @@ export class DeleteAMCProductLevelData {
         asyncDeleteChunkSize: Maybe<number> // Unused since the 1.6.45 parallel deletes (cleanup list)
     ): FutureData<ImportSummary> {
         const { id: uploadId, calculatedEventListFileId, calculatedEventListDataDeleted } = upload;
-        return downloadIdsAndDeleteTrackedEntitiesUsingFileBlob(
-            upload,
-            MODULE_NAMES.AMC,
-            AMC_PRODUCT_REGISTER_PROGRAM_ID,
-            "DELETE",
-            AMR_GLASS_AMC_TET_PRODUCT_REGISTER,
-            asyncDeleteChunkSize,
-            {
-                glassDocumentsRepository: this.options.glassDocumentsRepository,
-                trackerRepository: this.options.trackerRepository,
-                metadataRepository: this.options.metadataRepository,
-                glassUploadsRepository: this.options.glassUploadsRepository,
-            }
-        ).flatMap(deleteProductSummary => {
-            if (
-                (deleteProductSummary.status === "SUCCESS" || deleteProductSummary.status === "WARNING") &&
-                calculatedEventListFileId &&
-                !calculatedEventListDataDeleted
-            ) {
-                return this.deleteCalculatedSubstanceConsumptionData(
-                    uploadId,
-                    deleteProductSummary,
-                    calculatedEventListFileId
-                );
-            } else {
-                return Future.success(deleteProductSummary);
-            }
+        const { glassDocumentsRepository, trackerRepository, metadataRepository } = this.options;
+
+        // The calculated events list is checked first: one list out of scope refuses the whole job, products included.
+        // Its tree lookup is passed on to the products, so the job reads the tree once.
+        const checkedCalculatedEvents: FutureData<{ calculatedEvents: CheckedEventIds; tree: Maybe<OrgUnitTree> }> =
+            calculatedEventListFileId && !calculatedEventListDataDeleted
+                ? getUploadOrgUnitTree(upload, metadataRepository).flatMap(tree =>
+                      tree.refusal !== undefined
+                          ? Future.success<{ calculatedEvents: CheckedEventIds; tree: OrgUnitTree }, string>({
+                                calculatedEvents: { refusal: tree.refusal },
+                                tree,
+                            })
+                          : getCheckedEventIds(
+                                calculatedEventListFileId,
+                                AMC_SUBSTANCE_CALCULATED_CONSUMPTION_PROGRAM_ID,
+                                tree.orgUnits,
+                                { glassDocumentsRepository, trackerRepository }
+                            ).map(calculatedEvents => ({ calculatedEvents, tree }))
+                  )
+                : Future.success({ calculatedEvents: { ids: [] }, tree: undefined });
+
+        return checkedCalculatedEvents.flatMap(({ calculatedEvents, tree }) => {
+            if (calculatedEvents.refusal !== undefined) return refuseDeletion(uploadId, calculatedEvents.refusal);
+
+            return downloadIdsAndDeleteTrackedEntitiesUsingFileBlob(
+                upload,
+                MODULE_NAMES.AMC,
+                AMC_PRODUCT_REGISTER_PROGRAM_ID,
+                "DELETE",
+                AMR_GLASS_AMC_TET_PRODUCT_REGISTER,
+                asyncDeleteChunkSize,
+                {
+                    glassDocumentsRepository,
+                    trackerRepository,
+                    metadataRepository,
+                    glassUploadsRepository: this.options.glassUploadsRepository,
+                },
+                tree
+            ).flatMap(deleteProductSummary => {
+                if (
+                    (deleteProductSummary.status === "SUCCESS" || deleteProductSummary.status === "WARNING") &&
+                    calculatedEventListFileId &&
+                    !calculatedEventListDataDeleted
+                ) {
+                    return this.deleteCalculatedSubstanceConsumptionData(
+                        uploadId,
+                        deleteProductSummary,
+                        calculatedEvents.ids
+                    );
+                } else {
+                    return Future.success(deleteProductSummary);
+                }
+            });
         });
     }
 
     private deleteCalculatedSubstanceConsumptionData(
         uploadId: Id,
         deleteProductSummary: ImportSummary,
-        calculatedSubstanceConsumptionListFileId: string
+        existingEventsIds: Id[]
     ): FutureData<ImportSummary> {
         const { trackerRepository, glassUploadsRepository } = this.options;
         const getExistingIds = (ids: Id[]) =>
-            trackerRepository.getExistingEventsIdsByIds(ids, AMC_SUBSTANCE_CALCULATED_CONSUMPTION_PROGRAM_ID);
+            trackerRepository.getExistingEvents(ids, AMC_SUBSTANCE_CALCULATED_CONSUMPTION_PROGRAM_ID).flatMap(found =>
+                onlyRequestedIds(
+                    ids,
+                    found.map(({ event }) => event)
+                )
+            );
 
-        return this.options.glassDocumentsRepository
-            .download(calculatedSubstanceConsumptionListFileId)
-            .flatMap(eventListFileBlob => getStringFromFileBlob(eventListFileBlob))
-            .flatMap(_events => getExistingIds(JSON.parse(_events)))
-            .flatMap(existingEventsIds => {
-                if (!existingEventsIds.length) {
-                    return glassUploadsRepository
-                        .setCalculatedEventListDataDeleted(uploadId)
-                        .map(() => deleteProductSummary);
-                }
+        if (!existingEventsIds.length) {
+            return glassUploadsRepository.setCalculatedEventListDataDeleted(uploadId).map(() => deleteProductSummary);
+        }
 
-                return deleteEvents(existingEventsIds, getExistingIds, trackerRepository).flatMap(result => {
-                    const deleteCalculatedSummary = getDeleteImportSummary(result);
-                    const mergedSummary = joinAllImportSummaries([deleteProductSummary, deleteCalculatedSummary]);
+        return deleteEvents(existingEventsIds, getExistingIds, trackerRepository).flatMap(result => {
+            const deleteCalculatedSummary = getDeleteImportSummary(result);
+            const mergedSummary = joinAllImportSummaries([deleteProductSummary, deleteCalculatedSummary]);
 
-                    return deleteCalculatedSummary.status === "SUCCESS"
-                        ? glassUploadsRepository.setCalculatedEventListDataDeleted(uploadId).map(() => mergedSummary)
-                        : Future.success(mergedSummary);
-                });
-            });
+            return deleteCalculatedSummary.status === "SUCCESS"
+                ? glassUploadsRepository.setCalculatedEventListDataDeleted(uploadId).map(() => mergedSummary)
+                : Future.success(mergedSummary);
+        });
     }
 }

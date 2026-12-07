@@ -49,7 +49,10 @@ function isNotAllowed(row: CustomDataColumns): boolean {
     if (typeof pathogen !== "string") return false;
     if (PATHOGENS_WITHOUT_ANTIFUNGAL_RESULTS.has(pathogen)) return true;
 
-    const allowedAntifungals = ALLOWED_ANTIFUNGALS_BY_PATHOGEN[pathogen];
+    // Own keys only: a file value such as "constructor" must read as "not in the list", never throw.
+    const allowedAntifungals = Object.prototype.hasOwnProperty.call(ALLOWED_ANTIFUNGALS_BY_PATHOGEN, pathogen)
+        ? ALLOWED_ANTIFUNGALS_BY_PATHOGEN[pathogen]
+        : undefined;
     return !!allowedAntifungals && hasValue(antifungal) && !allowedAntifungals.includes(String(antifungal));
 }
 

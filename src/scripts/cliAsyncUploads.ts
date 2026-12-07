@@ -1,7 +1,7 @@
 ﻿import { command, run } from "cmd-ts";
 import "dotenv/config";
 
-import { failRun, getEnvVars, getInstance, warmUpSession } from "./common";
+import { failRun, getEnvVars, getInstance, getUploadDocumentsInstance, warmUpSession } from "./common";
 import { getD2APiFromInstance } from "../utils/d2-api";
 import { DataStoreClient } from "../data/data-store/DataStoreClient";
 import { GeneralInfoRepository } from "../domain/repositories/GeneralInfoRepository";
@@ -21,7 +21,7 @@ import { GlassUploadsProgramRepository } from "../data/repositories/GlassUploads
 import { GlassModuleRepository } from "../domain/repositories/GlassModuleRepository";
 import { GlassModule } from "../domain/entities/GlassModule";
 import { GlassModuleDefaultRepository } from "../data/repositories/GlassModuleDefaultRepository";
-import { GlassUploads, GlassUploadsStatus } from "../domain/entities/GlassUploads";
+import { getQueuedUploadRefusal, GlassUploads, GlassUploadsStatus } from "../domain/entities/GlassUploads";
 import { SetUploadStatusUseCase } from "../domain/usecases/SetUploadStatusUseCase";
 import { GetGlassUploadByIdUseCase } from "../domain/usecases/GetGlassUploadByIdUseCase";
 import { AsyncImportPrimaryFileUseCase } from "../domain/usecases/data-entry/AsyncImportPrimaryFileUseCase";
@@ -64,12 +64,16 @@ import { IncrementAsyncUploadAttemptsAndResetStatusUseCase } from "../domain/use
 import { GetAsyncUploadByIdUseCase } from "../domain/usecases/GetAsyncUploadByIdUseCase";
 import { SetAsyncUploadStatusUseCase } from "../domain/usecases/SetAsyncUploadStatusUseCase";
 import consoleLogger from "../utils/consoleLogger";
+import { JobTimer, withJobTiming } from "../domain/utils/jobTiming";
+import { moduleProperties } from "../domain/utils/ModuleProperties";
 import { getUploadsFormDataBuilder } from "../utils/getUploadsFormDataBuilder";
 
 const DEFAULT_MAX_ATTEMPS_FOR_ASYNC_UPLOADS = 3;
 // A failing upload does not stop the queue, but this many failures in a row do: the cause is probably DHIS2, and
 // trying the rest would use up one of their attempts each.
 const MAX_UPLOAD_FAILURES_IN_A_ROW = 2;
+/** How the import of a queue entry ends when the entry is refused (see getQueuedUploadRefusal). */
+const REFUSED_ENTRY = "refused entry";
 
 async function main() {
     const cmd = command({
@@ -92,7 +96,12 @@ async function main() {
                 const glassUploadsRepository = new GlassUploadsProgramRepository(api, uploadsFormDataBuilder);
                 const glassModuleRepository = new GlassModuleDefaultRepository(dataStoreClient);
                 const countryRepository = new CountryDefaultRepository(api);
-                const glassDocumentsRepository = new GlassDocumentsDefaultRepository(dataStoreClient, instance);
+                const documentsInstance = getUploadDocumentsInstance(envVars);
+                const glassDocumentsRepository = new GlassDocumentsDefaultRepository(
+                    dataStoreClient,
+                    instance,
+                    documentsInstance
+                );
                 const risIndividualFungalRepository = new RISIndividualFungalDataCSVDefaultRepository();
                 const sampleDataRepository = new SampleDataCSVDeafultRepository();
                 const trackerRepository = new TrackerDefaultRepository(instance);
@@ -138,14 +147,20 @@ async function main() {
                                         };
                                         const dropFinishedButUnsaved =
                                             uploadIdsToDrop.length > 0
-                                                ? removeAsyncUploadsFromDatastore(queueRepositories, uploadIdsToDrop)
+                                                ? removeAsyncUploadsFromDatastore(
+                                                      queueRepositories,
+                                                      uploadIdsToDrop
+                                                  ).toVoid()
                                                 : Future.success<void, string>(undefined);
 
                                         return dropFinishedButUnsaved
                                             .flatMap(() =>
                                                 deleteAsyncUploadsAndSetAsyncUploadErrorStatusToUploads(
                                                     queueRepositories,
-                                                    uploadIdsToSetAsyncUploadErrorStatus
+                                                    uploadIdsToSetAsyncUploadErrorStatus,
+                                                    asyncUploads
+                                                        .filter(({ type }) => type === "secondary")
+                                                        .map(({ uploadId }) => uploadId)
                                                 )
                                             )
                                             .run(
@@ -341,9 +356,10 @@ function removeAsyncUploadsFromDatastore(
         glassAsyncUploadsRepository: GlassAsyncUploadsRepository;
         glassUploadsRepository: GlassUploadsRepository;
     },
-    uploadIdsToRemove: Id[]
-): FutureData<void> {
-    return new RemoveAsyncUploadsUseCase(repositories).execute(uploadIdsToRemove);
+    uploadIdsToRemove: Id[],
+    secondaryUploadIds: Id[] = []
+): FutureData<Id[]> {
+    return new RemoveAsyncUploadsUseCase(repositories).execute(uploadIdsToRemove, secondaryUploadIds);
 }
 
 function deleteAsyncUploadsAndSetAsyncUploadErrorStatusToUploads(
@@ -351,7 +367,8 @@ function deleteAsyncUploadsAndSetAsyncUploadErrorStatusToUploads(
         glassAsyncUploadsRepository: GlassAsyncUploadsRepository;
         glassUploadsRepository: GlassUploadsRepository;
     },
-    uploadIdsToSetAsyncUploadsErrorStatus: Id[]
+    uploadIdsToSetAsyncUploadsErrorStatus: Id[],
+    secondaryUploadIds: Id[] = []
 ): FutureData<void> {
     if (uploadIdsToSetAsyncUploadsErrorStatus.length === 0) {
         return Future.success(undefined);
@@ -361,9 +378,15 @@ function deleteAsyncUploadsAndSetAsyncUploadErrorStatusToUploads(
                 ", "
             )} and removing from async-uploads in Datastore`
         );
-        return removeAsyncUploadsFromDatastore(repositories, uploadIdsToSetAsyncUploadsErrorStatus).flatMap(() => {
+        // Only uploads that are waiting to be imported are marked: a queue entry never changes a finished upload.
+        return removeAsyncUploadsFromDatastore(
+            repositories,
+            uploadIdsToSetAsyncUploadsErrorStatus,
+            secondaryUploadIds
+        ).flatMap(waitingUploadIds => {
+            if (waitingUploadIds.length === 0) return Future.success(undefined);
             return new SetMultipleUploadErrorAsyncUploadingUseCase(repositories.glassUploadsRepository)
-                .execute(uploadIdsToSetAsyncUploadsErrorStatus)
+                .execute(waitingUploadIds)
                 .flatMap(() => {
                     return Future.success(undefined);
                 });
@@ -436,7 +459,7 @@ function incrementAsyncUploadsOrDeleteIfMaxAttemptAndSetErrorStatus(
     asyncUpload: GlassAsyncUpload,
     maxAttemptsForAsyncDeletions: number
 ): FutureData<void> {
-    const { glassAsyncUploadsRepository, glassUploadsRepository } = repositories;
+    const { glassAsyncUploadsRepository } = repositories;
     const retry = () =>
         new IncrementAsyncUploadAttemptsAndResetStatusUseCase(glassAsyncUploadsRepository).execute(
             asyncUpload.uploadId
@@ -461,17 +484,11 @@ function incrementAsyncUploadsOrDeleteIfMaxAttemptAndSetErrorStatus(
         consoleLogger.debug(
             `Upload ${asyncUpload.uploadId} has reached the maximum number of attempts (${maxAttemptsForAsyncDeletions}). Setting errorAsyncUploading in upload and removing from async-uploads in Datastore.`
         );
-        return removeAsyncUploadByIdFromDatastore(
-            glassAsyncUploadsRepository,
-            glassUploadsRepository,
-            asyncUpload.uploadId
-        ).flatMap(() => {
-            return setUploadStatus(glassUploadsRepository, asyncUpload.uploadId, "UPLOADED").flatMap(() => {
-                return new SetMultipleUploadErrorAsyncUploadingUseCase(glassUploadsRepository).execute([
-                    asyncUpload.uploadId,
-                ]);
-            });
-        });
+        return deleteAsyncUploadsAndSetAsyncUploadErrorStatusToUploads(
+            repositories,
+            [asyncUpload.uploadId],
+            asyncUpload.type === "secondary" ? [asyncUpload.uploadId] : []
+        );
     });
 }
 
@@ -525,6 +542,7 @@ function asyncPrimaryFileSubmission(
         }>;
         dataColumns: CustomDataColumns;
         allCountries: Country[];
+        timer: JobTimer;
     }
 ): FutureData<ImportSummary[]> {
     consoleLogger.debug(
@@ -572,74 +590,88 @@ function manageAsyncUploadPrimaryFile(
     primaryUpload: GlassUploads,
     asyncUpload: GlassAsyncUpload,
     module: GlassModule,
-    allCountries: Country[]
+    allCountries: Country[],
+    timer: JobTimer
 ): FutureData<void> {
+    timer.describe({ module: module.name, fileType: primaryUpload.fileType, rows: primaryUpload.rows });
     consoleLogger.debug(
         `Importing ${primaryUpload.id} from module ${module.name}, org unit ${primaryUpload.orgUnit} and period ${primaryUpload.period}`
     );
 
-    return setAsyncUploadStatus(repositories.glassAsyncUploadsRepository, asyncUpload.uploadId, "UPLOADING").flatMap(
-        () => {
-            return downloadFile(
-                repositories.glassDocumentsRepository,
-                primaryUpload.fileId,
-                primaryUpload.fileName
-            ).flatMap(inputBlob => {
-                consoleLogger.debug(`Downloaded blob for primary upload ${primaryUpload.id}`);
-                return asyncPrimaryFileSubmission(repositories, {
-                    primaryUploadId: primaryUpload.id,
-                    inputBlob: inputBlob,
-                    glassModule: module,
-                    orgUnitId: primaryUpload.orgUnit,
-                    countryCode: primaryUpload.countryCode,
-                    period: primaryUpload.period,
-                    program: module.programs?.[0],
-                    dataColumns: module.customDataColumns || [],
-                    allCountries: allCountries,
-                }).flatMap(importSummaries => {
-                    const hasBlockingErrors = importSummaries.some(summary => summary.blockingErrors.length > 0);
-                    const hasImportedValues = importSummaries.some(summary => summary.importCount.imported > 0);
-                    if (hasImportedValues) {
-                        consoleLogger.debug(
-                            `Data has been imported from upload ${primaryUpload.id} from module ${
-                                module.name
-                            }, org unit ${primaryUpload.orgUnit} and period ${primaryUpload.period} ${
-                                hasBlockingErrors ? "with blocking errors" : "without blocking errors"
-                            }`
-                        );
-                    } else {
-                        consoleLogger.debug(
-                            `Data NOT imported from upload ${primaryUpload.id} from module ${module.name}, org unit ${primaryUpload.orgUnit} and period ${primaryUpload.period} due to blocking errors`
-                        );
-                    }
-
-                    return setFinalStatus(
-                        repositories.glassUploadsRepository,
-                        primaryUpload.id,
-                        hasBlockingErrors,
-                        hasImportedValues
-                    )
-                        .flatMap(() => {
-                            return removeAsyncUploadByIdFromDatastore(
-                                repositories.glassAsyncUploadsRepository,
-                                repositories.glassUploadsRepository,
-                                asyncUpload.uploadId
+    return timer
+        .time(
+            "status",
+            setAsyncUploadStatus(repositories.glassAsyncUploadsRepository, asyncUpload.uploadId, "UPLOADING")
+        )
+        .flatMap(() => {
+            return timer
+                .time(
+                    "download",
+                    downloadFile(repositories.glassDocumentsRepository, primaryUpload.fileId, primaryUpload.fileName)
+                )
+                .flatMap(inputBlob => {
+                    consoleLogger.debug(`Downloaded blob for primary upload ${primaryUpload.id}`);
+                    return asyncPrimaryFileSubmission(repositories, {
+                        primaryUploadId: primaryUpload.id,
+                        inputBlob: inputBlob,
+                        glassModule: module,
+                        orgUnitId: primaryUpload.orgUnit,
+                        countryCode: primaryUpload.countryCode,
+                        period: primaryUpload.period,
+                        program: module.programs?.[0],
+                        dataColumns: module.customDataColumns || [],
+                        allCountries: allCountries,
+                        timer,
+                    }).flatMap(importSummaries => {
+                        timer.recordSummaries(importSummaries);
+                        const hasBlockingErrors = importSummaries.some(summary => summary.blockingErrors.length > 0);
+                        const hasImportedValues = importSummaries.some(summary => summary.importCount.imported > 0);
+                        if (hasImportedValues) {
+                            consoleLogger.debug(
+                                `Data has been imported from upload ${primaryUpload.id} from module ${
+                                    module.name
+                                }, org unit ${primaryUpload.orgUnit} and period ${primaryUpload.period} ${
+                                    hasBlockingErrors ? "with blocking errors" : "without blocking errors"
+                                }`
                             );
-                        })
-                        .flatMap(() =>
-                            removeCompletedProgress(repositories.asyncUploadProgressRepository, primaryUpload.id)
-                                // Only housekeeping: a leftover COMPLETED record is never acted on.
-                                .flatMapError(error => {
-                                    consoleLogger.error(
-                                        `Could not remove progress of upload ${primaryUpload.id}: ${error}`
+                        } else {
+                            consoleLogger.debug(
+                                `Data NOT imported from upload ${primaryUpload.id} from module ${module.name}, org unit ${primaryUpload.orgUnit} and period ${primaryUpload.period} due to blocking errors`
+                            );
+                        }
+
+                        return timer.time(
+                            "finalise",
+                            setFinalStatus(
+                                repositories.glassUploadsRepository,
+                                primaryUpload.id,
+                                hasBlockingErrors,
+                                hasImportedValues
+                            )
+                                .flatMap(() => {
+                                    return removeAsyncUploadByIdFromDatastore(
+                                        repositories.glassAsyncUploadsRepository,
+                                        repositories.glassUploadsRepository,
+                                        asyncUpload.uploadId
                                     );
-                                    return Future.success<void, string>(undefined);
                                 })
+                                .flatMap(() =>
+                                    removeCompletedProgress(
+                                        repositories.asyncUploadProgressRepository,
+                                        primaryUpload.id
+                                    )
+                                        // Only housekeeping: a leftover COMPLETED record is never acted on.
+                                        .flatMapError(error => {
+                                            consoleLogger.error(
+                                                `Could not remove progress of upload ${primaryUpload.id}: ${error}`
+                                            );
+                                            return Future.success<void, string>(undefined);
+                                        })
+                                )
                         );
+                    });
                 });
-            });
-        }
-    );
+        });
 }
 
 function manageAsyncUploadSecondaryFile(
@@ -653,53 +685,82 @@ function manageAsyncUploadSecondaryFile(
     },
     secondaryUpload: GlassUploads,
     asyncUpload: GlassAsyncUpload,
-    module: GlassModule
+    module: GlassModule,
+    timer: JobTimer
 ): FutureData<void> {
+    timer.describe({ module: module.name, fileType: secondaryUpload.fileType, rows: secondaryUpload.rows });
     consoleLogger.debug(
         `Importing ${secondaryUpload.id} from module ${module.name}, org unit ${secondaryUpload.orgUnit} and period ${secondaryUpload.period}`
     );
 
-    return setAsyncUploadStatus(repositories.glassAsyncUploadsRepository, asyncUpload.uploadId, "UPLOADING").flatMap(
-        () => {
-            return downloadFile(
-                repositories.glassDocumentsRepository,
-                secondaryUpload.fileId,
-                secondaryUpload.fileName
-            ).flatMap(inputBlob => {
-                consoleLogger.debug(`Downloaded blob for secondary upload ${secondaryUpload.id}`);
+    return timer
+        .time(
+            "status",
+            setAsyncUploadStatus(repositories.glassAsyncUploadsRepository, asyncUpload.uploadId, "UPLOADING")
+        )
+        .flatMap(() => {
+            return timer
+                .time(
+                    "download",
+                    downloadFile(
+                        repositories.glassDocumentsRepository,
+                        secondaryUpload.fileId,
+                        secondaryUpload.fileName
+                    )
+                )
+                .flatMap(inputBlob => {
+                    consoleLogger.debug(`Downloaded blob for secondary upload ${secondaryUpload.id}`);
 
-                return runAsyncSampleImport({
-                    applyDryRun: module.name === "AMR - Individual",
-                    importFile: dryRun =>
-                        asyncSecondaryFileSubmission(repositories, {
-                            secondaryUploadId: secondaryUpload.id,
-                            inputBlob: inputBlob,
-                            glassModule: module,
-                            orgUnitId: secondaryUpload.orgUnit,
-                            countryCode: secondaryUpload.countryCode,
-                            period: secondaryUpload.period,
-                            batchId: secondaryUpload.batchId,
-                            dryRun,
-                        }),
-                    setStatus: status =>
-                        setUploadStatus(repositories.glassUploadsRepository, secondaryUpload.id, status),
-                }).flatMap(result => {
-                    consoleLogger.debug(
-                        `Secondary upload ${secondaryUpload.id} from module ${module.name}, org unit ${
-                            secondaryUpload.orgUnit
-                        } and period ${secondaryUpload.period}: ${
-                            result === "NOT_IMPORTED" ? "NOT imported due to blocking errors" : result
-                        }`
-                    );
-                    return removeAsyncUploadByIdFromDatastore(
-                        repositories.glassAsyncUploadsRepository,
-                        repositories.glassUploadsRepository,
-                        asyncUpload.uploadId
-                    );
+                    return runAsyncSampleImport({
+                        applyDryRun: module.name === "AMR - Individual",
+                        // The SAMPLE import reads, checks and sends in one step: only the dry run (checks only)
+                        // and the real run can be told apart.
+                        importFile: dryRun =>
+                            timer
+                                .time(
+                                    dryRun ? "validate" : "import",
+                                    asyncSecondaryFileSubmission(repositories, {
+                                        secondaryUploadId: secondaryUpload.id,
+                                        inputBlob: inputBlob,
+                                        glassModule: module,
+                                        orgUnitId: secondaryUpload.orgUnit,
+                                        countryCode: secondaryUpload.countryCode,
+                                        period: secondaryUpload.period,
+                                        batchId: secondaryUpload.batchId,
+                                        dryRun,
+                                    })
+                                )
+                                .map(summaries => {
+                                    // A dry run that passed writes nothing: its counts are not the job's records.
+                                    if (!dryRun || summaries.some(summary => summary.blockingErrors.length > 0)) {
+                                        timer.recordSummaries(summaries);
+                                    }
+                                    return summaries;
+                                }),
+                        setStatus: status =>
+                            timer.time(
+                                "status",
+                                setUploadStatus(repositories.glassUploadsRepository, secondaryUpload.id, status)
+                            ),
+                    }).flatMap(result => {
+                        consoleLogger.debug(
+                            `Secondary upload ${secondaryUpload.id} from module ${module.name}, org unit ${
+                                secondaryUpload.orgUnit
+                            } and period ${secondaryUpload.period}: ${
+                                result === "NOT_IMPORTED" ? "NOT imported due to blocking errors" : result
+                            }`
+                        );
+                        return timer.time(
+                            "finalise",
+                            removeAsyncUploadByIdFromDatastore(
+                                repositories.glassAsyncUploadsRepository,
+                                repositories.glassUploadsRepository,
+                                asyncUpload.uploadId
+                            )
+                        );
+                    });
                 });
-            });
-        }
-    );
+        });
 }
 
 // Async upload only for AMR - Individual and AMR - Fungal modules has the following steps:
@@ -738,62 +799,117 @@ function uploadDatasets(
                                     consoleLogger.debug(
                                         `Processing upload ${asyncUpload.uploadId} of type ${asyncUpload.type} and upload id ${asyncUpload.uploadId}`
                                     );
-                                    return Future.joinObj({
-                                        primaryUpload:
-                                            asyncUpload.type === "primary"
-                                                ? getUploadById(
-                                                      repositories.glassUploadsRepository,
-                                                      asyncUpload.uploadId
-                                                  )
-                                                : Future.success(undefined),
-                                        secondaryUpload:
-                                            asyncUpload.type === "secondary"
-                                                ? getUploadById(
-                                                      repositories.glassUploadsRepository,
-                                                      asyncUpload.uploadId
-                                                  )
-                                                : Future.success(undefined),
-                                    }).flatMap(({ primaryUpload, secondaryUpload }) => {
-                                        if (primaryUpload) {
-                                            consoleLogger.debug(`Found primary upload ${primaryUpload.id}`);
-                                            const currentModule = glassModules.find(
-                                                module => module.id === primaryUpload.module
-                                            );
-
-                                            if (currentModule) {
-                                                return manageAsyncUploadPrimaryFile(
-                                                    repositories,
+                                    const timer = new JobTimer({ kind: "import", uploadId: asyncUpload.uploadId });
+                                    // One timing line per upload, also when it fails: the failure is passed on to the
+                                    // attempts handling below. A refused entry imported nothing and writes no line.
+                                    return withJobTiming(
+                                        timer,
+                                        timer
+                                            .time(
+                                                "read upload record",
+                                                Future.joinObj({
+                                                    primaryUpload:
+                                                        asyncUpload.type === "primary"
+                                                            ? getUploadById(
+                                                                  repositories.glassUploadsRepository,
+                                                                  asyncUpload.uploadId
+                                                              )
+                                                            : Future.success(undefined),
+                                                    secondaryUpload:
+                                                        asyncUpload.type === "secondary"
+                                                            ? getUploadById(
+                                                                  repositories.glassUploadsRepository,
+                                                                  asyncUpload.uploadId
+                                                              )
+                                                            : Future.success(undefined),
+                                                })
+                                            )
+                                            .flatMap(
+                                                ({
                                                     primaryUpload,
-                                                    asyncUpload,
-                                                    currentModule,
-                                                    allCountries
-                                                );
-                                            } else {
-                                                consoleLogger.error(`Module ${primaryUpload.module} not found`);
-                                                return Future.error(`Module ${primaryUpload.module} not found`);
-                                            }
-                                        } else if (secondaryUpload) {
-                                            consoleLogger.debug(`Found secondary upload ${secondaryUpload.id}`);
-                                            const currentModule = glassModules.find(
-                                                module => module.id === secondaryUpload.module
-                                            );
-
-                                            if (currentModule) {
-                                                return manageAsyncUploadSecondaryFile(
-                                                    repositories,
                                                     secondaryUpload,
-                                                    asyncUpload,
-                                                    currentModule
-                                                );
-                                            } else {
-                                                consoleLogger.error(`Module ${secondaryUpload.module} not found`);
-                                                return Future.error(`Module ${secondaryUpload.module} not found`);
-                                            }
-                                        } else {
-                                            consoleLogger.error(`Upload ${asyncUpload.uploadId} not found`);
-                                            return Future.error(`Upload ${asyncUpload.uploadId} not found`);
-                                        }
-                                    });
+                                                }): FutureData<void | typeof REFUSED_ENTRY> => {
+                                                    // The queue entry says nothing about the upload: only a record that is
+                                                    // waiting to be imported may be imported (see getQueuedUploadRefusal).
+                                                    const upload = primaryUpload ?? secondaryUpload;
+                                                    const uploadModule = glassModules.find(
+                                                        module => module.id === upload?.module
+                                                    );
+                                                    const refusal =
+                                                        upload &&
+                                                        getQueuedUploadRefusal(upload, {
+                                                            secondary: asyncUpload.type === "secondary",
+                                                            secondaryFileType: uploadModule
+                                                                ? moduleProperties.get(uploadModule.name)
+                                                                      ?.secondaryFileType
+                                                                : undefined,
+                                                        });
+                                                    if (upload && refusal) {
+                                                        failRun(
+                                                            `ERROR - Queue entry for upload ${upload.id} refused: ${refusal}. The entry was removed from the queue and the upload was not touched.`
+                                                        );
+                                                        return removeAsyncUploadByIdFromDatastore(
+                                                            repositories.glassAsyncUploadsRepository,
+                                                            repositories.glassUploadsRepository,
+                                                            asyncUpload.uploadId
+                                                        ).map(() => REFUSED_ENTRY);
+                                                    }
+                                                    if (primaryUpload) {
+                                                        consoleLogger.debug(`Found primary upload ${primaryUpload.id}`);
+                                                        const currentModule = glassModules.find(
+                                                            module => module.id === primaryUpload.module
+                                                        );
+
+                                                        if (currentModule) {
+                                                            return manageAsyncUploadPrimaryFile(
+                                                                repositories,
+                                                                primaryUpload,
+                                                                asyncUpload,
+                                                                currentModule,
+                                                                allCountries,
+                                                                timer
+                                                            );
+                                                        } else {
+                                                            consoleLogger.error(
+                                                                `Module ${primaryUpload.module} not found`
+                                                            );
+                                                            return Future.error(
+                                                                `Module ${primaryUpload.module} not found`
+                                                            );
+                                                        }
+                                                    } else if (secondaryUpload) {
+                                                        consoleLogger.debug(
+                                                            `Found secondary upload ${secondaryUpload.id}`
+                                                        );
+                                                        const currentModule = glassModules.find(
+                                                            module => module.id === secondaryUpload.module
+                                                        );
+
+                                                        if (currentModule) {
+                                                            return manageAsyncUploadSecondaryFile(
+                                                                repositories,
+                                                                secondaryUpload,
+                                                                asyncUpload,
+                                                                currentModule,
+                                                                timer
+                                                            );
+                                                        } else {
+                                                            consoleLogger.error(
+                                                                `Module ${secondaryUpload.module} not found`
+                                                            );
+                                                            return Future.error(
+                                                                `Module ${secondaryUpload.module} not found`
+                                                            );
+                                                        }
+                                                    } else {
+                                                        consoleLogger.error(`Upload ${asyncUpload.uploadId} not found`);
+                                                        return Future.error(`Upload ${asyncUpload.uploadId} not found`);
+                                                    }
+                                                }
+                                            ),
+                                        (outcome, jobTimer) =>
+                                            outcome === REFUSED_ENTRY ? undefined : jobTimer.recordedResult
+                                    );
                                 } else {
                                     consoleLogger.debug(
                                         `Upload ${asyncUpload.uploadId} does not have status PENDING to be uploaded. Skipped.`

@@ -36,6 +36,13 @@ describe("checkFungalPathogenAntifungal", () => {
         expect(isRejected({ PATHOGEN: "cgu", ANTIBIOTIC: "mif", RESULTMICSIR: "S" })).toBe(true);
     });
 
+    it.each(["constructor", "toString", "valueOf", "hasOwnProperty", "__proto__"])(
+        "does not throw when the pathogen is the object property name '%s'",
+        pathogen => {
+            expect(isRejected({ PATHOGEN: pathogen, ANTIBIOTIC: "FLU", RESULTMICSIR: "S" })).toBe(false);
+        }
+    );
+
     it("reports each offending row once, with its file line", () => {
         const rows = [
             row({ PATHOGEN: "cgu", ANTIBIOTIC: "FLU", RESULTMICSIR: "S", RESULTZONESIR: "R" }),

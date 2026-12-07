@@ -27,41 +27,47 @@ export class TrackerDefaultRepository implements TrackerRepository {
         return importApiTracker(this.api, req, options);
     }
 
-    getExistingTrackedEntitiesIdsByIds(trackEntitiesIds: Id[], programId: Id): FutureData<Id[]> {
-        const chunkedTrackEntitiesIds = _(trackEntitiesIds).chunk(CHUNKED_SIZE).value();
-        return Future.sequential(
-            chunkedTrackEntitiesIds.flatMap(trackEntitiesIdsChunk => {
-                const trackEntitiesIdsString = trackEntitiesIdsChunk.join(";");
-                return apiToFuture(
-                    this.api.tracker.trackedEntities.get({
-                        trackedEntity: trackEntitiesIdsString,
-                        fields: trackedEntitiesFields,
-                        program: programId,
-                        enrollmentEnrolledBefore: new Date().toISOString(),
-                        pageSize: CHUNKED_SIZE,
-                        ouMode: "ALL",
-                    })
-                ).map(response => {
-                    if (response.instances && Array.isArray(response.instances)) {
-                        return _.compact(response.instances.map(instance => instance.trackedEntity));
-                    } else {
-                        console.error(
-                            `response.instances for trackedEntity  ${trackEntitiesIdsString} is undefined or not an array:`,
-                            response.instances
-                        );
-                        return [];
-                    }
-                });
-            })
-        ).flatMap(trackedEntitiesIds => Future.success(_.flatten(trackedEntitiesIds)));
-    }
-
     // Looked up by tracked entity type, not program, so a tracked entity is found even without an enrollment.
     getExistingTrackedEntities(
         trackedEntityIds: Id[],
         trackedEntityType: Id
     ): FutureData<{ trackedEntity: Id; orgUnit: Id }[]> {
-        type Found = { trackedEntity: Id; orgUnit: Id };
+        return this.getTrackedEntitiesOfType<{ trackedEntity: Id; orgUnit: Id }>(
+            trackedEntityIds,
+            trackedEntityType,
+            "trackedEntity,orgUnit"
+        );
+    }
+
+    // No enrollment date filter: a record enrolled in the future or with no enrollment is still found.
+    getExistingTrackedEntitiesWithPrograms(
+        trackedEntityIds: Id[],
+        trackedEntityType: Id
+    ): FutureData<{ trackedEntity: Id; orgUnit: Id; programs: Id[] }[]> {
+        type Found = { trackedEntity: Id; orgUnit: Id; enrollments?: { program?: Id }[] };
+        return this.getTrackedEntitiesOfType<Found>(
+            trackedEntityIds,
+            trackedEntityType,
+            "trackedEntity,orgUnit,enrollments[program]"
+        ).flatMap(found =>
+            // An enrollment without a program is an unexpected answer, not "no enrollment"
+            found.every(({ enrollments }) => (enrollments ?? []).every(({ program }) => program))
+                ? Future.success(
+                      found.map(({ trackedEntity, orgUnit, enrollments }) => ({
+                          trackedEntity,
+                          orgUnit,
+                          programs: _.compact((enrollments ?? []).map(({ program }) => program)),
+                      }))
+                  )
+                : Future.error("Unexpected response when looking up the programs of tracked entities")
+        );
+    }
+
+    private getTrackedEntitiesOfType<Found>(
+        trackedEntityIds: Id[],
+        trackedEntityType: Id,
+        fields: string
+    ): FutureData<Found[]> {
         type Response = { instances?: Found[]; trackedEntities?: Found[] };
 
         return Future.sequential(
@@ -71,7 +77,7 @@ export class TrackerDefaultRepository implements TrackerRepository {
                         this.api.get<Response>("/tracker/trackedEntities", {
                             trackedEntity: idsChunk.join(";"),
                             trackedEntityType,
-                            fields: "trackedEntity,orgUnit",
+                            fields,
                             pageSize: CHUNKED_SIZE,
                             ouMode: "ALL",
                         })
@@ -87,33 +93,30 @@ export class TrackerDefaultRepository implements TrackerRepository {
         ).map(_.flatten);
     }
 
-    getExistingEventsIdsByIds(eventIds: Id[], programId: Id): FutureData<Id[]> {
-        const chunkedEventIds = _(eventIds).chunk(CHUNKED_SIZE).value();
+    getExistingEvents(eventIds: Id[], programId: Id): FutureData<{ event: Id; orgUnit: Id; program: Id }[]> {
         return Future.sequential(
-            chunkedEventIds.flatMap(eventIdsChunk => {
-                const eventIdsString = eventIdsChunk.join(";");
-                return apiToFuture(
-                    this.api.tracker.events.get({
-                        event: eventIdsString,
-                        fields: {
-                            event: true,
-                        },
-                        program: programId,
-                        pageSize: CHUNKED_SIZE,
+            _(eventIds)
+                .chunk(CHUNKED_SIZE)
+                .map(eventIdsChunk =>
+                    apiToFuture(
+                        this.api.tracker.events.get({
+                            event: eventIdsChunk.join(";"),
+                            fields: { event: true, orgUnit: true, program: true },
+                            program: programId,
+                            pageSize: CHUNKED_SIZE,
+                        })
+                    ).flatMap(response => {
+                        // An unexpected answer must never be read as "none of these exist".
+                        const instances: unknown = response.instances;
+                        return Array.isArray(instances)
+                            ? Future.success<{ event: Id; orgUnit: Id; program: Id }[], string>(instances)
+                            : Future.error<string, { event: Id; orgUnit: Id; program: Id }[]>(
+                                  "Unexpected response when looking up events"
+                              );
                     })
-                ).map(response => {
-                    if (response.instances && Array.isArray(response.instances)) {
-                        return response.instances.map((instance: { event: string }) => instance.event);
-                    } else {
-                        console.error(
-                            `response.instances for event ${eventIdsString}is undefined or not an array:`,
-                            response.instances
-                        );
-                        return [];
-                    }
-                });
-            })
-        ).flatMap(eventIds => Future.success(_.flatten(eventIds)));
+                )
+                .value()
+        ).map(_.flatten);
     }
 
     public getProgramMetadata(programID: string, programStageId: string): FutureData<any> {
@@ -159,7 +162,3 @@ export class TrackerDefaultRepository implements TrackerRepository {
         });
     }
 }
-
-const trackedEntitiesFields = {
-    trackedEntity: true,
-} as const;

@@ -1,3 +1,4 @@
+import _ from "lodash";
 import { command, run } from "cmd-ts";
 import "dotenv/config";
 
@@ -75,6 +76,7 @@ import { SetMultipleUploadErrorAsyncDeletingUseCase } from "../domain/usecases/S
 import { IncrementAsyncDeletionAttemptsAndResetStatusUseCase } from "../domain/usecases/IncrementAsyncDeletionAttemptsAndResetStatusUseCase";
 import { RemoveAsyncDeletionsUseCase } from "../domain/usecases/RemoveAsyncDeletionsUseCase";
 import consoleLogger from "../utils/consoleLogger";
+import { JobResult, JobTimer, withJobTiming } from "../domain/utils/jobTiming";
 import {
     AsyncDeletionResult,
     ProcessAsyncDeletionUseCase,
@@ -653,7 +655,8 @@ function deleteDataOfPair(
     queued: QueuedDeletion,
     { primary, secondary }: UploadPair,
     glassModules: GlassModule[],
-    repositories: DeletionRepositories
+    repositories: DeletionRepositories,
+    timer: JobTimer
 ): FutureData<boolean> {
     const currentModule = glassModules.find(module => module.name === queued.moduleName);
     if (!currentModule) return Future.error(`Module ${queued.moduleName} not found`);
@@ -661,86 +664,106 @@ function deleteDataOfPair(
     const primaryFileToDownload = primary && primaryDeleteReadsFile(currentModule.name) ? primary : undefined;
     consoleLogger.debug(`Downloading files to delete: ${primaryFileToDownload?.fileId}, ${secondary?.fileId}`);
 
-    return Future.joinObj({
-        primaryArrayBuffer: primaryFileToDownload
-            ? getArrayBufferOfFile(primaryFileToDownload.fileId, repositories)
-            : Future.success(undefined),
-        secondaryArrayBuffer: secondary
-            ? getArrayBufferOfFile(secondary.fileId, repositories)
-            : Future.success(undefined),
-    }).flatMap(({ primaryArrayBuffer, secondaryArrayBuffer }) => {
-        const { glassAsyncDeletionsRepository } = repositories;
+    return timer
+        .time(
+            "download",
+            Future.joinObj({
+                primaryArrayBuffer: primaryFileToDownload
+                    ? getArrayBufferOfFile(primaryFileToDownload.fileId, repositories)
+                    : Future.success(undefined),
+                secondaryArrayBuffer: secondary
+                    ? getArrayBufferOfFile(secondary.fileId, repositories)
+                    : Future.success(undefined),
+            })
+        )
+        .flatMap(({ primaryArrayBuffer, secondaryArrayBuffer }) => {
+            const { glassAsyncDeletionsRepository } = repositories;
 
-        if (primary) {
-            return withSignsOfLife(glassAsyncDeletionsRepository, queued.id, () =>
-                deleteDatasetValuesOrEvents(
-                    primary,
-                    secondary,
-                    primaryArrayBuffer,
-                    secondaryArrayBuffer,
-                    currentModule,
-                    repositories
-                )
-            ).map(({ deletePrimaryFileSummary, deleteSecondaryFileSummary }) => {
-                if (deletePrimaryFileSummary) {
-                    consoleLogger.debug(
-                        `Delete data from primary file summary: ${JSON.stringify(deletePrimaryFileSummary)}`
-                    );
-                }
-                if (deleteSecondaryFileSummary) {
-                    consoleLogger.debug(
-                        `Delete data from secondary file summary: ${JSON.stringify(deleteSecondaryFileSummary)}`
-                    );
-                }
-                if (
-                    deletePrimaryFileSummary?.status === IMPORT_SUMMARY_STATUS_ERROR ||
-                    deleteSecondaryFileSummary?.status === IMPORT_SUMMARY_STATUS_ERROR
-                ) {
+            if (primary) {
+                return withSignsOfLife(glassAsyncDeletionsRepository, queued.id, () =>
+                    // The delete requests and the read that confirms which records are gone happen inside this step.
+                    timer.time(
+                        "delete and confirm",
+                        deleteDatasetValuesOrEvents(
+                            primary,
+                            secondary,
+                            primaryArrayBuffer,
+                            secondaryArrayBuffer,
+                            currentModule,
+                            repositories
+                        )
+                    )
+                ).map(({ deletePrimaryFileSummary, deleteSecondaryFileSummary }) => {
+                    timer.recordSummaries(_.compact([deletePrimaryFileSummary, deleteSecondaryFileSummary]));
+                    if (deletePrimaryFileSummary) {
+                        consoleLogger.debug(
+                            `Delete data from primary file summary: ${JSON.stringify(deletePrimaryFileSummary)}`
+                        );
+                    }
+                    if (deleteSecondaryFileSummary) {
+                        consoleLogger.debug(
+                            `Delete data from secondary file summary: ${JSON.stringify(deleteSecondaryFileSummary)}`
+                        );
+                    }
+                    if (
+                        deletePrimaryFileSummary?.status === IMPORT_SUMMARY_STATUS_ERROR ||
+                        deleteSecondaryFileSummary?.status === IMPORT_SUMMARY_STATUS_ERROR
+                    ) {
+                        consoleLogger.error(
+                            `An error occured while deleting the data. Primary file: ${primary.fileName}, secondary file: ${secondary?.fileName}`
+                        );
+                        return false;
+                    }
+                    if (deletePrimaryFileSummary)
+                        consoleLogger.debug(`Data from primary file ${primary.fileName} deleted`);
+                    if (secondary && deleteSecondaryFileSummary) {
+                        consoleLogger.debug(`Data from secondary file ${secondary.fileName} deleted`);
+                    }
+                    return true;
+                });
+            }
+
+            if (secondary && secondaryArrayBuffer) {
+                const isDryRunReq = !!moduleProperties.get(currentModule.name)?.isDryRunReq;
+                if (!secondaryUploadMayHoldValues(secondary.status, isDryRunReq)) return Future.success(true);
+
+                consoleLogger.debug(`Delete only secondary uploaded dataset`);
+                return withSignsOfLife(glassAsyncDeletionsRepository, queued.id, () =>
+                    timer.time(
+                        "delete and confirm",
+                        deleteDatasetValuesOrEventsFromSecondaryUploaded(
+                            currentModule,
+                            secondary,
+                            secondaryArrayBuffer,
+                            repositories
+                        )
+                    )
+                ).map(deleteSecondaryFileSummary => {
+                    timer.recordSummaries(_.compact([deleteSecondaryFileSummary]));
+                    if (deleteSecondaryFileSummary) {
+                        consoleLogger.debug(
+                            `Delete data from secondary file summary: ${JSON.stringify(deleteSecondaryFileSummary)}`
+                        );
+                    }
+                    if (
+                        deleteSecondaryFileSummary &&
+                        deleteSecondaryFileSummary.status !== IMPORT_SUMMARY_STATUS_ERROR
+                    ) {
+                        consoleLogger.debug(`Data from secondary file ${secondary.fileName} deleted`);
+                        return true;
+                    }
                     consoleLogger.error(
-                        `An error occured while deleting the data. Primary file: ${primary.fileName}, secondary file: ${secondary?.fileName}`
+                        `An error occured while deleting the data. Secondary file: ${secondary.fileName}`
                     );
                     return false;
-                }
-                if (deletePrimaryFileSummary) consoleLogger.debug(`Data from primary file ${primary.fileName} deleted`);
-                if (secondary && deleteSecondaryFileSummary) {
-                    consoleLogger.debug(`Data from secondary file ${secondary.fileName} deleted`);
-                }
-                return true;
-            });
-        }
+                });
+            }
 
-        if (secondary && secondaryArrayBuffer) {
-            const isDryRunReq = !!moduleProperties.get(currentModule.name)?.isDryRunReq;
-            if (!secondaryUploadMayHoldValues(secondary.status, isDryRunReq)) return Future.success(true);
-
-            consoleLogger.debug(`Delete only secondary uploaded dataset`);
-            return withSignsOfLife(glassAsyncDeletionsRepository, queued.id, () =>
-                deleteDatasetValuesOrEventsFromSecondaryUploaded(
-                    currentModule,
-                    secondary,
-                    secondaryArrayBuffer,
-                    repositories
-                )
-            ).map(deleteSecondaryFileSummary => {
-                if (deleteSecondaryFileSummary) {
-                    consoleLogger.debug(
-                        `Delete data from secondary file summary: ${JSON.stringify(deleteSecondaryFileSummary)}`
-                    );
-                }
-                if (deleteSecondaryFileSummary && deleteSecondaryFileSummary.status !== IMPORT_SUMMARY_STATUS_ERROR) {
-                    consoleLogger.debug(`Data from secondary file ${secondary.fileName} deleted`);
-                    return true;
-                }
-                consoleLogger.error(`An error occured while deleting the data. Secondary file: ${secondary.fileName}`);
-                return false;
-            });
-        }
-
-        consoleLogger.error(
-            `An error occured while deleting file, file not found. Upload selected to delete: ${queued.id}`
-        );
-        return Future.success(false);
-    });
+            consoleLogger.error(
+                `An error occured while deleting file, file not found. Upload selected to delete: ${queued.id}`
+            );
+            return Future.success(false);
+        });
 }
 
 // Each queue entry goes through ProcessAsyncDeletionUseCase, which re-reads it, decides and records the outcome;
@@ -753,16 +776,38 @@ function deleteUploadedDatasets(
 ): FutureData<void> {
     return Future.sequential(
         uploadsToDelete.map(uploadToDelete =>
-            Future.fromPromise(new Promise(resolve => setTimeout(resolve, 500))).flatMap(() =>
-                new ProcessAsyncDeletionUseCase(repositories, {
-                    deleteData: pair => deleteDataOfPair(uploadToDelete, pair, glassModules, repositories),
-                    deleteUploadRecord: upload => deleteUploadAndDocumentFromDatasoreAndDHIS2(upload, repositories),
-                })
-                    .execute(uploadToDelete, maxAttemptsForAsyncDeletions)
-                    .map(result => reportDeletion(uploadToDelete, result))
-            )
+            Future.fromPromise(new Promise(resolve => setTimeout(resolve, 500))).flatMap(() => {
+                const timer = new JobTimer({
+                    kind: "delete",
+                    module: uploadToDelete.moduleName,
+                    fileType: uploadToDelete.fileType,
+                    uploadId: uploadToDelete.id,
+                    rows: uploadToDelete.rows,
+                });
+                return withJobTiming(
+                    timer,
+                    new ProcessAsyncDeletionUseCase(repositories, {
+                        deleteData: pair => deleteDataOfPair(uploadToDelete, pair, glassModules, repositories, timer),
+                        deleteUploadRecord: upload => deleteUploadAndDocumentFromDatasoreAndDHIS2(upload, repositories),
+                    }).execute(uploadToDelete, maxAttemptsForAsyncDeletions),
+                    getDeletionTimingResult
+                ).map(result => reportDeletion(uploadToDelete, result));
+            })
         )
     ).toVoid();
+}
+
+/** How the run ended for the timing line; undefined when the queue entry was skipped, so nothing ran. */
+function getDeletionTimingResult(result: AsyncDeletionResult): JobResult | undefined {
+    switch (result.kind) {
+        case "skipped":
+            return undefined;
+        case "deleted":
+            return "SUCCESS";
+        case "retry":
+        case "closed":
+            return "ERROR";
+    }
 }
 
 /** Deletion and status reset are reported on separate lines: a reset that failed never hides behind the deletion. */

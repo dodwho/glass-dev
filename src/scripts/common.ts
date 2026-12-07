@@ -119,6 +119,26 @@ export function getInstance(args: D2ApiArgs, options: { requestTimeoutMs?: numbe
     return new Instance({ url: args.url, ...args.auth, ...options });
 }
 
+/**
+ * Total time for one document download of the upload server. It is a total limit, not an idle one: a download that
+ * keeps sending is cut as well. PROVISIONAL: 10 minutes is carried over from the
+ * bulk loader, not measured against the largest real upload file.
+ */
+export const UPLOAD_DOCUMENT_TIMEOUT_MS = 10 * 60_000;
+
+/**
+ * Instance for the upload server's document downloads only (GlassDocumentsDefaultRepository's download instance). A
+ * download cut short while Content-Length is set never settles in node-fetch, which left the upload UPLOADING. Every
+ * other request, saving an id list included, keeps the instance without a limit: a client limit that fires while DHIS2
+ * goes on writing would leave a write with an unknown outcome.
+ */
+export function getUploadDocumentsInstance(
+    args: D2ApiArgs,
+    requestTimeoutMs: number = UPLOAD_DOCUMENT_TIMEOUT_MS
+): Instance {
+    return getInstance(args, { requestTimeoutMs });
+}
+
 function createD2ApiWithToken(baseUrl: string, token: string): D2Api {
     // d2-api's token auth adds the header at send time, so the token is not kept in request options or error output
     return new D2Api({ baseUrl, auth: { type: "personalToken", token } });

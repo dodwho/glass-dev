@@ -4,7 +4,10 @@ import { GlassDocumentsRepository } from "../../../repositories/GlassDocumentsRe
 import { TrackerRepository } from "../../../repositories/TrackerRepository";
 import { MetadataRepository } from "../../../repositories/MetadataRepository";
 import { downloadIdsAndDeleteTrackedEntitiesUsingFileBlob } from "../utils/downloadIdsAndDeleteTrackedEntities";
-import { AMR_GLASS_AMR_TET_PATIENT, AMRIProgramID } from "./ImportRISIndividualFungalFile";
+import {
+    AMR_GLASS_AMR_TET_PATIENT,
+    AMR_INDIVIDUAL_PROGRAM_ID as AMRIProgramID,
+} from "../../../entities/GlassMetadataReferences";
 import { Id } from "../../../entities/Ref";
 import { GlassUploadsRepository } from "../../../repositories/GlassUploadsRepository";
 import { GlassUploads } from "../../../entities/GlassUploads";

@@ -42,15 +42,35 @@ export function checkSpecimenPathogenFromDataColumns(
     return checkSpecimenPathogen(data, specimenPathogenValidations);
 }
 
+/**
+ * Specimen -> pathogen -> allowed antibiotics, in Maps so that a file value such as "constructor" or "__proto__"
+ * is only ever found when the module's list names it, never on Object.prototype. Built once per call, not per row.
+ * Where several lists of a specimen hold the same pathogen, the first one wins.
+ */
+function indexAllowedAntibiotics(
+    specimenPathogenValidations: Record<string, PATHOGEN_ANTIBIOTIC_MAP[]>
+): Map<string, Map<string, string[]>> {
+    const index = new Map<string, Map<string, string[]>>();
+    for (const [specimen, pathogenMaps] of Object.entries(specimenPathogenValidations)) {
+        const byPathogen = new Map<string, string[]>();
+        for (const pathogenMap of pathogenMaps) {
+            for (const [pathogen, antibiotics] of Object.entries(pathogenMap)) {
+                if (antibiotics && !byPathogen.has(pathogen)) byPathogen.set(pathogen, antibiotics);
+            }
+        }
+        index.set(specimen, byPathogen);
+    }
+    return index;
+}
+
 export function checkSpecimenPathogen(
     data: SpecimenPathogenChekable[],
     specimenPathogenValidations: Record<string, PATHOGEN_ANTIBIOTIC_MAP[]>
 ): ConsistencyError[] {
+    const allowedAntibiotics = indexAllowedAntibiotics(specimenPathogenValidations);
     const errors = _(
         data.map(item => {
-            const allowPathogens = specimenPathogenValidations[item.SPECIMEN];
-
-            const pathogenAntibiotics = allowPathogens?.find(pathogen => pathogen[item.PATHOGEN]);
+            const pathogenAntibiotics = allowedAntibiotics.get(item.SPECIMEN)?.get(item.PATHOGEN);
 
             if (!pathogenAntibiotics) {
                 return {
@@ -60,7 +80,7 @@ export function checkSpecimenPathogen(
                     line: item.line,
                 };
             } else {
-                if (!pathogenAntibiotics?.[item.PATHOGEN]?.includes(item.ANTIBIOTIC)) {
+                if (!pathogenAntibiotics.includes(item.ANTIBIOTIC)) {
                     return {
                         error: i18n.t(
                             `The specimen, pathogen, antibiotic combination you have provided is not allowed. Specimen ${item.SPECIMEN}, Pathogen ${item.PATHOGEN}, Antibiotic ${item.ANTIBIOTIC}`

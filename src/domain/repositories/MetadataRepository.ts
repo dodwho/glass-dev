@@ -11,6 +11,8 @@ export interface MetadataRepository {
     getOrgUnitsByCode(orgUnitCodes: string[]): FutureData<CodedRef[]>;
     getClinicOrLabNames(clinicLabIds: string[]): FutureData<{ id: string; name: string }[]>;
     getClinicsAndLabsInOrgUnitId(id: string): FutureData<Id[]>;
+    /** The org unit and every org unit below it; empty when the org unit is not found. */
+    getOrgUnitAndDescendantIds(id: Id): FutureData<Id[]>;
     getDataSet(id: string): FutureData<DataSet>;
     getCategoryCombination(id: string): FutureData<CategoryCombo>;
     getValidationsDataSet(

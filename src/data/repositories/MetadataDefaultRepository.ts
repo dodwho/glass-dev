@@ -163,6 +163,18 @@ export class MetadataDefaultRepository implements MetadataRepository {
         );
     }
 
+    // Not cached: a deletion reads it once per job. `path like` is a substring match, so the path is split to keep
+    // only the org unit itself and those whose path runs through it.
+    getOrgUnitAndDescendantIds(id: Id): FutureData<Id[]> {
+        return apiToFuture(
+            this.api.models.organisationUnits.get({
+                paging: false,
+                fields: { id: true, path: true },
+                filter: { path: { like: id } },
+            })
+        ).map(response => response.objects.filter(({ path }) => path.split("/").includes(id)).map(({ id }) => id));
+    }
+
     getClinicOrLabNames(clinicLabIds: string[]): FutureData<{ id: string; name: string }[]> {
         return apiToFuture(
             this.api.models.organisationUnits.get({

@@ -15,6 +15,7 @@ import { GlassUploadsRepository } from "../../repositories/GlassUploadsRepositor
 import { MetadataRepository } from "../../repositories/MetadataRepository";
 import { AsyncUploadProgressRepository } from "../../repositories/AsyncUploadProgressRepository";
 import { TrackerRepository } from "../../repositories/TrackerRepository";
+import { JobTimer } from "../../utils/jobTiming";
 import { AsyncImportRISIndividualFungalFile } from "./amr-individual-fungal/AsyncImportRISIndividualFungalFile";
 
 export class AsyncImportPrimaryFileUseCase {
@@ -42,6 +43,7 @@ export class AsyncImportPrimaryFileUseCase {
         }>;
         dataColumns: CustomDataColumns;
         allCountries: Country[];
+        timer?: JobTimer;
     }): FutureData<ImportSummary[]> {
         const {
             primaryUploadId,
@@ -53,6 +55,7 @@ export class AsyncImportPrimaryFileUseCase {
             program,
             dataColumns,
             allCountries,
+            timer,
         } = params;
         switch (glassModule.name) {
             case "AMR - Individual":
@@ -74,6 +77,7 @@ export class AsyncImportPrimaryFileUseCase {
                     program: program,
                     dataColumns: dataColumns,
                     allCountries: allCountries,
+                    timer,
                 });
             }
 

@@ -23,6 +23,7 @@ import { recoverInterruptedAsyncUploads } from "../../utils/AsyncUploadProgressT
 import { noDataRowsError } from "../../utils/requireDataRows";
 import { AsyncImportRISIndividualFungalFile } from "../AsyncImportRISIndividualFungalFile";
 import consoleLogger from "../../../../../utils/consoleLogger";
+import { JobTimer } from "../../../../utils/jobTiming";
 
 const ORG_UNIT = "countryOu01";
 const UPLOAD_ID = "uploadId001";
@@ -236,7 +237,7 @@ function setup(
         asyncUploadProgressRepository: progress,
     };
 
-    const run = () =>
+    const run = (timer?: JobTimer) =>
         new AsyncImportRISIndividualFungalFile(repositories)
             .asyncImportRISIndividualFungalFile({
                 uploadId: UPLOAD_ID,
@@ -250,6 +251,7 @@ function setup(
                 program: undefined,
                 dataColumns: [],
                 allCountries: [],
+                timer,
             })
             .runAsync();
 
@@ -670,6 +672,91 @@ describe("Undo of an async upload checks the upload record first", () => {
     it.todo(
         "refuses recorded ids the server account did not create after the upload started (needs the DEV read on createdBy)"
     );
+});
+
+describe("AsyncImportRISIndividualFungalFile timing", () => {
+    beforeEach(() => {
+        vi.spyOn(console, "error").mockImplementation(() => {});
+        vi.spyOn(console, "debug").mockImplementation(() => {});
+        vi.spyOn(console, "log").mockImplementation(() => {});
+    });
+    afterEach(() => vi.restoreAllMocks());
+
+    const newTimer = () => new JobTimer({ kind: "import", uploadId: UPLOAD_ID });
+
+    it("times every phase of a file read in several windows, and counts the windows", async () => {
+        const timer = newTimer();
+        const { run } = setup(sixRows, undefined, [], 2);
+
+        const { error } = await run(timer);
+        const timing = timer.finish("SUCCESS");
+
+        expect(error).toBeUndefined();
+        expect(Object.keys(timing.seconds).sort()).toEqual(
+            [
+                "dhis2 import",
+                "map",
+                "other",
+                "parse",
+                "program metadata",
+                "progress record",
+                "save results",
+                "total",
+                "validate",
+            ].sort()
+        );
+        expect(timing.counts).toEqual({ "validation windows": 3, "import windows": 3 });
+    });
+
+    it("times a file that is blocked without a DHIS2 import or mapping phase", async () => {
+        const timer = newTimer();
+        const { run } = setup([row(1, "SECCARE")]);
+
+        await run(timer);
+        const { seconds, counts } = timer.finish("BLOCKED");
+
+        expect(seconds).toEqual(expect.objectContaining({ parse: expect.any(Number), validate: expect.any(Number) }));
+        expect(seconds).not.toHaveProperty("dhis2 import");
+        expect(seconds).not.toHaveProperty("map");
+        expect(counts).toEqual({ "validation windows": 1 });
+    });
+
+    it("keeps the times measured before a failure, including the undo", async () => {
+        const timer = newTimer();
+        const { dhis2, run } = setup(sixRows, undefined, [], 2);
+        dhis2.failImportCall = 2;
+
+        const { error } = await run(timer);
+        const { seconds, counts } = timer.finish("ERROR");
+
+        expect(error).toContain("DHIS2 could not be reached");
+        expect(seconds).toEqual(
+            expect.objectContaining({ "dhis2 import": expect.any(Number), undo: expect.any(Number) })
+        );
+        expect(seconds).not.toHaveProperty("save results");
+        expect(counts["import windows"]).toBe(2);
+    });
+
+    it("times the undo and the saving of results when DHIS2 rejects a window", async () => {
+        const timer = newTimer();
+        const { dhis2, run } = setup(sixRows, undefined, [], 2);
+        dhis2.rejectImportCall = 2;
+
+        await run(timer);
+        const { seconds } = timer.finish("BLOCKED");
+
+        expect(seconds).toEqual(
+            expect.objectContaining({ undo: expect.any(Number), "save results": expect.any(Number) })
+        );
+    });
+
+    it("works without a timer, as the other callers do", async () => {
+        const { run } = setup(sixRows);
+
+        const { error } = await run();
+
+        expect(error).toBeUndefined();
+    });
 });
 
 function record(changes: Partial<AsyncUploadProgress>): AsyncUploadProgress {

@@ -428,3 +428,204 @@ describe("DeleteSampleDataset", () => {
         expect(sentValues(save)).toEqual([]);
     });
 });
+
+// The file is named by the upload record's pointer, which its owner can edit, and the server's account may reach more
+// than the upload's country: nothing is deleted unless every value of the file is of the upload's country and year.
+/** Stands for a repository the delete must not use: every call fails. */
+const unreadable = <T>(name: string): T =>
+    new Proxy({}, { get: (_target, key) => () => Future.error(`${name}.${String(key)} must not be called`) }) as T;
+
+describe("deleting an upload whose file names another country or year", () => {
+    const twoCountries = (dataSet: DataSet, dataSetCombo: CategoryCombo) =>
+        ({
+            ...metadataRepository(dataSet, dataSetCombo),
+            getOrgUnitsByCode: (codes: string[]) =>
+                Future.success(
+                    [
+                        { id: "ou-kor", code: "KOR" },
+                        { id: "ou-aaa", code: "AAA" },
+                    ].filter(({ code }) => codes.includes(code))
+                ),
+        } as unknown as MetadataRepository);
+
+    const risDeleter = (rows: RISData[], repository: DataValuesRepository) =>
+        new DeleteRISDataset({
+            risDataRepository: { getFromArrayBuffer: () => Future.success(rows) } as unknown as RISDataRepository,
+            metadataRepository: twoCountries(risDataSet, pathogenAntibioticBatch),
+            dataValuesRepository: repository,
+            ...uploadsAndFiles([]),
+        });
+
+    const sampleDeleter = (rows: SampleData[], repository: DataValuesRepository) =>
+        new DeleteSampleDataset({
+            sampleDataRepository: { getFromArrayBuffer: () => Future.success(rows) } as unknown as SampleDataRepository,
+            metadataRepository: twoCountries(sampleDataSet, batch),
+            dataValuesRepository: repository,
+            ...uploadsAndFiles([], "SAMPLE"),
+        });
+
+    const own = [risRow(), risRow({ ANTIBIOTIC: "CIP" })];
+    const ownSample = [sampleRow(), sampleRow({ GENDER: "F" })];
+    // PREPROD: 22 files of UPLOADED uploads hold such rows (RIS 15 another year, 2 another country; SAMPLE 4 and 1)
+    const cases = [
+        ["another country", { COUNTRY: "AAA" }],
+        ["another year", { YEAR: 2024 }],
+        ["a country code that is not an org unit", { COUNTRY: "ZZZ" }],
+    ] as const;
+    const uploaded = (fields: Partial<GlassUploads> = {}) => upload({ status: "UPLOADED", ...fields });
+
+    function capturedLog() {
+        const written: string[] = [];
+        const stderr = vi.spyOn(process.stderr, "write").mockImplementation((chunk: unknown) => {
+            written.push(String(chunk));
+            return true;
+        });
+        return { text: () => written.join(""), restore: () => stderr.mockRestore() };
+    }
+
+    it("deletes the values of the upload's own country and year (control)", async () => {
+        const { save, repository } = recordingRepository();
+
+        const summary = await risDeleter(own, repository).delete(upload(), new ArrayBuffer(0), undefined).toPromise();
+
+        expect(summary.status).toBe("SUCCESS");
+        expect(sentValues(save).length).toBe(own.length * risDataSet.dataElements.length);
+    });
+
+    it.each(cases)(
+        "deletes only the upload's own rows from an RIS file that also holds rows of %s, and logs how many were left",
+        async (_name, overrides) => {
+            const { save, repository } = recordingRepository();
+            const log = capturedLog();
+
+            const summary = await risDeleter([...own, risRow(overrides)], repository)
+                .delete(uploaded(), new ArrayBuffer(0), undefined)
+                .toPromise()
+                .finally(log.restore);
+
+            expect(summary.status).toBe("SUCCESS");
+            expect(summary.blockingErrors).toEqual([]);
+            expect(sentValues(save).length).toBe(own.length * risDataSet.dataElements.length);
+            sentValues(save).forEach(value => expect(value).toMatchObject({ orgUnit: "ou-kor", period: "2025" }));
+            expect(log.text()).toContain(
+                `${risDataSet.dataElements.length} of the ${3 * risDataSet.dataElements.length} values`
+            );
+        }
+    );
+
+    it.each(cases)(
+        "removes nothing from DHIS2 and succeeds when every RIS row is of %s, without reading other uploads' files",
+        async (_name, overrides) => {
+            const { save, repository } = recordingRepository();
+            const deleter = new DeleteRISDataset({
+                risDataRepository: {
+                    getFromArrayBuffer: () => Future.success([risRow(overrides)]),
+                } as unknown as RISDataRepository,
+                metadataRepository: twoCountries(risDataSet, pathogenAntibioticBatch),
+                dataValuesRepository: repository,
+                ...uploadsAndFiles([]),
+                glassUploadsRepository: unreadable("glassUploadsRepository"),
+                glassDocumentsRepository: unreadable("glassDocumentsRepository"),
+            });
+
+            const summary = await deleter.delete(uploaded(), new ArrayBuffer(0), 500).toPromise();
+
+            expect(save).not.toHaveBeenCalled();
+            expect(summary).toMatchObject({ status: "SUCCESS", blockingErrors: [], importCount: { deleted: 0 } });
+        }
+    );
+
+    it("deletes the values of the upload's own country and year from a SAMPLE file (control)", async () => {
+        const { save, repository } = recordingRepository();
+
+        const summary = await sampleDeleter(ownSample, repository)
+            .delete(upload({ fileType: "SAMPLE" }), new ArrayBuffer(0), undefined)
+            .toPromise();
+
+        expect(summary.status).toBe("SUCCESS");
+        expect(sentValues(save).length).toBe(ownSample.length * sampleDataSet.dataElements.length);
+    });
+
+    it.each(cases)(
+        "deletes only the upload's own rows from a SAMPLE file that also holds rows of %s",
+        async (_name, overrides) => {
+            const { save, repository } = recordingRepository();
+
+            const summary = await sampleDeleter([...ownSample, sampleRow(overrides)], repository)
+                .delete(uploaded({ fileType: "SAMPLE" }), new ArrayBuffer(0), undefined)
+                .toPromise();
+
+            expect(summary.status).toBe("SUCCESS");
+            expect(sentValues(save).length).toBe(ownSample.length * sampleDataSet.dataElements.length);
+        }
+    );
+
+    it.each(cases)(
+        "removes nothing from DHIS2 and succeeds when every SAMPLE row is of %s",
+        async (_name, overrides) => {
+            const { save, repository } = recordingRepository();
+
+            const summary = await sampleDeleter([sampleRow(overrides)], repository)
+                .delete(uploaded({ fileType: "SAMPLE" }), new ArrayBuffer(0), undefined)
+                .toPromise();
+
+            expect(save).not.toHaveBeenCalled();
+            expect(summary).toMatchObject({ status: "SUCCESS", blockingErrors: [] });
+        }
+    );
+
+    // Rule C needs the upload's year. A record with no period value reads as "" (GlassUploadsProgramRepository): with
+    // no year nothing can be deleted, and a success would let the record and file go while every value stays (an orphan).
+    const invalidPeriods = ["", "202", "20255", " 2025", "2025 ", "2025-01", "20a5", "２０２５"];
+
+    it.each(invalidPeriods)("refuses a RIS deletion before any write when the upload's period is %j", async period => {
+        const { save, repository } = recordingRepository();
+
+        const summary = await risDeleter(own, repository)
+            .delete(uploaded({ period }), new ArrayBuffer(0), undefined)
+            .toPromise();
+
+        expect(save).not.toHaveBeenCalled();
+        expect(summary.status).toBe("ERROR");
+        expect(summary.blockingErrors[0]?.error).toContain("its period is not a four-digit year");
+    });
+
+    it.each(invalidPeriods)(
+        "refuses a SAMPLE deletion before any write when the upload's period is %j",
+        async period => {
+            const { save, repository } = recordingRepository();
+
+            const summary = await sampleDeleter(ownSample, repository)
+                .delete(uploaded({ fileType: "SAMPLE", period }), new ArrayBuffer(0), undefined)
+                .toPromise();
+
+            expect(save).not.toHaveBeenCalled();
+            expect(summary.status).toBe("ERROR");
+            expect(summary.blockingErrors[0]?.error).toContain("its period is not a four-digit year");
+        }
+    );
+
+    it("refuses an upload without a period field at all", async () => {
+        const { save, repository } = recordingRepository();
+
+        const summary = await risDeleter(own, repository)
+            .delete(uploaded({ period: undefined as unknown as string }), new ArrayBuffer(0), undefined)
+            .toPromise();
+
+        expect(save).not.toHaveBeenCalled();
+        expect(summary.status).toBe("ERROR");
+    });
+
+    it("logs counts, not org units or country codes, for the rows left", async () => {
+        const { repository } = recordingRepository();
+        const log = capturedLog();
+
+        await risDeleter([...own, risRow({ COUNTRY: "AAA" })], repository)
+            .delete(uploaded(), new ArrayBuffer(0), undefined)
+            .toPromise()
+            .finally(log.restore);
+
+        expect(log.text()).toMatch(/\d+ of the \d+ values/);
+        ["ou-aaa", "ou-kor", "AAA", "KOR"].forEach(text => expect(log.text()).not.toContain(text));
+    });
+});

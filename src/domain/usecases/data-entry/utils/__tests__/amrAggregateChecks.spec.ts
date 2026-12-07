@@ -256,6 +256,61 @@ describe("AMR aggregate file checks", () => {
             ]);
         });
 
+        // A file value that names a property every object has must read as "not in the list", never crash the check.
+        const inheritedNames = ["constructor", "toString", "hasOwnProperty", "valueOf", "__proto__"];
+
+        it.each(inheritedNames)("blocks the specimen '%s' instead of throwing", name => {
+            const rows = [{ line: 3, SPECIMEN: name, PATHOGEN: "ESCCOL", ANTIBIOTIC: "AMP" }];
+
+            expect(checkSpecimenPathogen(rows, allowed)).toEqual([
+                { error: message(name, "ESCCOL", "AMP"), count: 1, lines: [3] },
+            ]);
+        });
+
+        it.each(inheritedNames)("blocks the pathogen '%s' of a known specimen instead of throwing", name => {
+            const rows = [{ line: 4, SPECIMEN: "BLOOD", PATHOGEN: name, ANTIBIOTIC: "AMP" }];
+
+            expect(checkSpecimenPathogen(rows, allowed)).toEqual([
+                { error: message("BLOOD", name, "AMP"), count: 1, lines: [4] },
+            ]);
+        });
+
+        it("still accepts a specimen or pathogen that the module's own list names like an inherited property", () => {
+            // JSON.parse makes "__proto__" an own key, as a module setting read from the datastore would
+            const table: Record<string, PATHOGEN_ANTIBIOTIC_MAP[]> = JSON.parse(
+                '{"constructor":[{"toString":["AMP"]}],"__proto__":[{"__proto__":["CIP"]}]}'
+            );
+            const rows = [
+                { line: 2, SPECIMEN: "constructor", PATHOGEN: "toString", ANTIBIOTIC: "AMP" },
+                { line: 3, SPECIMEN: "__proto__", PATHOGEN: "__proto__", ANTIBIOTIC: "CIP" },
+                { line: 4, SPECIMEN: "constructor", PATHOGEN: "toString", ANTIBIOTIC: "CIP" },
+            ];
+
+            expect(checkSpecimenPathogen(rows, table)).toEqual([
+                { error: message("constructor", "toString", "CIP"), count: 1, lines: [4] },
+            ]);
+        });
+
+        it("reads a pathogen from the first list that holds it, even when a later list allows the antibiotic", () => {
+            const twoLists = { BLOOD: [{ ESCCOL: ["AMP"] }, { ESCCOL: ["CIP"] }] };
+            const rows = [
+                { line: 2, SPECIMEN: "BLOOD", PATHOGEN: "ESCCOL", ANTIBIOTIC: "AMP" },
+                { line: 3, SPECIMEN: "BLOOD", PATHOGEN: "ESCCOL", ANTIBIOTIC: "CIP" },
+            ];
+
+            expect(checkSpecimenPathogen(rows, twoLists)).toEqual([
+                { error: message("BLOOD", "ESCCOL", "CIP"), count: 1, lines: [3] },
+            ]);
+        });
+
+        it("treats a pathogen with an empty antibiotic list as known but allowing nothing", () => {
+            const rows = [{ line: 2, SPECIMEN: "BLOOD", PATHOGEN: "ESCCOL", ANTIBIOTIC: "AMP" }];
+
+            expect(checkSpecimenPathogen(rows, { BLOOD: [{ ESCCOL: [] }, { ESCCOL: ["AMP"] }] })).toEqual([
+                { error: message("BLOOD", "ESCCOL", "AMP"), count: 1, lines: [2] },
+            ]);
+        });
+
         it("does not throw when rows and lines differ in number: the missing line is reported as 0", () => {
             const rows = [[{ key: "SPECIMEN", type: "string" as const, value: "URINE" }]];
 

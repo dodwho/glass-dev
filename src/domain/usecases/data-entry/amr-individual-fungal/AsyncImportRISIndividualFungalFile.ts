@@ -26,6 +26,7 @@ import { AsyncUploadProgressTracker } from "../utils/AsyncUploadProgressTracker"
 import { noDataRowsError } from "../utils/requireDataRows";
 import { createDuplicateResultChecker } from "./checkDuplicateResults";
 import consoleLogger from "../../../../utils/consoleLogger";
+import { JobTimer } from "../../../utils/jobTiming";
 import {
     AMR_DATA_PROGRAM_STAGE_ID,
     AMR_FUNGAL_PROGRAM_STAGE_ID,
@@ -47,9 +48,12 @@ type Params = {
     program: Maybe<{ id: Id; programStageId: string }>;
     dataColumns: CustomDataColumns;
     allCountries: Country[];
+    /** Receives the time of each phase of the import. */
+    timer?: JobTimer;
 };
 
 type ImportContext = Params & {
+    timer: JobTimer;
     programId: Id;
     programStageId: Id;
     programMetadata: RISIndividualFungalValidationContext["programMetadata"];
@@ -80,6 +84,7 @@ export class AsyncImportRISIndividualFungalFile {
 
     public asyncImportRISIndividualFungalFile(params: Params): FutureData<ImportSummary[]> {
         const { uploadId, glassModule, orgUnitId, program } = params;
+        const timer = params.timer ?? new JobTimer({ kind: "import" });
         const programId = program?.id ?? AMR_INDIVIDUAL_PROGRAM_ID;
         const programStageId =
             program?.programStageId ??
@@ -95,33 +100,58 @@ export class AsyncImportRISIndividualFungalFile {
                     .map(({ asyncImportSummaries }) => asyncImportSummaries ?? []);
             }
 
-            return AsyncUploadProgressTracker.start(this.repositories, {
-                uploadId,
-                orgUnit: orgUnitId,
-                trackedEntityType: AMR_GLASS_AMR_TET_PATIENT,
-            }).flatMap(tracker =>
-                this.repositories.trackerRepository
-                    .getProgramMetadata(programId, programStageId)
-                    .flatMap(programMetadata =>
-                        this.validateAndImport({ ...params, programId, programStageId, programMetadata, tracker })
-                    )
-                    // Anything failing here may have left records behind: remove them before reporting the error.
-                    .flatMapError(error => tracker.undo().flatMap(() => Future.error<string, Outcome>(error)))
-                    .flatMap(outcome => {
-                        switch (outcome.type) {
-                            case "imported":
-                                return Future.success<ImportSummary[], string>(outcome.summaries);
-                            case "invalid":
-                                return this.saveAllImportSummaries(uploadId, outcome.summaries);
-                            case "rejected":
-                                return tracker
-                                    .undo()
-                                    .flatMap(() =>
-                                        this.saveAllImportSummaries(uploadId, [nothingImported(outcome.summaries)])
-                                    );
-                        }
+            return timer
+                .time(
+                    "progress record",
+                    AsyncUploadProgressTracker.start(this.repositories, {
+                        uploadId,
+                        orgUnit: orgUnitId,
+                        trackedEntityType: AMR_GLASS_AMR_TET_PATIENT,
                     })
-            );
+                )
+                .flatMap(tracker =>
+                    timer
+                        .time(
+                            "program metadata",
+                            this.repositories.trackerRepository.getProgramMetadata(programId, programStageId)
+                        )
+                        .flatMap(programMetadata =>
+                            this.validateAndImport({
+                                ...params,
+                                timer,
+                                programId,
+                                programStageId,
+                                programMetadata,
+                                tracker,
+                            })
+                        )
+                        // Anything failing here may have left records behind: remove them before reporting the error.
+                        .flatMapError(error =>
+                            timer.time("undo", tracker.undo()).flatMap(() => Future.error<string, Outcome>(error))
+                        )
+                        .flatMap(outcome => {
+                            switch (outcome.type) {
+                                case "imported":
+                                    return Future.success<ImportSummary[], string>(outcome.summaries);
+                                case "invalid":
+                                    return timer.time(
+                                        "save results",
+                                        this.saveAllImportSummaries(uploadId, outcome.summaries)
+                                    );
+                                case "rejected":
+                                    return timer
+                                        .time("undo", tracker.undo())
+                                        .flatMap(() =>
+                                            timer.time(
+                                                "save results",
+                                                this.saveAllImportSummaries(uploadId, [
+                                                    nothingImported(outcome.summaries),
+                                                ])
+                                            )
+                                        );
+                            }
+                        })
+                );
         });
     }
 
@@ -130,15 +160,21 @@ export class AsyncImportRISIndividualFungalFile {
             if (blockingErrors.length > 0) {
                 consoleLogger.debug(`Upload ${context.uploadId} has blocking errors: nothing will be imported`);
                 const summaries = [getDefaultErrorImportSummary({ blockingErrors })];
-                return context.tracker.finish().map((): Outcome => ({ type: "invalid", summaries }));
+                return context.timer
+                    .time("progress record", context.tracker.finish())
+                    .map((): Outcome => ({ type: "invalid", summaries }));
             }
 
             return this.importFile(context).flatMap(({ summaries, trackedEntityIds, rejected }) =>
                 rejected
                     ? Future.success<Outcome, string>({ type: "rejected", summaries })
-                    : this.saveImportedIds(context, trackedEntityIds)
-                          .flatMap(() => this.saveAllImportSummaries(context.uploadId, summaries))
-                          .flatMap(() => context.tracker.complete())
+                    : context.timer
+                          .time(
+                              "save results",
+                              this.saveImportedIds(context, trackedEntityIds)
+                                  .flatMap(() => this.saveAllImportSummaries(context.uploadId, summaries))
+                                  .flatMap(() => context.tracker.complete())
+                          )
                           .map((): Outcome => ({ type: "imported", summaries }))
             );
         });
@@ -158,14 +194,28 @@ export class AsyncImportRISIndividualFungalFile {
         let blockingErrors: ConsistencyError[] = [];
         let rowCount = 0;
 
-        return this.repositories.risIndividualFungalRepository
-            .getFromBlobInChunks(dataColumns, inputBlob, FILE_CHUNK_SIZE, fileRows => {
-                rowCount += fileRows.rows.length;
-                return validateRISIndividualFungalRows(fileRows, validationContext).flatMap(errors => {
-                    blockingErrors = mergeConsistencyErrors(blockingErrors, errors);
-                    return context.tracker.heartbeat().map(() => true);
-                });
-            })
+        const { timer } = context;
+
+        return timer
+            .timeRead(
+                "parse",
+                this.repositories.risIndividualFungalRepository.getFromBlobInChunks(
+                    dataColumns,
+                    inputBlob,
+                    FILE_CHUNK_SIZE,
+                    fileRows => {
+                        rowCount += fileRows.rows.length;
+                        timer.count("validation windows");
+                        return timer
+                            .time("validate", validateRISIndividualFungalRows(fileRows, validationContext))
+                            .flatMap(errors => {
+                                blockingErrors = mergeConsistencyErrors(blockingErrors, errors);
+                                return timer.time("progress record", context.tracker.heartbeat()).map(() => true);
+                            });
+                    }
+                ),
+                ["validate", "progress record"]
+            )
             .map(() => (rowCount === 0 ? [noDataRowsError()] : blockingErrors));
     }
 
@@ -177,46 +227,74 @@ export class AsyncImportRISIndividualFungalFile {
         const trackedEntityIds: Id[] = [];
         let rejected = false;
 
-        return this.repositories.risIndividualFungalRepository
-            .getFromBlobInChunks(dataColumns, inputBlob, FILE_CHUNK_SIZE, ({ rows, lines }) => {
-                return mapIndividualFungalDataItemsToEntities(
-                    rows,
-                    orgUnitId,
-                    programId,
-                    programStageId,
-                    countryCode,
-                    period,
-                    context.allCountries,
-                    context.programMetadata
-                ).flatMap(trackedEntities =>
-                    context.tracker
-                        .recordTrackedEntityIds(trackedEntities.map(({ trackedEntity }) => trackedEntity))
-                        .flatMap(() =>
-                            importTrackedEntitiesInChunksForAsyncUpload({
-                                trackedEntities,
-                                chunkSize: context.uploadChunkSize,
-                                glassModuleName: context.glassModule.name,
-                                trackerRepository: this.repositories.trackerRepository,
-                                metadataRepository: this.repositories.metadataRepository,
-                                skipSideEffects: true,
-                                maxConcurrency: context.maxConcurrency,
-                                lineNumbers: getLineNumbersByTrackerId(trackedEntities, lines),
-                            })
-                        )
-                        .map(result => {
-                            summaries.push(...result.allImportSummaries);
-                            // Our own ids, recorded before sending: exact even if DHIS2 reports no object details.
-                            trackedEntityIds.push(...trackedEntities.map(({ trackedEntity }) => trackedEntity));
-                            if (result.hasBlockingErrors) {
-                                consoleLogger.error(
-                                    `DHIS2 rejected rows of upload ${uploadId} from line ${lines[0]}: stopping`
-                                );
-                                rejected = true;
-                            }
-                            return !rejected;
-                        })
-                );
-            })
+        const { timer } = context;
+        const windowPhases = ["map", "progress record", "dhis2 import"];
+
+        return timer
+            .timeRead(
+                "parse",
+                this.repositories.risIndividualFungalRepository.getFromBlobInChunks(
+                    dataColumns,
+                    inputBlob,
+                    FILE_CHUNK_SIZE,
+                    ({ rows, lines }) => {
+                        timer.count("import windows");
+                        return timer
+                            .time(
+                                "map",
+                                mapIndividualFungalDataItemsToEntities(
+                                    rows,
+                                    orgUnitId,
+                                    programId,
+                                    programStageId,
+                                    countryCode,
+                                    period,
+                                    context.allCountries,
+                                    context.programMetadata
+                                )
+                            )
+                            .flatMap(trackedEntities =>
+                                timer
+                                    .time(
+                                        "progress record",
+                                        context.tracker.recordTrackedEntityIds(
+                                            trackedEntities.map(({ trackedEntity }) => trackedEntity)
+                                        )
+                                    )
+                                    .flatMap(() =>
+                                        timer.time(
+                                            "dhis2 import",
+                                            importTrackedEntitiesInChunksForAsyncUpload({
+                                                trackedEntities,
+                                                chunkSize: context.uploadChunkSize,
+                                                glassModuleName: context.glassModule.name,
+                                                trackerRepository: this.repositories.trackerRepository,
+                                                metadataRepository: this.repositories.metadataRepository,
+                                                skipSideEffects: true,
+                                                maxConcurrency: context.maxConcurrency,
+                                                lineNumbers: getLineNumbersByTrackerId(trackedEntities, lines),
+                                            })
+                                        )
+                                    )
+                                    .map(result => {
+                                        summaries.push(...result.allImportSummaries);
+                                        // Our own ids, recorded before sending: exact even if DHIS2 reports no object details.
+                                        trackedEntityIds.push(
+                                            ...trackedEntities.map(({ trackedEntity }) => trackedEntity)
+                                        );
+                                        if (result.hasBlockingErrors) {
+                                            consoleLogger.error(
+                                                `DHIS2 rejected rows of upload ${uploadId} from line ${lines[0]}: stopping`
+                                            );
+                                            rejected = true;
+                                        }
+                                        return !rejected;
+                                    })
+                            );
+                    }
+                ),
+                windowPhases
+            )
             .map(() => ({ summaries, trackedEntityIds, rejected }));
     }
 

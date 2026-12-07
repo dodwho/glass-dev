@@ -9,6 +9,12 @@ import { TrackerRepository } from "../../../../repositories/TrackerRepository";
 import { RISIndividualFungalDataRepository } from "../../../../repositories/data-entry/RISIndividualFungalDataRepository";
 import { noDataRowsError } from "../../utils/requireDataRows";
 import { ImportRISIndividualFungalFile } from "../ImportRISIndividualFungalFile";
+import { DeleteRISIndividualFungalFile } from "../DeleteRISIndividualFungalFile";
+
+// The scope-checked deletion has its own tests (downloadIdsAndDeleteTrackedEntities.spec.ts); here it is replaced, to
+// test that a DELETE reaches it with the upload record.
+vi.mock("../DeleteRISIndividualFungalFile", () => ({ DeleteRISIndividualFungalFile: vi.fn() }));
+const checkedDelete = vi.fn();
 
 const programMetadata = {
     programAttributes: [
@@ -38,7 +44,7 @@ function row(index: number, hcfType = "SECARE"): CustomDataColumns {
 }
 
 /** DHIS2 stand-in that rejects the first import with an error on the first tracked entity's enrolment. */
-function setup(rows: CustomDataColumns[], lines: number[], rejectImport = false) {
+function setup(rows: CustomDataColumns[], lines: number[], rejectImport = false, storedRecord?: object) {
     const imported: number[] = [];
     const calls: string[] = [];
     const trackerRepository = {
@@ -78,7 +84,7 @@ function setup(rows: CustomDataColumns[], lines: number[], rejectImport = false)
             },
         } as unknown as GlassDocumentsRepository,
         {
-            getById: () => Future.success({ id: "up1" }),
+            getById: (id: string) => Future.success(storedRecord ?? { id }),
             setEventListFileId: () => {
                 calls.push("link id list to upload");
                 return Future.success(undefined);
@@ -105,8 +111,59 @@ function setup(rows: CustomDataColumns[], lines: number[], rejectImport = false)
             )
             .runAsync();
 
-    return { run, imported, calls };
+    const runDelete = (uploadId: string | undefined) =>
+        useCase
+            .importRISIndividualFungalFile(
+                new File([], "file.csv"),
+                "DELETE",
+                "countryOu01",
+                "CPV",
+                "2024",
+                "listNamedByThePage",
+                { id: "fungalProg1", programStageId: "fungalStage" },
+                "AMR - Fungal",
+                [],
+                [],
+                uploadId
+            )
+            .runAsync();
+
+    return { run, runDelete, imported, calls };
 }
+
+/** The upload record as stored: its own id list pointer, which may differ from what the page passes. */
+const RECORD_TO_DELETE = { id: "upload0001", orgUnit: "countryOu01", eventListFileId: "listOfTheRecord" };
+
+describe("ImportRISIndividualFungalFile with action DELETE", () => {
+    beforeEach(() => {
+        checkedDelete.mockReset();
+        checkedDelete.mockReturnValue(Future.success({ status: "SUCCESS" }));
+        vi.mocked(DeleteRISIndividualFungalFile).mockImplementation(function () {
+            return { delete: checkedDelete } as unknown as DeleteRISIndividualFungalFile;
+        });
+    });
+
+    it("deletes through the scope-checked deletion, with the upload record it reads, and sends nothing itself", async () => {
+        const { runDelete, calls } = setup([], [], false, RECORD_TO_DELETE);
+
+        const { data, error } = await runDelete("upload0001");
+
+        expect(error).toBeUndefined();
+        expect(data?.status).toBe("SUCCESS");
+        expect(checkedDelete).toHaveBeenCalledWith(RECORD_TO_DELETE, "fungalProg1", "AMR - Fungal", undefined);
+        expect(calls).toEqual([]);
+    });
+
+    it("refuses a DELETE without an upload id and deletes nothing", async () => {
+        const { runDelete, calls } = setup([], []);
+
+        const { error } = await runDelete(undefined);
+
+        expect(error).toBeDefined();
+        expect(checkedDelete).not.toHaveBeenCalled();
+        expect(calls).toEqual([]);
+    });
+});
 
 describe("ImportRISIndividualFungalFile (browser import)", () => {
     beforeEach(() => {

@@ -5,7 +5,6 @@ import { ExcelRepository } from "../../repositories/ExcelRepository";
 import { GlassDocumentsRepository } from "../../repositories/GlassDocumentsRepository";
 import { MetadataRepository } from "../../repositories/MetadataRepository";
 import { InstanceRepository } from "../../repositories/InstanceRepository";
-import { getStringFromFileBlob } from "./utils/fileToString";
 import { GlassUploads } from "../../entities/GlassUploads";
 import { GlassUploadsRepository } from "../../repositories/GlassUploadsRepository";
 import { Id } from "../../entities/Ref";
@@ -13,6 +12,15 @@ import { TrackerRepository } from "../../repositories/TrackerRepository";
 import { Maybe } from "../../../utils/ts-utils";
 import consoleLogger from "../../../utils/consoleLogger";
 import { deleteEvents, getDeleteImportSummary } from "./utils/deleteTrackerData";
+import {
+    CheckedEventIds,
+    getCheckedEventIds,
+    getUploadOrgUnitTree,
+    onlyRequestedIds,
+    refuseDeletion,
+} from "./utils/scopeGuard";
+
+type CheckedLists = { events: CheckedEventIds; calculatedEvents: CheckedEventIds };
 
 // NOTICE: code adapted for node environment from ImportBLTemplateEventProgram.ts (only DELETE)
 export class DeleteBLTemplateEventProgram {
@@ -24,7 +32,6 @@ export class DeleteBLTemplateEventProgram {
         private glassDocumentsRepository: GlassDocumentsRepository,
         // Unused since the 1.6.45 parallel deletes (cleanup list)
         private dhis2EventsDefaultRepository: EventsRepository,
-        // Unused since the 1.6.45 parallel deletes (cleanup list)
         private metadataRepository: MetadataRepository,
         private glassUploadsRepository: GlassUploadsRepository,
         private trackerRepository: TrackerRepository
@@ -42,8 +49,14 @@ export class DeleteBLTemplateEventProgram {
         const { programId, upload, calculatedProgramId } = params;
 
         // The events to delete are the ids saved when the file was imported: the file itself is not read.
+        // Both lists are checked before anything is deleted: one list out of scope refuses the whole job.
         return this.buildEventsPayload(upload, programId, calculatedProgramId).flatMap(
-            ({ events, calculatedEvents }) => {
+            ({ events: checkedEvents, calculatedEvents: checkedCalculatedEvents }) => {
+                const refusal = checkedEvents.refusal ?? checkedCalculatedEvents.refusal;
+                if (refusal !== undefined) return refuseDeletion(upload.id, refusal);
+
+                const events = checkedEvents.ids ?? [];
+                const calculatedEvents = checkedCalculatedEvents.ids ?? [];
                 consoleLogger.debug(
                     `Deleting ${events.length} events for upload ${upload.id}${
                         calculatedProgramId ? ` and ${calculatedEvents.length} calculated events` : ""
@@ -136,7 +149,13 @@ export class DeleteBLTemplateEventProgram {
     private deleteAllEvents(eventIds: Id[], programId: Id): FutureData<ImportSummary> {
         return deleteEvents(
             eventIds,
-            ids => this.trackerRepository.getExistingEventsIdsByIds(ids, programId),
+            ids =>
+                this.trackerRepository.getExistingEvents(ids, programId).flatMap(found =>
+                    onlyRequestedIds(
+                        ids,
+                        found.map(({ event }) => event)
+                    )
+                ),
             this.trackerRepository
         ).map(getDeleteImportSummary);
     }
@@ -145,34 +164,34 @@ export class DeleteBLTemplateEventProgram {
         upload: GlassUploads,
         programId: Id,
         calculatedProgramId?: Id
-    ): FutureData<{
-        events: Id[];
-        calculatedEvents: Id[];
-    }> {
+    ): FutureData<CheckedLists> {
         const { eventListFileId, eventListDataDeleted, calculatedEventListFileId, calculatedEventListDataDeleted } =
             upload;
-        return Future.joinObj({
-            events:
-                eventListFileId && !eventListDataDeleted
-                    ? this.getEventsFromListFileId(eventListFileId, programId)
-                    : Future.success([]),
-            calculatedEvents:
-                calculatedEventListFileId && !calculatedEventListDataDeleted && calculatedProgramId
-                    ? this.getEventsFromListFileId(calculatedEventListFileId, calculatedProgramId)
-                    : Future.success([]),
-        }).flatMap(({ events, calculatedEvents }) => {
-            return Future.success({
-                events: events,
-                calculatedEvents: calculatedEvents,
-            });
-        });
-    }
+        const eventList = eventListFileId && !eventListDataDeleted ? eventListFileId : undefined;
+        const calculatedEventList =
+            calculatedEventListFileId && !calculatedEventListDataDeleted && calculatedProgramId
+                ? calculatedEventListFileId
+                : undefined;
+        const none: CheckedEventIds = { ids: [] };
+        if (!eventList && !calculatedEventList) return Future.success({ events: none, calculatedEvents: none });
 
-    private getEventsFromListFileId(listFileId: string, programId: Id): FutureData<Id[]> {
-        return this.glassDocumentsRepository.download(listFileId).flatMap(eventListFileBlob => {
-            return getStringFromFileBlob(eventListFileBlob).flatMap(_events => {
-                const eventIdList: Id[] = JSON.parse(_events);
-                return this.trackerRepository.getExistingEventsIdsByIds(eventIdList, programId);
+        // One tree lookup for both lists
+        return getUploadOrgUnitTree(upload, this.metadataRepository).flatMap((tree): FutureData<CheckedLists> => {
+            if (tree.refusal !== undefined) {
+                return Future.success({ events: { refusal: tree.refusal }, calculatedEvents: none });
+            }
+            const repositories = {
+                glassDocumentsRepository: this.glassDocumentsRepository,
+                trackerRepository: this.trackerRepository,
+            };
+            return Future.joinObj({
+                events: eventList
+                    ? getCheckedEventIds(eventList, programId, tree.orgUnits, repositories)
+                    : Future.success(none),
+                calculatedEvents:
+                    calculatedEventList && calculatedProgramId
+                        ? getCheckedEventIds(calculatedEventList, calculatedProgramId, tree.orgUnits, repositories)
+                        : Future.success(none),
             });
         });
     }

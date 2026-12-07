@@ -12,7 +12,7 @@ import { TrackerRepository } from "../../../../repositories/TrackerRepository";
 import { AMCProductDataRepository } from "../../../../repositories/data-entry/AMCProductDataRepository";
 import { AMCSubstanceDataRepository } from "../../../../repositories/data-entry/AMCSubstanceDataRepository";
 import { ProgramRulesMetadataRepository } from "../../../../repositories/program-rules/ProgramRulesMetadataRepository";
-import { downloadIdsAndDeleteTrackedEntities } from "../../utils/downloadIdsAndDeleteTrackedEntities";
+import { DeleteAMCProductLevelData } from "../DeleteAMCProductLevelData";
 import { ImportAMCProductLevelData } from "../ImportAMCProductLevelData";
 import { readTemplate } from "../../ImportBLTemplateEventProgram";
 import { DataPackage } from "../../../../entities/data-entry/DataPackage";
@@ -24,9 +24,9 @@ import {
 import { AMR_GLASS_AMC_TEA_PRODUCT_ID } from "../../../../entities/data-entry/amc/amcProgramIds";
 import { ProgramRuleValidationForBLEventProgram } from "../../../program-rules-processing/ProgramRuleValidationForBLEventProgram";
 
-// Reading the Excel template and deleting the product tracked entities have their own code and tests; here they are
-// replaced, to test what this use case does around them.
-vi.mock("../../utils/downloadIdsAndDeleteTrackedEntities", () => ({ downloadIdsAndDeleteTrackedEntities: vi.fn() }));
+// Reading the Excel template and the scope-checked deletion have their own code and tests; here they are replaced, to
+// test what this use case does around them.
+vi.mock("../DeleteAMCProductLevelData", () => ({ DeleteAMCProductLevelData: vi.fn() }));
 vi.mock("../../ImportBLTemplateEventProgram", async importOriginal => ({
     ...(await importOriginal<typeof import("../../ImportBLTemplateEventProgram")>()),
     readTemplate: vi.fn(),
@@ -61,6 +61,7 @@ function setup(
         existingProductIds?: string[];
         importResult?: FutureData<TrackerImportResult>;
         saveIdListError?: string;
+        storedRecord?: object;
     } = {}
 ) {
     const {
@@ -70,8 +71,10 @@ function setup(
         existingProductIds = [],
     } = options;
 
-    vi.mocked(downloadIdsAndDeleteTrackedEntities).mockReset();
-    vi.mocked(downloadIdsAndDeleteTrackedEntities).mockReturnValue(Future.success(productDelete));
+    const checkedDelete = vi.fn((_upload: unknown, _chunkSize: unknown) => Future.success(productDelete));
+    vi.mocked(DeleteAMCProductLevelData).mockImplementation(function () {
+        return { delete: checkedDelete } as unknown as DeleteAMCProductLevelData;
+    });
     vi.mocked(readTemplate).mockReset();
     vi.mocked(readTemplate).mockReturnValue(Future.success(dataPackage));
 
@@ -107,7 +110,7 @@ function setup(
                 options.saveIdListError ? Future.error(options.saveIdListError) : saveIdList(file, moduleName),
         } as unknown as GlassDocumentsRepository,
         {
-            getById: () => Future.success({ id: "upload0001" }),
+            getById: (id: string) => Future.success(options.storedRecord ?? { id }),
             setEventListFileId: () => {
                 calls.push("link id list to upload");
                 return Future.success(undefined);
@@ -125,7 +128,7 @@ function setup(
         } as unknown as AMCProductDataRepository,
         { deleteCalculatedSubstanceConsumptionDataById: deleteCalculated } as unknown as AMCSubstanceDataRepository
     );
-    const run = (action: "CREATE_AND_UPDATE" | "DELETE", calculatedEventListFileId?: string) =>
+    const run = (action: "CREATE_AND_UPDATE" | "DELETE" | "CREATE", calculatedEventListFileId?: string) =>
         useCase
             .importAMCProductFileAsBuffer(
                 new ArrayBuffer(8),
@@ -140,22 +143,30 @@ function setup(
                 calculatedEventListFileId
             )
             .runAsync();
-    const runInBrowser = () =>
+    const runInBrowser = (action: "CREATE_AND_UPDATE" | "DELETE" = "CREATE_AND_UPDATE", uploadId = "upload0001") =>
         useCase
             .importAMCProductFile(
                 new File([], "products.xlsx"),
-                "CREATE_AND_UPDATE",
+                action,
                 "event-list-file",
                 "orgUnit1",
                 "Korea",
                 "AMC",
                 "2023",
-                "upload0001",
+                uploadId || undefined,
                 []
             )
             .runAsync();
-    return { run, runInBrowser, loadTemplate, deleteCalculated, trackerImport, saveIdList, calls };
+    return { run, runInBrowser, loadTemplate, deleteCalculated, checkedDelete, trackerImport, saveIdList, calls };
 }
+
+/** The upload record as stored: its own list pointers, which may differ from what the caller passes. */
+const RECORD_TO_DELETE = {
+    id: "upload0001",
+    orgUnit: "orgUnit1",
+    eventListFileId: "products-of-the-record",
+    calculatedEventListFileId: "calculated-of-the-record",
+};
 
 function productDataPackage(): DataPackage {
     const product: TrackedEntityInstance = {
@@ -407,7 +418,28 @@ describe("ImportAMCProductLevelData.importAMCProductFileAsBuffer", () => {
     });
 
     describe("when deleting", () => {
-        // The ids of the file are only a check for imports: a deletion works from the saved list of event ids.
+        it.each([
+            ["a file (operator scripts)", "buffer"],
+            ["the browser", "browser"],
+        ])(
+            "deletes from %s through the scope-checked deletion, with the upload record it reads",
+            async (_name, entry) => {
+                const { run, runInBrowser, checkedDelete, deleteCalculated, loadTemplate, trackerImport } = setup({
+                    storedRecord: RECORD_TO_DELETE,
+                });
+
+                const { data } =
+                    entry === "buffer" ? await run("DELETE", "calculated-list-file") : await runInBrowser("DELETE");
+
+                expect(checkedDelete).toHaveBeenCalledWith(RECORD_TO_DELETE, undefined);
+                expect(data?.status).toBe("SUCCESS");
+                expect(deleteCalculated).not.toHaveBeenCalled();
+                expect(loadTemplate).not.toHaveBeenCalled();
+                expect(trackerImport).not.toHaveBeenCalled();
+            }
+        );
+
+        // The ids of the file are only a check for imports: a deletion works from the upload's saved lists.
         it("does not check the ids of the file", async () => {
             const { run } = setup({ integrityErrors: [{ error: "Product id is blank", count: 2 }] });
 
@@ -416,39 +448,32 @@ describe("ImportAMCProductLevelData.importAMCProductFileAsBuffer", () => {
             expect(data?.status).toBe("SUCCESS");
         });
 
-        it("also deletes the calculated substance events of the upload and adds up the counts", async () => {
-            const { run, deleteCalculated } = setup({ productDelete: summary("SUCCESS", 3) });
+        it("passes on the checked deletion's refusal", async () => {
+            const refused = summary("ERROR", 0, { blockingErrors: [{ error: "Nothing was deleted: …", count: 1 }] });
+            const { run } = setup({ productDelete: refused });
 
-            const { data } = await run("DELETE", "calculated-list-file");
+            const { data } = await run("DELETE");
 
-            expect(deleteCalculated).toHaveBeenCalledWith(["calc-1", "calc-2"]);
-            expect(data?.importCount).toMatchObject({ deleted: 5, total: 5 });
+            expect(data).toEqual(refused);
         });
 
-        it("also deletes the calculated substance events when the product deletion had warnings", async () => {
-            const { run, deleteCalculated } = setup({ productDelete: summary("WARNING", 3) });
+        it("refuses a DELETE from the browser without an upload id", async () => {
+            const { runInBrowser, checkedDelete } = setup();
 
-            await run("DELETE", "calculated-list-file");
+            const { error } = await runInBrowser("DELETE", "");
 
-            expect(deleteCalculated).toHaveBeenCalledTimes(1);
+            expect(error).toBeDefined();
+            expect(checkedDelete).not.toHaveBeenCalled();
         });
 
-        it("keeps the calculated substance events when the product deletion failed", async () => {
-            const productDelete = summary("ERROR", 0, { blockingErrors: [{ error: "Could not delete", count: 1 }] });
-            const { run, deleteCalculated } = setup({ productDelete });
+        it("deletes nothing for an action that is neither an import nor a delete", async () => {
+            const { run, checkedDelete, trackerImport } = setup();
 
-            const { data } = await run("DELETE", "calculated-list-file");
+            const { error } = await run("CREATE");
 
-            expect(deleteCalculated).not.toHaveBeenCalled();
-            expect(data).toEqual(productDelete);
-        });
-
-        it("deletes no calculated substance events when the upload has none", async () => {
-            const { run, deleteCalculated } = setup();
-
-            await run("DELETE");
-
-            expect(deleteCalculated).not.toHaveBeenCalled();
+            expect(error).toBeDefined();
+            expect(checkedDelete).not.toHaveBeenCalled();
+            expect(trackerImport).not.toHaveBeenCalled();
         });
     });
 });

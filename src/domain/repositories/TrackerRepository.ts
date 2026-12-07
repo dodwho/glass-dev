@@ -16,10 +16,15 @@ export interface TrackerRepository {
         }
     ): FutureData<TrackerImportResult>;
     getProgramMetadata(programID: string, programStageId: string): FutureData<any>;
-    getExistingTrackedEntitiesIdsByIds(trackEntitiesIds: Id[], programId: Id): FutureData<Id[]>;
     getExistingTrackedEntities(
         trackedEntityIds: Id[],
         trackedEntityType: Id
     ): FutureData<{ trackedEntity: Id; orgUnit: Id }[]>;
-    getExistingEventsIdsByIds(eventIds: Id[], programId: Id): FutureData<Id[]>;
+    /** As getExistingTrackedEntities, with the programs each record is enrolled in (any enrollment date). */
+    getExistingTrackedEntitiesWithPrograms(
+        trackedEntityIds: Id[],
+        trackedEntityType: Id
+    ): FutureData<{ trackedEntity: Id; orgUnit: Id; programs: Id[] }[]>;
+    /** The listed events of the program that exist, with their org unit and program. Fails on an unreadable answer. */
+    getExistingEvents(eventIds: Id[], programId: Id): FutureData<{ event: Id; orgUnit: Id; program: Id }[]>;
 }

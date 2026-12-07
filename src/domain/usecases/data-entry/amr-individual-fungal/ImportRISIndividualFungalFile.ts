@@ -10,7 +10,7 @@ import { saveIdListBeforeImport } from "../utils/saveIdListBeforeImport";
 import { MetadataRepository } from "../../../repositories/MetadataRepository";
 import { GlassModuleRepository } from "../../../repositories/GlassModuleRepository";
 import { CustomDataColumns } from "../../../entities/data-entry/amr-individual-fungal-external/RISIndividualFungalData";
-import { downloadIdsAndDeleteTrackedEntities } from "../utils/downloadIdsAndDeleteTrackedEntities";
+import { DeleteRISIndividualFungalFile } from "./DeleteRISIndividualFungalFile";
 import { Country } from "../../../entities/Country";
 import { getLineNumbersByTrackerId, mapIndividualFungalDataItemsToEntities } from "./common";
 import { validateRISIndividualFungalRows } from "./validateRISIndividualFungalRows";
@@ -47,7 +47,7 @@ export class ImportRISIndividualFungalFile {
         orgUnit: string,
         countryCode: string,
         period: string,
-        eventListId: string | undefined,
+        _eventListId: string | undefined, // Unused since a delete reads the upload record's own list
         program:
             | {
                   id: string;
@@ -116,17 +116,19 @@ export class ImportRISIndividualFungalFile {
                     );
                 });
             });
-        } else {
-            // NOTICE: check also DeleteRISIndividualFungalFileUseCase.ts that contains same code adapted for node environment (only DELETE)
-            return downloadIdsAndDeleteTrackedEntities(
-                eventListId,
-                orgUnit,
-                action,
-                AMR_GLASS_AMR_TET_PATIENT,
-                this.glassDocumentsRepository,
-                this.trackerRepository,
-                this.metadataRepository
+        } else if (action === "DELETE") {
+            // The deletion server's scope-checked delete, from the upload record's own id list
+            if (!uploadId) return Future.error("No upload id was given, so nothing was deleted");
+            return this.glassUploadsRepository.getById(uploadId).flatMap(upload =>
+                new DeleteRISIndividualFungalFile({
+                    trackerRepository: this.trackerRepository,
+                    glassDocumentsRepository: this.glassDocumentsRepository,
+                    metadataRepository: this.metadataRepository,
+                    glassUploadsRepository: this.glassUploadsRepository,
+                }).delete(upload, program?.id, moduleName, undefined)
             );
+        } else {
+            return Future.error(`Action ${action} is not supported for ${moduleName} files`);
         }
     }
 }

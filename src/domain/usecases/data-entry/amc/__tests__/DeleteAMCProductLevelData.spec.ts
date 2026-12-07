@@ -5,14 +5,22 @@ import { Id } from "../../../../entities/Ref";
 import { TrackerPostRequest } from "../../../../entities/TrackedEntityInstance";
 import { TrackerRepository } from "../../../../repositories/TrackerRepository";
 import { DeleteAMCProductLevelData } from "../DeleteAMCProductLevelData";
+import { AMC_PRODUCT_REGISTER_PROGRAM_ID, AMR_GLASS_AMC_TET_PRODUCT_REGISTER } from "../ImportAMCProductLevelData";
 
 const PRODUCT_IDS = ["prod0000001", "prod0000002", "prod0000003"];
 const CALCULATED_IDS = ["calc0000001", "calc0000002"];
+const UPLOAD_ORG_UNIT = "orgUnit0001";
+const FACILITY = "facility001";
+const OTHER_COUNTRY = "otherCntry1";
+/** The upload's country and the org units below it, as the tree lookup answers. */
+const UPLOAD_TREE = [UPLOAD_ORG_UNIT, FACILITY];
 
 class FakeDhis2 {
     existing = new Set<Id>([...PRODUCT_IDS, ...CALCULATED_IDS]);
     /** Tracked entities whose delete request is answered with an error and does nothing. */
     stuck = new Set<Id>();
+    /** Records stored somewhere other than the upload's country. */
+    orgUnitOf = new Map<Id, Id>();
 
     import(req: TrackerPostRequest): FutureData<TrackerImportResult> {
         const ids = [
@@ -23,12 +31,29 @@ class FakeDhis2 {
         return ids.some(id => this.stuck.has(id)) ? Future.error("socket hang up") : Future.success(okResult());
     }
 
-    getExistingTrackedEntitiesIdsByIds(ids: Id[]): FutureData<Id[]> {
-        return Future.success(ids.filter(id => this.existing.has(id)));
+    getExistingTrackedEntitiesWithPrograms(
+        ids: Id[],
+        trackedEntityType: Id
+    ): FutureData<{ trackedEntity: Id; orgUnit: Id; programs: Id[] }[]> {
+        return Future.success(
+            trackedEntityType !== AMR_GLASS_AMC_TET_PRODUCT_REGISTER
+                ? []
+                : ids
+                      .filter(id => this.existing.has(id) && PRODUCT_IDS.includes(id))
+                      .map(id => ({
+                          trackedEntity: id,
+                          orgUnit: this.orgUnitOf.get(id) ?? UPLOAD_ORG_UNIT,
+                          programs: [AMC_PRODUCT_REGISTER_PROGRAM_ID],
+                      }))
+        );
     }
 
-    getExistingEventsIdsByIds(ids: Id[]): FutureData<Id[]> {
-        return Future.success(ids.filter(id => this.existing.has(id)));
+    getExistingEvents(ids: Id[], program: Id): FutureData<{ event: Id; orgUnit: Id; program: Id }[]> {
+        return Future.success(
+            ids
+                .filter(id => this.existing.has(id))
+                .map(id => ({ event: id, orgUnit: this.orgUnitOf.get(id) ?? UPLOAD_ORG_UNIT, program }))
+        );
     }
 }
 
@@ -51,7 +76,9 @@ function setup(dhis2 = new FakeDhis2()) {
         glassDocumentsRepository: {
             download: (id: string) => Future.success({ text: () => Promise.resolve(JSON.stringify(documents[id])) }),
         } as never,
-        metadataRepository: {} as never,
+        metadataRepository: {
+            getOrgUnitAndDescendantIds: (id: Id) => Future.success(id === UPLOAD_ORG_UNIT ? UPLOAD_TREE : []),
+        } as never,
         amcSubstanceDataRepository: {} as never,
         glassUploadsRepository: {
             setEventListDataDeleted: () => {
@@ -66,7 +93,7 @@ function setup(dhis2 = new FakeDhis2()) {
     });
     const run = (uploadFields: Partial<GlassUploads>) =>
         deleteProducts
-            .delete({ id: "upload00001", orgUnit: "orgUnit0001", ...uploadFields } as GlassUploads, undefined)
+            .delete({ id: "upload00001", orgUnit: UPLOAD_ORG_UNIT, ...uploadFields } as GlassUploads, undefined)
             .toPromise();
 
     return { dhis2, flagsSet, run };
@@ -123,6 +150,31 @@ describe("DeleteAMCProductLevelData", () => {
 
         expect(summary.status).toBe("SUCCESS");
         expect(flagsSet).toContain("products");
+    });
+
+    // Product records take their org unit from the file; the import has refused another org unit only since 10 Jan 2024.
+    it("refuses a legacy upload (15 Nov 2023 to 10 Jan 2024) whose file stored a product under another country", async () => {
+        const dhis2 = new FakeDhis2();
+        dhis2.orgUnitOf.set("prod0000002", OTHER_COUNTRY);
+        const { flagsSet, run } = setup(dhis2);
+
+        const summary = await run({ eventListFileId: "productList", calculatedEventListFileId: "calculatedList" });
+
+        expect(summary.status).toBe("ERROR");
+        expect(flagsSet).toEqual([]);
+        expect(dhis2.existing.size).toBe(5);
+    });
+
+    it("deletes a legacy product stored at an org unit below the upload's country", async () => {
+        const dhis2 = new FakeDhis2();
+        dhis2.orgUnitOf.set("prod0000002", FACILITY);
+        const { flagsSet, run } = setup(dhis2);
+
+        const summary = await run({ eventListFileId: "productList", calculatedEventListFileId: "calculatedList" });
+
+        expect(summary.status).toBe("SUCCESS");
+        expect(flagsSet).toEqual(["products", "calculated"]);
+        expect(dhis2.existing.size).toBe(0);
     });
 
     it("marks an upload without a product list as deleted", async () => {

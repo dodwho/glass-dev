@@ -10,6 +10,7 @@ const PROGRAM = "program0001";
 const CALCULATED_PROGRAM = "program0002";
 const RAW_IDS = ["raw00000001", "raw00000002", "raw00000003"];
 const CALCULATED_IDS = ["calc0000001", "calc0000002"];
+const UPLOAD_ORG_UNIT = "orgUnit0001";
 
 /** Stands for a repository the delete must not use: any call fails the test. */
 const unused = <T>(name: string): T =>
@@ -31,8 +32,10 @@ class FakeDhis2 {
         return ids.some(id => this.stuck.has(id)) ? Future.error("socket hang up") : Future.success(okResult());
     }
 
-    getExistingEventsIdsByIds(ids: Id[]): FutureData<Id[]> {
-        return Future.success(ids.filter(id => this.existing.has(id)));
+    getExistingEvents(ids: Id[], program: Id): FutureData<{ event: Id; orgUnit: Id; program: Id }[]> {
+        return Future.success(
+            ids.filter(id => this.existing.has(id)).map(id => ({ event: id, orgUnit: UPLOAD_ORG_UNIT, program }))
+        );
     }
 }
 
@@ -56,7 +59,8 @@ function setup(dhis2 = new FakeDhis2()) {
             download: (id: string) => Future.success({ text: () => Promise.resolve(JSON.stringify(documents[id])) }),
         } as never,
         unused("dhis2EventsDefaultRepository"),
-        unused("metadataRepository"),
+        // The upload's org unit tree, read once per job by the scope check
+        { getOrgUnitAndDescendantIds: (id: Id) => Future.success([id]) } as never,
         {
             setEventListDataDeleted: () => {
                 flagsSet.push("events");
@@ -69,7 +73,8 @@ function setup(dhis2 = new FakeDhis2()) {
         } as never,
         dhis2 as unknown as TrackerRepository
     );
-    const upload = (fields: Partial<GlassUploads>) => ({ id: "upload00001", ...fields } as GlassUploads);
+    const upload = (fields: Partial<GlassUploads>) =>
+        ({ id: "upload00001", orgUnit: UPLOAD_ORG_UNIT, ...fields } as GlassUploads);
     const run = (uploadFields: Partial<GlassUploads>, calculatedProgramId?: Id) =>
         deleteProgram
             .delete({

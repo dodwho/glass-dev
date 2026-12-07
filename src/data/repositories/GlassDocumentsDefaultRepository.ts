@@ -25,9 +25,12 @@ type UserGroupAccess = { id: Id; name: string; access: string };
 
 export class GlassDocumentsDefaultRepository implements GlassDocumentsRepository {
     private api: D2Api;
+    private downloadApi: D2Api;
     private dataStoreClient: DataStoreClient;
-    constructor(dataStoreClient: DataStoreClient, instance: Instance) {
+    /** `downloadInstance` serves download() only (the upload server's time limit); every other request uses `instance`. */
+    constructor(dataStoreClient: DataStoreClient, instance: Instance, downloadInstance: Instance = instance) {
         this.api = getD2APiFromInstance(instance);
+        this.downloadApi = downloadInstance === instance ? this.api : getD2APiFromInstance(downloadInstance);
         this.dataStoreClient = dataStoreClient;
     }
 
@@ -119,7 +122,7 @@ export class GlassDocumentsDefaultRepository implements GlassDocumentsRepository
 
     download(id: string): FutureData<Blob> {
         try {
-            return apiToFuture(this.api.files.get(id));
+            return apiToFuture(this.downloadApi.files.get(id));
         } catch (error) {
             if (error instanceof Error) {
                 console.error("Error downloading file with id:", id, error);

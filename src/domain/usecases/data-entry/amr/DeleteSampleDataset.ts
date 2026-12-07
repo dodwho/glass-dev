@@ -15,6 +15,7 @@ import { Maybe } from "../../../../utils/ts-utils";
 import { deleteDataValues } from "../utils/deleteDataValues";
 import { mapSampleDataToDataValues } from "./mapAMRAggFileToDataValues";
 import { excludeValuesOfOtherUploads } from "./excludeValuesOfOtherUploads";
+import { getInvalidPeriodRefusal, getValuesOfUploadScope, nothingToDelete, refuseDeletion } from "../utils/scopeGuard";
 
 // Removes the values the upload's file maps to (mapSampleDataToDataValues), except those another live upload holds
 export class DeleteSampleDataset {
@@ -34,11 +35,18 @@ export class DeleteSampleDataset {
         arrayBuffer: ArrayBuffer,
         asyncDeleteChunkSize: Maybe<number>
     ): FutureData<ImportSummary> {
+        const periodRefusal = getInvalidPeriodRefusal(upload);
+        if (periodRefusal) return refuseDeletion(upload.id, periodRefusal);
+
         const mapFile = (file: ArrayBuffer) => this.mapFileToDataValues(file);
 
-        return mapFile(arrayBuffer)
-            .flatMap(dataValues => excludeValuesOfOtherUploads(upload, dataValues, mapFile, this.options))
-            .flatMap(dataValues =>
+        return mapFile(arrayBuffer).flatMap(fileValues => {
+            // Only values of the upload's country and year are removed: the file is named by the upload record's
+            // pointer. With none left (e.g. a file of another year never imported), DHIS2 is not called.
+            const ownValues = getValuesOfUploadScope(fileValues, upload);
+            if (ownValues.length === 0) return Future.success(nothingToDelete());
+
+            return excludeValuesOfOtherUploads(upload, ownValues, mapFile, this.options).flatMap(dataValues =>
                 deleteDataValues(dataValues, asyncDeleteChunkSize, this.options.dataValuesRepository).map(
                     saveSummary => {
                         const importSummary = mapDataValuesToImportSummary(saveSummary, "DELETE");
@@ -50,6 +58,7 @@ export class DeleteSampleDataset {
                     }
                 )
             );
+        });
     }
 
     private mapFileToDataValues(arrayBuffer: ArrayBuffer): FutureData<DataValue[]> {
