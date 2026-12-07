@@ -224,12 +224,37 @@ export class GlassUploadsProgramRepository implements GlassUploadsRepository {
         return this.getEventsWithFilters(filters).map(d2Events => d2Events.map(event => this.mapEventToUpload(event)));
     }
 
-    getByCorrespondingRisUploadId(correspondingRisUploadId: Id): FutureData<Maybe<GlassUploads>> {
+    /**
+     * The SAMPLE upload of a RIS upload, looked up inside the RIS upload's own country. The country is asked of DHIS2
+     * and every row is checked again here (a filter DHIS2 ignored must not widen the search), so another country's
+     * record that names this RIS can never be, or hide, its partner. More than one record left is an error, never
+     * "the first": a pair is deleted only on one clear answer. No answer is undefined; a failed read is an error.
+     */
+    getByCorrespondingRisUploadId(correspondingRisUploadId: Id, orgUnit: Id): FutureData<Maybe<GlassUploads>> {
+        if (!correspondingRisUploadId || !orgUnit) {
+            return Future.error("The SAMPLE partner is looked up only with a RIS upload id and its country");
+        }
+
         return this.getEventsWithFilters({
+            orgUnit,
+            orgUnitMode: "SELECTED",
             filter: `${uploadsDHIS2Ids.correspondingRisUploadId}:eq:${correspondingRisUploadId}`,
-        }).map(d2Events => {
-            const event = d2Events[0];
-            return event ? this.mapEventToUpload(event) : undefined;
+        }).flatMap(d2Events => {
+            const partners = d2Events
+                .map(event => this.mapEventToUpload(event))
+                .filter(
+                    upload => upload.orgUnit === orgUnit && upload.correspondingRisUploadId === correspondingRisUploadId
+                );
+            if (partners.length > 1) {
+                return Future.error(
+                    `${
+                        partners.length
+                    } uploads of the country name RIS upload ${correspondingRisUploadId} as their RIS (${partners
+                        .map(upload => upload.id)
+                        .join(", ")}): the partner is ambiguous, none is chosen`
+                );
+            }
+            return Future.success(partners[0]);
         });
     }
 

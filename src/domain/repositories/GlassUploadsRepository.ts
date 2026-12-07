@@ -47,8 +47,11 @@ export interface GlassUploadsRepository {
     }): FutureData<void>;
     getUploadsByDataSubmission(dataSubmissionId: Id): FutureData<GlassUploads[]>;
     getByDataSubmissionIds(dataSubmissionIds: Id[]): FutureData<GlassUploads[]>;
-    /** The SAMPLE upload linked to a RIS upload. Undefined: there is none; an error: the read failed. */
-    getByCorrespondingRisUploadId(correspondingRisUploadId: Id): FutureData<Maybe<GlassUploads>>;
+    /**
+     * The SAMPLE upload linked to a RIS upload, searched only in the given country. Undefined: there is none; an
+     * error: the read failed or more than one upload of the country claims to be the partner.
+     */
+    getByCorrespondingRisUploadId(correspondingRisUploadId: Id, orgUnit: Id): FutureData<Maybe<GlassUploads>>;
     getEventListFileIdByUploadId(id: string): FutureData<string>;
     setCalculatedEventListFileId(uploadId: string, calculatedEventListFileId: string): FutureData<void>;
     setEventListDataDeleted(id: string): FutureData<void>;

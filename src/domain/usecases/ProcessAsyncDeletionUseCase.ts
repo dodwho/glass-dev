@@ -187,8 +187,9 @@ export class ProcessAsyncDeletionUseCase implements UseCase {
 
     /**
      * A RIS/SAMPLE pair is deleted together. A partner that does not exist (or is already deleted) leaves the queued
-     * upload alone; a partner without its own request or of another country, period or module is left untouched. A
-     * failed look-up is a retry, never "no partner": that would delete one file of the pair and keep the other.
+     * upload alone; a partner without its own request or of another period or module is left untouched. The partner
+     * is searched in the queued upload's own country only. A failed or ambiguous look-up (or an answer from another
+     * country) is a retry, never "no partner": that would delete one file of the pair and keep the other.
      */
     private findPair(queued: QueuedDeletion): FutureData<PairFound> {
         const module = moduleProperties.get(queued.moduleName);
@@ -221,6 +222,14 @@ export class ProcessAsyncDeletionUseCase implements UseCase {
                     consoleLogger.debug(`Upload ${queued.id} has no partner to delete: deleting it alone`);
                     return pairOf(alone);
                 }
+                if (partner.orgUnit !== queued.orgUnit) {
+                    // The look-up is scoped to the country, so this is not another country's record to skip: it means
+                    // the answer cannot be trusted, and treating it as "no partner" would delete half of a pair.
+                    return {
+                        kind: "retry",
+                        reason: `the partner of upload ${queued.id} came back from another country, nothing deleted`,
+                    };
+                }
                 if (partner.errorAsyncDeleting) {
                     return {
                         kind: "refuse",
@@ -239,7 +248,7 @@ export class ProcessAsyncDeletionUseCase implements UseCase {
 
     private findPartner(queued: QueuedDeletion, isPrimaryFile: boolean): FutureData<Maybe<GlassUploads>> {
         const { glassUploadsRepository } = this.repositories;
-        if (isPrimaryFile) return glassUploadsRepository.getByCorrespondingRisUploadId(queued.id);
+        if (isPrimaryFile) return glassUploadsRepository.getByCorrespondingRisUploadId(queued.id, queued.orgUnit);
         if (!queued.correspondingRisUploadId) return Future.success(undefined);
         return glassUploadsRepository.getByIdIncludingDeleted(queued.correspondingRisUploadId);
     }

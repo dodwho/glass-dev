@@ -10,7 +10,9 @@ function response<T>(data: T) {
     return { getData: () => Promise.resolve(data), cancel: () => undefined };
 }
 
-function buildEvent(overrides: { event?: string; deleted?: boolean; dataValues?: Record<string, string> } = {}) {
+function buildEvent(
+    overrides: { event?: string; orgUnit?: string; deleted?: boolean; dataValues?: Record<string, string> } = {}
+) {
     const values: Record<string, string> = {
         [uploadsDHIS2Ids.moduleId]: "IVnpk5xiXGG",
         [uploadsDHIS2Ids.status]: "UPLOADED",
@@ -20,7 +22,7 @@ function buildEvent(overrides: { event?: string; deleted?: boolean; dataValues?:
     };
     return {
         event: overrides.event ?? "event000001",
-        orgUnit: "countryOu01",
+        orgUnit: overrides.orgUnit ?? "countryOu01",
         occurredAt: "2024-01-01",
         createdAt: "2024-02-01",
         createdBy: { username: "uploader.user" },
@@ -185,7 +187,7 @@ describe("GlassUploadsProgramRepository without summary downloads", () => {
         await repository.getUploadsByModuleOU("IVnpk5xiXGG", "countryOu01").toPromise();
         await repository.getUploadsByDataSubmission("submission1").toPromise();
         await repository.getByDataSubmissionIds(["submission1"]).toPromise();
-        await repository.getByCorrespondingRisUploadId("event000001").toPromise();
+        await repository.getByCorrespondingRisUploadId("event000001", "countryOu01").toPromise();
 
         expect(fileGet).not.toHaveBeenCalled();
     });
@@ -265,10 +267,111 @@ describe("GlassUploadsProgramRepository without summary downloads", () => {
 });
 
 describe("GlassUploadsProgramRepository.getByCorrespondingRisUploadId", () => {
+    const linked = (event: string, orgUnit: string, risUploadId = "risUpload01") =>
+        buildEvent({ event, orgUnit, dataValues: { [uploadsDHIS2Ids.correspondingRisUploadId]: risUploadId } });
+
+    it("asks DHIS2 for the RIS upload's own country only", async () => {
+        const { repository, get } = buildRepository([]);
+
+        await repository.getByCorrespondingRisUploadId("risUpload01", "countryOu01").toPromise();
+
+        expect(get).toHaveBeenCalledWith(
+            expect.objectContaining({
+                orgUnit: "countryOu01",
+                orgUnitMode: "SELECTED",
+                filter: `${uploadsDHIS2Ids.correspondingRisUploadId}:eq:risUpload01`,
+            })
+        );
+    });
+
     it("answers undefined, not an error, when no SAMPLE upload is linked to the RIS upload", async () => {
         const { repository } = buildRepository([]);
 
-        await expect(repository.getByCorrespondingRisUploadId("risUpload01").toPromise()).resolves.toBeUndefined();
+        await expect(
+            repository.getByCorrespondingRisUploadId("risUpload01", "countryOu01").toPromise()
+        ).resolves.toBeUndefined();
+    });
+
+    it("finds the one SAMPLE upload of the country", async () => {
+        const { repository } = buildRepository([linked("sample000001", "countryOu01")]);
+
+        const partner = await repository.getByCorrespondingRisUploadId("risUpload01", "countryOu01").toPromise();
+
+        expect(partner?.id).toBe("sample000001");
+    });
+
+    it.each([
+        ["foreign record first", ["impostor0001", "sample000001"]],
+        ["foreign record last", ["sample000001", "impostor0001"]],
+    ])("keeps the country's own SAMPLE upload when another country's record names the RIS (%s)", async (_, order) => {
+        const events = Object.fromEntries([
+            ["sample000001", linked("sample000001", "countryOu01")],
+            ["impostor0001", linked("impostor0001", "otherCountry")],
+        ]);
+        const { repository } = buildRepository(order.map(id => events[id] as ReturnType<typeof buildEvent>));
+
+        const partner = await repository.getByCorrespondingRisUploadId("risUpload01", "countryOu01").toPromise();
+
+        expect(partner?.id).toBe("sample000001");
+    });
+
+    it("answers undefined when only another country's record names the RIS", async () => {
+        const { repository } = buildRepository([linked("impostor0001", "otherCountry")]);
+
+        await expect(
+            repository.getByCorrespondingRisUploadId("risUpload01", "countryOu01").toPromise()
+        ).resolves.toBeUndefined();
+    });
+
+    it("ignores records that do not name the RIS, in case DHIS2 ignored the filter", async () => {
+        const { repository } = buildRepository([
+            linked("sample000002", "countryOu01", "risUpload02"),
+            linked("sample000001", "countryOu01"),
+            buildEvent({ event: "unrelated001" }),
+        ]);
+
+        const partner = await repository.getByCorrespondingRisUploadId("risUpload01", "countryOu01").toPromise();
+
+        expect(partner?.id).toBe("sample000001");
+    });
+
+    it.each([
+        ["in this order", ["sample000001", "sample000002"]],
+        ["in the reverse order", ["sample000002", "sample000001"]],
+    ])("fails, choosing none, when two uploads of the country name the RIS (%s)", async (_, order) => {
+        const { repository } = buildRepository(order.map(id => linked(id, "countryOu01")));
+
+        const { data, error } = await repository.getByCorrespondingRisUploadId("risUpload01", "countryOu01").runAsync();
+
+        expect(data).toBeUndefined();
+        expect(error).toContain("ambiguous");
+        expect(error).toContain("sample000001");
+        expect(error).toContain("sample000002");
+    });
+
+    it("two same-country candidates still fail when a foreign one comes first", async () => {
+        const { repository } = buildRepository([
+            linked("impostor0001", "otherCountry"),
+            linked("sample000001", "countryOu01"),
+            linked("sample000002", "countryOu01"),
+        ]);
+
+        const { error } = await repository.getByCorrespondingRisUploadId("risUpload01", "countryOu01").runAsync();
+
+        expect(error).toContain("ambiguous");
+        expect(error).not.toContain("impostor0001");
+    });
+
+    it.each([
+        ["RIS upload id", "", "countryOu01"],
+        ["country", "risUpload01", ""],
+    ])("does not search without a %s: an empty value would widen the search", async (_, risUploadId, orgUnit) => {
+        const { repository, get } = buildRepository([linked("sample000001", "countryOu01")]);
+
+        const { error } = await repository.getByCorrespondingRisUploadId(risUploadId, orgUnit).runAsync();
+
+        expect(error).toBeDefined();
+        expect(get).not.toHaveBeenCalled();
     });
 
     it("fails when DHIS2 cannot be read, so a failed read is never taken for no partner", async () => {
@@ -278,7 +381,7 @@ describe("GlassUploadsProgramRepository.getByCorrespondingRisUploadId", () => {
             cancel: () => undefined,
         } as never);
 
-        const { error } = await repository.getByCorrespondingRisUploadId("risUpload01").runAsync();
+        const { error } = await repository.getByCorrespondingRisUploadId("risUpload01", "countryOu01").runAsync();
 
         expect(error).toBeDefined();
     });

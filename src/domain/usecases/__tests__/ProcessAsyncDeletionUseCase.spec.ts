@@ -85,7 +85,7 @@ function fakeQueue(entries: GlassAsyncDeletion[]) {
 type Options = {
     queue: GlassAsyncDeletion[];
     /** What the RIS-to-SAMPLE look-up answers. Default: no SAMPLE upload. */
-    sampleOfRis?: () => FutureData<Maybe<GlassUploads>>;
+    sampleOfRis?: (risUploadId: Id, orgUnit: Id) => FutureData<Maybe<GlassUploads>>;
     /** What the SAMPLE-to-RIS look-up answers. Default: no such event. */
     risOfSample?: () => FutureData<Maybe<GlassUploads>>;
     submissions?: () => FutureData<GlassDataSubmission[]>;
@@ -126,6 +126,7 @@ function build(options: Options) {
         setMultipleErrorAsyncDeleting,
         getSpecificDataSubmission,
         glassAsyncDeletionsRepository,
+        glassUploadsRepository,
     };
 }
 
@@ -451,8 +452,92 @@ describe("ProcessAsyncDeletionUseCase", () => {
             expectNothingDeleted(built);
         });
 
+        it("looks for the partner in the queued upload's own country", async () => {
+            const built = build({ queue: [pending(RIS)], sampleOfRis: () => Future.success(sample()) });
+
+            await run(built, queued(ris({ orgUnit: "FRA" })));
+
+            const lookup = built.glassUploadsRepository.getByCorrespondingRisUploadId as ReturnType<typeof vi.fn>;
+            expect(lookup).toHaveBeenCalledWith(RIS, "FRA");
+        });
+
+        describe("N-1: the partner look-up is scoped to the country", () => {
+            const IMPOSTOR = sample({ id: "impostor01", orgUnit: "DEU" });
+            const OTHER = sample({ id: "smpUpload02" });
+            const lookupOver = (stored: GlassUploads[]) => (risId: Id, orgUnit: Id) => {
+                const found = stored.filter(u => u.correspondingRisUploadId === risId && u.orgUnit === orgUnit);
+                return found.length > 1
+                    ? Future.error<string, Maybe<GlassUploads>>("ambiguous partner")
+                    : Future.success<Maybe<GlassUploads>, string>(found[0]);
+            };
+            const buildOver = (stored: GlassUploads[]) =>
+                build({ queue: [pending(RIS), pending(SAMPLE)], sampleOfRis: lookupOver(stored) });
+
+            it.each([
+                ["foreign record first", [IMPOSTOR, sample()]],
+                ["foreign record last", [sample(), IMPOSTOR]],
+            ])("the country's own SAMPLE is deleted with the RIS (%s)", async (_, stored) => {
+                const built = buildOver(stored);
+
+                const result = await run(built, queued(ris()));
+
+                expect(result).toEqual({ kind: "deleted", uploadIds: [RIS, SAMPLE], statusWarnings: [] });
+                expect(built.deleteData).toHaveBeenCalledWith({ primary: queued(ris()), secondary: sample() });
+            });
+
+            it("a record of another country alone is no partner: the RIS is deleted alone, the impostor untouched", async () => {
+                const built = buildOver([IMPOSTOR]);
+
+                await run(built, queued(ris()));
+
+                expect(built.deleteData).toHaveBeenCalledWith({ primary: queued(ris()), secondary: undefined });
+                expect(built.deleteUploadRecord.mock.calls.map(([u]) => u.id)).toEqual([RIS]);
+            });
+
+            it.each([
+                ["in this order", [sample(), OTHER]],
+                ["in the reverse order", [OTHER, sample()]],
+            ])(
+                "two SAMPLE candidates of the country: nothing is deleted, the entry is retried (%s)",
+                async (_, stored) => {
+                    const built = buildOver(stored);
+
+                    const result = await run(built, queued(ris()));
+
+                    expect(result.kind).toBe("retry");
+                    expect(result.kind === "retry" && result.reason).toContain("ambiguous partner");
+                    expectNothingDeleted(built);
+                    expect(built.setMultipleErrorAsyncDeleting).not.toHaveBeenCalled();
+                    expect(built.queue.entries).toEqual([pending(RIS, 1), pending(SAMPLE)]);
+                }
+            );
+
+            it("a look-up that hands back another country's record is not trusted: nothing is deleted, retried", async () => {
+                const built = build({ queue: [pending(RIS)], sampleOfRis: () => Future.success(IMPOSTOR) });
+
+                const result = await run(built, queued(ris()));
+
+                expect(result.kind).toBe("retry");
+                expect(result.kind === "retry" && result.reason).toContain("another country");
+                expectNothingDeleted(built);
+                expect(built.queue.entries).toEqual([pending(RIS, 1)]);
+            });
+
+            it("a queued SAMPLE whose named RIS belongs to another country: nothing is deleted, retried", async () => {
+                // Same id, period, module and deletion request as the real RIS: only the country differs.
+                const foreignRis = ris({ orgUnit: "DEU" });
+                const built = build({ queue: [pending(SAMPLE)], risOfSample: () => Future.success(foreignRis) });
+
+                const result = await run(built, queued(sample()));
+
+                expect(result.kind).toBe("retry");
+                expect(result.kind === "retry" && result.reason).toContain("another country");
+                expectNothingDeleted(built);
+                expect(built.queue.entries).toEqual([pending(SAMPLE, 1)]);
+            });
+        });
+
         it.each([
-            ["of another country", { orgUnit: "DEU" }],
             ["of another period", { period: "2023" }],
             ["without its own deletion request", { deletionRequest: undefined }],
         ])("B-02 rule kept: a partner %s is left untouched", async (_, partnerOverrides) => {
