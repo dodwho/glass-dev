@@ -15,8 +15,13 @@ export interface GlassDataSubmissionsRepository {
     /** The two list reads return a blocked submission beside the readable ones, never instead of the whole list. */
     getDataSubmissionsByModuleAndOU(module: string, orgUnit: string): FutureData<DataSubmissionsRead>;
     getOpenDataSubmissionsByOU(orgUnit: string, period: string): FutureData<DataSubmissionsRead>;
-    /** The stored submission for the candidate's module, orgUnit and period; the candidate is stored only if none exists. */
+    /**
+     * The stored submission for the candidate's module, orgUnit and period. DataStore adapter: the candidate is stored
+     * if none exists. Tracker adapter: never stores (decision 7 Dec 2026); a key that was read and is absent fails with
+     * `submissionNotPreparedMessage`, and a failed read fails with its own text.
+     */
     getOrCreate(candidate: GlassDataSubmission): FutureData<GlassDataSubmission>;
+    /** As `getOrCreate`, for several candidates: the Tracker adapter fails at the first key that is not prepared. */
     saveMultiple(dataSubmission: GlassDataSubmission[]): FutureData<void>;
     /** Fails with `statusConflictMessage` when the stored status is not one of `change.from`. */
     changeStatus(id: string, change: StatusChange, changedBy: StatusChangedBy): FutureData<void>;

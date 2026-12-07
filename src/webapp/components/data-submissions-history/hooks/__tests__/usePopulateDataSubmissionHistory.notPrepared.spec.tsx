@@ -1,7 +1,7 @@
 import { render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Future } from "../../../../../domain/entities/Future";
-import { GlassDataSubmission, submissionNotPreparedMessage } from "../../../../../domain/entities/GlassDataSubmission";
+import { GlassDataSubmission, historyNotPreparedMessage } from "../../../../../domain/entities/GlassDataSubmission";
 import { ModuleAccess } from "../../../../../domain/entities/User";
 import { SaveDataSubmissionsUseCase } from "../../../../../domain/usecases/SaveDataSubmissionsUseCase";
 import { fakeProgram, FakeOptions } from "../../../../../data/repositories/__tests__/fakeSubmissionsProgram";
@@ -15,7 +15,7 @@ import { usePopulateDataSubmissionHistory } from "../usePopulateDataSubmissionHi
 
 /*
  * A country opens History while some periods were not prepared by the GLASS team. The real hook, use case and program
- * repository run over the fake DHIS2 of the repository specs; only the country's create refusal (E1001) is simulated.
+ * repository run over the fake DHIS2 of the repository specs; no create is ever sent.
  */
 
 const snackbar = { error: vi.fn(), success: vi.fn(), info: vi.fn(), warning: vi.fn() };
@@ -92,37 +92,53 @@ describe("History for a country: periods not prepared", () => {
         expect(snackbar.error).not.toHaveBeenCalled();
     });
 
-    it("one period of four missing: one refused create, the not-prepared message, no raw DHIS2 text, no loop", async () => {
+    it("one period of four missing: zero POSTs, the decision's History message once, no raw text, no loop", async () => {
         const { ui, program } = setup("AMC", COUNTRY, ["2025", "2023", "2022"]);
         render(ui);
 
         await waitFor(() => expect(snackbar.error).toHaveBeenCalledTimes(1));
         const text = snackbar.error.mock.calls[0]?.[0] as string;
-        expect(text).toContain(submissionNotPreparedMessage());
+        expect(text).toBe(historyNotPreparedMessage());
         expect(text).not.toMatch(/E1001|E5000|refused|was not saved/);
 
-        // Wait for any further effect run: a loop would post and show the message again.
+        // Wait for any further effect run: a loop would show the message again.
         await new Promise(resolve => setTimeout(resolve, 100));
-        expect(program.requests.posts).toHaveLength(1);
+        expect(program.requests.posts).toHaveLength(0);
         expect(snackbar.error).toHaveBeenCalledTimes(1);
         expect(periodsOf(program.stored())).toEqual(["2022", "2023", "2025"]);
     });
 
-    it("several periods missing: stops at the first refusal, one create only", async () => {
+    it("several periods missing: one message, zero POSTs, the present period untouched", async () => {
         const { ui, program } = setup("AMC", COUNTRY, ["2025"]);
         render(ui);
 
         await waitFor(() => expect(snackbar.error).toHaveBeenCalledTimes(1));
-        expect(program.requests.posts).toHaveLength(1);
+        await new Promise(resolve => setTimeout(resolve, 50));
+        expect(program.requests.posts).toHaveLength(0);
+        expect(snackbar.error).toHaveBeenCalledTimes(1);
         expect(periodsOf(program.stored())).toEqual(["2025"]);
     });
 
-    it("WHO or admin: every missing period is created and no message is shown", async () => {
+    it("WHO or admin (create allowed): the rule is the same, zero POSTs and the same message", async () => {
         const { ui, program } = setup("AMC", {}, ["2025"]);
         render(ui);
 
-        await waitFor(() => expect(periodsOf(program.stored())).toEqual(["2022", "2023", "2024", "2025"]));
-        expect(snackbar.error).not.toHaveBeenCalled();
+        await waitFor(() => expect(snackbar.error).toHaveBeenCalledTimes(1));
+        expect(snackbar.error.mock.calls[0]?.[0]).toBe(historyNotPreparedMessage());
+        await new Promise(resolve => setTimeout(resolve, 50));
+        expect(program.requests.posts).toHaveLength(0);
+        expect(periodsOf(program.stored())).toEqual(["2025"]);
+    });
+
+    it("a read that fails is not 'not prepared' and posts nothing", async () => {
+        const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+        const { ui, program } = setup("AMC", { searchFails: () => true }, ["2025"]);
+        render(ui);
+
+        await new Promise(resolve => setTimeout(resolve, 150));
+        expect(program.requests.posts).toHaveLength(0);
+        for (const [text] of snackbar.error.mock.calls) expect(text).not.toBe(historyNotPreparedMessage());
+        consoleError.mockRestore();
     });
 
     it("EAR stays governed by the History-range guard: no read, no create, no message", async () => {

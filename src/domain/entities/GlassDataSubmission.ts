@@ -95,8 +95,9 @@ export function statusConflictMessage(current: DataSubmissionStatusTypes, change
 }
 
 /**
- * What a country sees when its submission was not prepared by the GLASS team: a country account cannot create one, and
- * nothing is created for it. One fixed text, so a screen can tell this expected case from a real failure.
+ * What a user sees when the submission for a key was not prepared by the GLASS team. In Tracker mode a page load never
+ * creates one (decision 7 Dec 2026): the operator command does. One fixed text, so a screen can tell this expected
+ * case from a real failure.
  */
 export function submissionNotPreparedMessage(): string {
     return i18n.t("This submission has not been prepared yet. Please contact the GLASS team.");
@@ -104,6 +105,13 @@ export function submissionNotPreparedMessage(): string {
 
 export function isSubmissionNotPrepared(error: string): boolean {
     return error === submissionNotPreparedMessage();
+}
+
+/** What History shows when some of its periods are not prepared (decision 7 Dec 2026). One text, whatever the count. */
+export function historyNotPreparedMessage(): string {
+    return i18n.t(
+        "Some submissions aren’t ready yet. Contact the GLASS team if you need to upload for one of those periods."
+    );
 }
 
 /**

@@ -1,4 +1,8 @@
-import { GlassDataSubmission, StatusChange } from "../../../domain/entities/GlassDataSubmission";
+import {
+    GlassDataSubmission,
+    StatusChange,
+    submissionNotPreparedMessage,
+} from "../../../domain/entities/GlassDataSubmission";
 import { GlassModule } from "../../../domain/entities/GlassModule";
 import { GlassDataSubmissionsRepository } from "../../../domain/repositories/GlassDataSubmissionRepository";
 
@@ -34,12 +38,24 @@ export type MakeHarness = (
 const createdId = (store: ContractHarness, candidate: GlassDataSubmission) =>
     store.createdId?.(candidate) ?? candidate.id;
 
+export type ContractOptions = {
+    /**
+     * Whether `getOrCreate` and `saveMultiple` store a missing key (the DataStore adapter) or only read and fail with
+     * the not-prepared text (the Tracker adapter, decision 7 Dec 2026: creation is the operator's explicit action).
+     */
+    pageLoadsCreate: boolean;
+};
+
 /**
  * What every store behind `GlassDataSubmissionsRepository` must do (roadmap SUB-2 behaviours, run against the DataStore
  * adapter and the program adapter): one submission per key, a status change only from an expected status, and no lost
  * change when calls run together.
  */
-export function describeDataSubmissionsContract(storeName: string, makeHarness: MakeHarness): void {
+export function describeDataSubmissionsContract(
+    storeName: string,
+    makeHarness: MakeHarness,
+    options: ContractOptions = { pageLoadsCreate: true }
+): void {
     describe(`${storeName}: reading`, () => {
         it("finds a submission by module, org unit and period", async () => {
             const { repository } = makeHarness([
@@ -113,13 +129,24 @@ export function describeDataSubmissionsContract(storeName: string, makeHarness: 
     });
 
     describe(`${storeName}: getOrCreate`, () => {
-        it("stores the candidate when no submission exists for its key", async () => {
-            const store = makeHarness([submission("other", { period: "2023" })]);
-            const result = await store.repository.getOrCreate(submission("new")).toPromise();
+        if (options.pageLoadsCreate) {
+            it("stores the candidate when no submission exists for its key", async () => {
+                const store = makeHarness([submission("other", { period: "2023" })]);
+                const result = await store.repository.getOrCreate(submission("new")).toPromise();
 
-            expect(result.id).toBe(createdId(store, submission("new")));
-            expect(store.stored().map(ds => ds.id)).toEqual(["other", createdId(store, submission("new"))]);
-        });
+                expect(result.id).toBe(createdId(store, submission("new")));
+                expect(store.stored().map(ds => ds.id)).toEqual(["other", createdId(store, submission("new"))]);
+            });
+        } else {
+            it("fails with the not-prepared text and writes nothing when no submission exists for its key", async () => {
+                const store = makeHarness([submission("other", { period: "2023" })]);
+                const result = await store.repository.getOrCreate(submission("new")).runAsync();
+
+                expect(result.error).toBe(submissionNotPreparedMessage());
+                expect(store.writes()).toBe(0);
+                expect(store.stored().map(ds => ds.id)).toEqual(["other"]);
+            });
+        }
 
         it("returns the stored submission and writes nothing when one exists", async () => {
             const store = makeHarness([
@@ -134,33 +161,64 @@ export function describeDataSubmissionsContract(storeName: string, makeHarness: 
             expect(store.writes()).toBe(0);
         });
 
-        it("creates one submission when two page parts ask for it at the same time", async () => {
-            const store = makeHarness([]);
+        if (options.pageLoadsCreate) {
+            it("creates one submission when two page parts ask for it at the same time", async () => {
+                const store = makeHarness([]);
 
-            const [a, b] = await Promise.all([
-                store.repository.getOrCreate(submission("fromStatusHook")).toPromise(),
-                store.repository.getOrCreate(submission("fromIdHook")).toPromise(),
-            ]);
+                const [a, b] = await Promise.all([
+                    store.repository.getOrCreate(submission("fromStatusHook")).toPromise(),
+                    store.repository.getOrCreate(submission("fromIdHook")).toPromise(),
+                ]);
 
-            const id = createdId(store, submission("fromStatusHook"));
-            expect(store.stored().map(ds => ds.id)).toEqual([id]);
-            expect([a.id, b.id]).toEqual([id, id]);
-        });
+                const id = createdId(store, submission("fromStatusHook"));
+                expect(store.stored().map(ds => ds.id)).toEqual([id]);
+                expect([a.id, b.id]).toEqual([id, id]);
+            });
+        } else {
+            it("writes nothing when two page parts ask for a key that is not stored", async () => {
+                const store = makeHarness([]);
+
+                const results = await Promise.all([
+                    store.repository.getOrCreate(submission("fromStatusHook")).runAsync(),
+                    store.repository.getOrCreate(submission("fromIdHook")).runAsync(),
+                ]);
+
+                expect(results.map(result => result.error)).toEqual([
+                    submissionNotPreparedMessage(),
+                    submissionNotPreparedMessage(),
+                ]);
+                expect(store.writes()).toBe(0);
+            });
+        }
     });
 
     describe(`${storeName}: saveMultiple`, () => {
-        it("adds the submissions whose key is not stored and leaves the others as they are", async () => {
-            const store = makeHarness([submission("existing")]);
+        if (options.pageLoadsCreate) {
+            it("adds the submissions whose key is not stored and leaves the others as they are", async () => {
+                const store = makeHarness([submission("existing")]);
 
-            await store.repository
-                .saveMultiple([submission("duplicate"), submission("new", { period: "2023" })])
-                .toPromise();
+                await store.repository
+                    .saveMultiple([submission("duplicate"), submission("new", { period: "2023" })])
+                    .toPromise();
 
-            expect(store.stored().map(ds => ds.id)).toEqual([
-                "existing",
-                createdId(store, submission("new", { period: "2023" })),
-            ]);
-        });
+                expect(store.stored().map(ds => ds.id)).toEqual([
+                    "existing",
+                    createdId(store, submission("new", { period: "2023" })),
+                ]);
+            });
+        } else {
+            it("fails with the not-prepared text for a key that is not stored, and writes nothing", async () => {
+                const store = makeHarness([submission("existing")]);
+
+                const result = await store.repository
+                    .saveMultiple([submission("duplicate"), submission("new", { period: "2023" })])
+                    .runAsync();
+
+                expect(result.error).toBe(submissionNotPreparedMessage());
+                expect(store.writes()).toBe(0);
+                expect(store.stored().map(ds => ds.id)).toEqual(["existing"]);
+            });
+        }
     });
 
     describe(`${storeName}: changeStatus`, () => {

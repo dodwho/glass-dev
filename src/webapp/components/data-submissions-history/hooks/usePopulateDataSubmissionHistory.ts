@@ -6,6 +6,7 @@ import { useCurrentOrgUnitContext } from "../../../contexts/current-orgUnit-cont
 import { useCurrentModuleContext } from "../../../contexts/current-module-context";
 import { useGlassDataSubmissionsByModuleAndOU } from "../../../hooks/useGlassDataSubmissionsByModuleAndOU";
 import { asOfFromDate, hasHistoryPage, moduleHistory } from "../../../../domain/utils/historyPeriods";
+import { historyNotPreparedMessage, isSubmissionNotPrepared } from "../../../../domain/entities/GlassDataSubmission";
 
 export function usePopulateDataSubmissionHistory() {
     const { compositionRoot } = useAppContext();
@@ -47,8 +48,11 @@ export function usePopulateDataSubmissionHistory() {
                             setRefetch({});
                         },
                         error => {
+                            // Tracker mode: a missing key is expected until the GLASS team prepares it, not a failure.
                             snackbar.error(
-                                `${i18n.t("The missing years could not be added to the history")}: ${error}`
+                                isSubmissionNotPrepared(error)
+                                    ? historyNotPreparedMessage()
+                                    : `${i18n.t("The missing years could not be added to the history")}: ${error}`
                             );
                             setLoading(false);
                         }

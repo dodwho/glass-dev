@@ -22,7 +22,7 @@ import { ConfirmationDialog, useSnackbar } from "@eyeseetea/d2-ui-components";
 import { useAppContext } from "../../../contexts/app-context";
 import { useCurrentOrgUnitContext } from "../../../contexts/current-orgUnit-context";
 import { useCurrentModuleContext } from "../../../contexts/current-module-context";
-import { StatusHistoryType } from "../../../../domain/entities/GlassDataSubmission";
+import { isSubmissionNotPrepared, StatusHistoryType } from "../../../../domain/entities/GlassDataSubmission";
 import dayjs from "dayjs";
 import { useCurrentPeriodContext } from "../../../contexts/current-period-context";
 import { moduleProperties } from "../../../../domain/utils/ModuleProperties";
@@ -64,8 +64,9 @@ export const CtaButtons: React.FC<CtaButtonsProps> = ({ ctas, position, setCurre
                     setStatusHistory(dataSubmission.statusHistory);
                     setIsLoading(false);
                 },
-                () => {
-                    snackbar.error("Error fetching full status history");
+                error => {
+                    // A key the GLASS team has not prepared is expected in Tracker mode: say so, not "error fetching".
+                    snackbar.error(isSubmissionNotPrepared(error) ? error : "Error fetching full status history");
                     setIsLoading(false);
                 }
             );

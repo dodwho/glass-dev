@@ -40,6 +40,7 @@ import {
     PostFailure,
     verifyStoredEntity,
     verifyStoredStatusEvent,
+    WriteOutcome,
 } from "./utils/submissionReconciliation";
 import { WriteQueue } from "./utils/WriteQueue";
 import { TRACKED_ENTITIES_PAGING_ORDER } from "./utils/pagingOrder";
@@ -143,12 +144,44 @@ function parseEntity(entity: StoredEntity): ParsedEntity {
     };
 }
 
-/** How a create ended: what it left stored, and whether doing it again can help. Never a raw HTTP status. */
+/**
+ * How a create ended: what it left stored. Never a raw HTTP status. A create is posted once; it is never posted again
+ * on the strength of an answer, whatever a read-back finds, because an answer that was lost may still have been stored.
+ * `alreadyStored`: DHIS2 refused the create because the uid or key was already held and that submission was read back.
+ */
 type CreateSettled =
-    | { result: "SAVED"; submission: GlassDataSubmission }
-    | { result: "NOT_SAVED"; reason: string; retry: boolean }
+    | { result: "SAVED"; submission: GlassDataSubmission; alreadyStored: boolean }
+    | { result: "NOT_SAVED"; reason: string }
     | { result: "NOT_PREPARED" }
     | { result: "COULD_NOT_VERIFY"; reason: string };
+
+/** The end of an explicit create (`createPrepared`), for the operator command. Reads that fail are errors instead. */
+export type PreparedCreate =
+    | { result: "CREATED"; submission: GlassDataSubmission }
+    /** Found stored before the post, or DHIS2 said it was already there and it was read back: nothing new was made. */
+    | { result: "EXISTS"; submission: GlassDataSubmission }
+    /** DHIS2 refused the account the right to create (E1001). Nothing is stored. */
+    | { result: "NO_CREATE_RIGHT" }
+    /** A definite refusal: nothing is stored, and the reason says why. */
+    | { result: "NOT_SAVED"; reason: string }
+    /** The answer was lost or the read-back failed or found something unexpected. Nothing was posted again. */
+    | { result: "COULD_NOT_VERIFY"; reason: string };
+
+/** What the key holds in the program, read for the operator command. */
+export type KeyRead =
+    | { kind: "ABSENT" }
+    | { kind: "EXISTS"; submission: GlassDataSubmission }
+    | { kind: "DUPLICATE"; ids: string[] }
+    /** Stored, but it cannot be trusted or has a problem: the diagnostic is for the operator only. */
+    | { kind: "QUARANTINED"; reason: string };
+
+/** What the uid derived from the key holds, deleted entities included. */
+export type DerivedRead =
+    | { kind: "ABSENT" }
+    /** Deleted earlier: DHIS2 never lets the uid be used again (E1114). */
+    | { kind: "DELETED" }
+    /** A live entity: `outcome` is `verifyStoredEntity` for the expected key and org unit. */
+    | { kind: "LIVE"; outcome: WriteOutcome };
 
 /** How a status change ended; `retry` says whether posting the same event again can help. */
 type StatusSettled =
@@ -156,7 +189,7 @@ type StatusSettled =
     | { result: "NOT_SAVED"; reason: string; retry: boolean }
     | { result: "COULD_NOT_VERIFY"; reason: string };
 
-/** A create is posted once and retried at most this many times, and only when it is known not to be stored. */
+/** A status change is posted once and retried at most this many times, and only when it is known not to be stored. */
 const DEFAULT_RETRY_BACKOFF_MS = [250, 750];
 
 /** A failed read-back is repeated at most twice (3 reads), never with a write in between. */
@@ -169,7 +202,8 @@ const DEFAULT_READ_BACKOFF_MS = [250, 750];
  */
 export class GlassDataSubmissionProgramRepository implements GlassDataSubmissionsRepository {
     /**
-     * `retryBackoffMs`: one wait before each retry of a create known not to be stored; its length is the retry limit.
+     * `retryBackoffMs`: one wait before each retry of a status change known not to be stored; its length is the retry
+     * limit. A create is never retried.
      * `readBackoffMs`: one wait before each repeat of a failed read-back (never a write); 2 waits = 3 reads at most.
      */
     constructor(
@@ -199,16 +233,71 @@ export class GlassDataSubmissionProgramRepository implements GlassDataSubmission
         }).map(({ dataSubmissions, modules }) => withoutModulesWithoutOpenSubmissions(dataSubmissions, modules));
     }
 
+    /**
+     * Reads only (decision 7 Dec 2026): a page load never creates a submission. The stored submission is returned; a key
+     * that was read and is absent fails with `submissionNotPreparedMessage`. A read that fails, or a stored entity that
+     * cannot be trusted, fails with its own text and is never reported as "not prepared". The operator command
+     * `createPrepared` is the only way to create one.
+     */
     getOrCreate(candidate: GlassDataSubmission): FutureData<GlassDataSubmission> {
-        return this.writes.run(() => this.getOrCreateNow(candidate));
+        return this.requirePrepared(candidate);
     }
 
+    /** Reads only, like `getOrCreate`: fails with the not-prepared text at the first key that is stored nowhere. */
     saveMultiple(dataSubmissions: GlassDataSubmission[]): FutureData<void> {
+        return Future.sequential(dataSubmissions.map(dataSubmission => this.requirePrepared(dataSubmission))).map(
+            () => undefined
+        );
+    }
+
+    /**
+     * The one explicit create, for `yarn submissions-prepare-key`: the stored submission if the key is already there,
+     * otherwise one POST of the tracked entity under the uid derived from the key, read back by that exact uid. It is
+     * never posted again: a lost or 5xx answer is settled by reading the uid (up to 3 reads) and, if that does not
+     * settle it, ends as COULD_NOT_VERIFY. A failed read, a blocked or untrusted entity is an error, not a create.
+     */
+    createPrepared(candidate: GlassDataSubmission): FutureData<PreparedCreate> {
         return this.writes.run(() =>
-            Future.sequential(dataSubmissions.map(dataSubmission => this.getOrCreateNow(dataSubmission))).map(
-                () => undefined
+            this.readStored(candidate).flatMap(existing =>
+                existing
+                    ? Future.success<PreparedCreate, string>({ result: "EXISTS", submission: existing })
+                    : this.refuseBesideUntrustedEntity(candidate).flatMap(() => this.createOnce(candidate))
             )
         );
+    }
+
+    /** Reads only, for the operator command: what the program holds for the key, trusted or not. */
+    readKey(candidate: Pick<GlassDataSubmission, "module" | "orgUnit" | "period">): FutureData<KeyRead> {
+        const key = dataSubmissionKey(candidate);
+        return this.readEntities({ orgUnit: candidate.orgUnit, filter: `${ids.keyAttribute}:eq:${key}` }).flatMap(
+            (entities): FutureData<KeyRead> => {
+                const parsed = entities.map(parseEntity);
+                const problems = _.compact(parsed.map(item => item.problem));
+                if (problems.length > 0) return Future.success({ kind: "QUARANTINED", reason: problems.join("; ") });
+                const submissions = _.compact(parsed.map(item => item.submission));
+                if (submissions.length > 1)
+                    return Future.success({ kind: "DUPLICATE", ids: submissions.map(s => s.id) });
+                const [only] = submissions;
+                if (only) return Future.success({ kind: "EXISTS", submission: only });
+                // Nothing under the key: an entity of the org unit with an edited key may still be this submission.
+                return this.untrustedBeside(candidate).map(
+                    (reason): KeyRead => (reason ? { kind: "QUARANTINED", reason } : { kind: "ABSENT" })
+                );
+            }
+        );
+    }
+
+    /** Reads only, for the operator command: the entity at the derived uid, deleted ones included (E1114 predicted). */
+    readDerivedUid(candidate: Pick<GlassDataSubmission, "module" | "orgUnit" | "period">): FutureData<DerivedRead> {
+        const key = dataSubmissionKey(candidate);
+        const id = submissionEntityId(key);
+        return this.readPages({ trackedEntity: id }).map((entities): DerivedRead => {
+            const entity = entities.find(item => item.trackedEntity === id);
+            if (!entity) return { kind: "ABSENT" };
+            if (entity.deleted) return { kind: "DELETED" };
+            const live = { ...entity, enrollments: entity.enrollments?.filter(item => !item.deleted) };
+            return { kind: "LIVE", outcome: verifyStoredEntity(live, { id, orgUnit: candidate.orgUnit, key }) };
+        });
     }
 
     changeStatus(id: string, change: StatusChange, changedBy: StatusChangedBy): FutureData<void> {
@@ -303,17 +392,14 @@ export class GlassDataSubmissionProgramRepository implements GlassDataSubmission
             );
     }
 
-    /**
-     * The tracked entity of a submission gets the uid derived from its key (`submissionEntityId`), so two creations
-     * that arrive together ask for one id and DHIS2 stores only one: the other is refused (409 E1002) or fails at the
-     * database (500, DHIS2 2.41, T1 lab 3 Dec: 271 of 850 requests, always with one complete entity stored). After any
-     * answer the derived uid is read back and the result is SAVED, NOT_SAVED or COULD_NOT_VERIFY (`createOnce`).
-     * Enrolment and event uids stay random: a caller that loses uses the stored ones (they are read back each time).
-     */
-    private getOrCreateNow(candidate: GlassDataSubmission): FutureData<GlassDataSubmission> {
+    /** The stored submission, or the not-prepared error for a key that was read and is absent. Never posts. */
+    private requirePrepared(candidate: GlassDataSubmission): FutureData<GlassDataSubmission> {
         return this.readStored(candidate).flatMap(existing => {
             if (existing) return Future.success(existing);
-            return this.refuseBesideUntrustedEntity(candidate).flatMap(() => this.createOnce(candidate));
+            // Absent. An entity of the org unit with an edited key may be this submission: that is named, not "not prepared".
+            return this.refuseBesideUntrustedEntity(candidate).flatMap(() =>
+                Future.error<string, GlassDataSubmission>(submissionNotPreparedMessage())
+            );
         });
     }
 
@@ -323,44 +409,36 @@ export class GlassDataSubmissionProgramRepository implements GlassDataSubmission
         );
     }
 
-    private createOnce(candidate: GlassDataSubmission): FutureData<GlassDataSubmission> {
+    /**
+     * One POST, then the derived uid is read back whatever the answer was. Nothing is ever posted a second time.
+     * The tracked entity of a submission gets the uid derived from its key (`submissionEntityId`), so two creations
+     * that arrive together ask for one id and DHIS2 stores only one: the other is refused (409 E1002) or fails at the
+     * database (500, DHIS2 2.41, T1 lab 3 Dec: 271 of 850 requests, always with one complete entity stored). After any
+     * answer the derived uid is read back and the result is SAVED, NOT_SAVED or COULD_NOT_VERIFY (`reconcile`).
+     * Enrolment and event uids stay random: a caller that loses uses the stored ones (they are read back each time).
+     */
+    private createOnce(candidate: GlassDataSubmission): FutureData<PreparedCreate> {
         const key = dataSubmissionKey(candidate);
         const id = submissionEntityId(key);
         const request = { trackedEntities: [toTrackedEntity({ ...candidate, id })] };
 
-        return this.postAndReconcile(request, candidate, key, id, 0).flatMap(settled => {
-            switch (settled.result) {
-                case "SAVED":
-                    return Future.success(settled.submission);
-                case "NOT_SAVED":
-                    return Future.error(`Data submission ${key} was not saved: ${settled.reason}`);
-                case "NOT_PREPARED":
-                    return Future.error(submissionNotPreparedMessage());
-                case "COULD_NOT_VERIFY":
-                    return Future.error(
-                        `Data submission ${key} could not be confirmed (${settled.reason}). Reload the page and check ` +
-                            `it before trying again; do not repeat the action.`
-                    );
-            }
-        });
-    }
-
-    /** Posts the create, reads the derived uid back whatever the answer was, and retries only a create that is NOT_SAVED. */
-    private postAndReconcile(
-        request: Parameters<D2Api["tracker"]["post"]>[1],
-        candidate: GlassDataSubmission,
-        key: string,
-        id: string,
-        retriesDone: number
-    ): FutureData<CreateSettled> {
-        return this.tryPost(request).flatMap(failure =>
-            this.reconcile(candidate, key, id, failure).flatMap(settled => {
-                const wait = this.retryBackoffMs[retriesDone];
-                return settled.result === "NOT_SAVED" && settled.retry && wait !== undefined
-                    ? delay(wait).flatMap(() => this.postAndReconcile(request, candidate, key, id, retriesDone + 1))
-                    : Future.success(settled);
-            })
-        );
+        return this.tryPost(request)
+            .flatMap(failure => this.reconcile(candidate, key, id, failure))
+            .map((settled): PreparedCreate => {
+                switch (settled.result) {
+                    case "SAVED":
+                        return {
+                            result: settled.alreadyStored ? "EXISTS" : "CREATED",
+                            submission: settled.submission,
+                        };
+                    case "NOT_SAVED":
+                        return { result: "NOT_SAVED", reason: settled.reason };
+                    case "NOT_PREPARED":
+                        return { result: "NO_CREATE_RIGHT" };
+                    case "COULD_NOT_VERIFY":
+                        return { result: "COULD_NOT_VERIFY", reason: settled.reason };
+                }
+            });
     }
 
     /**
@@ -384,7 +462,13 @@ export class GlassDataSubmissionProgramRepository implements GlassDataSubmission
 
                 return this.readStored(candidate).map((picked): CreateSettled => {
                     const stored = picked ?? (entity ? parseEntity(entity).submission : undefined);
-                    if (stored) return { result: "SAVED", submission: stored };
+                    // A refusal that names the uid or key as held means this submission was there before our post.
+                    if (stored)
+                        return {
+                            result: "SAVED",
+                            submission: stored,
+                            alreadyStored: codes.includes("E1002") || codes.includes("E1064"),
+                        };
                     if (codes.includes("E1114"))
                         return {
                             result: "COULD_NOT_VERIFY",
@@ -402,12 +486,14 @@ export class GlassDataSubmissionProgramRepository implements GlassDataSubmission
                             result: "COULD_NOT_VERIFY",
                             reason: "DHIS2 accepted the create but nothing is stored",
                         };
-                    return {
-                        result: "NOT_SAVED",
-                        reason: failure.message,
-                        // A refusal stores nothing and would be refused again: only an ambiguous answer is worth a retry.
-                        retry: failure.kind === "ambiguous",
-                    };
+                    // A refusal stores nothing: NOT_SAVED. An answer that was lost or a 5xx proves nothing, and an
+                    // empty read does not either (the write may still land): never NOT_SAVED, never posted again.
+                    return failure.kind === "refused"
+                        ? { result: "NOT_SAVED", reason: failure.message }
+                        : {
+                              result: "COULD_NOT_VERIFY",
+                              reason: `the answer was lost or failed (${failure.message}) and nothing is stored at ${id} yet`,
+                          };
                 });
             })
         ).flatMapError(error =>
@@ -438,25 +524,34 @@ export class GlassDataSubmissionProgramRepository implements GlassDataSubmission
      * unit is read (only on this path), and an untrusted one stops the creation: it may be this submission. An edit that
      * keeps the org unit and has no WHO decision cannot be told from a real record and is not caught here.
      */
-    private refuseBesideUntrustedEntity(candidate: GlassDataSubmission): FutureData<void> {
+    private refuseBesideUntrustedEntity(
+        candidate: Pick<GlassDataSubmission, "module" | "orgUnit" | "period">
+    ): FutureData<void> {
+        return this.untrustedBeside(candidate).flatMap(refusal =>
+            refusal ? Future.error<string, void>(refusal) : Future.success(undefined)
+        );
+    }
+
+    /** The text of the refusal when an entity of the org unit may be this submission, or undefined. A failed read fails. */
+    private untrustedBeside(
+        candidate: Pick<GlassDataSubmission, "module" | "orgUnit" | "period">
+    ): FutureData<string | undefined> {
         const candidateKey = dataSubmissionKey(candidate);
         const candidateId = submissionEntityId(candidateKey);
-        return this.readEntities({ orgUnit: candidate.orgUnit }).flatMap(entities => {
+        return this.readEntities({ orgUnit: candidate.orgUnit }).map(entities => {
             const parsed = entities.map(parseEntity);
             // A blocked submission of this very key, or the entity this key's uid belongs to (its key was edited), is
             // this submission: never a second identity beside it. Other blocked submissions have a key to believe.
             const sameSubmission = parsed.find(
                 ({ blocked }) => blocked && (blocked.id === candidateId || dataSubmissionKey(blocked) === candidateKey)
             )?.blocked;
-            if (sameSubmission) return Future.error(blockedMessage(sameSubmission));
+            if (sameSubmission) return blockedMessage(sameSubmission);
             const problems = _.compact(parsed.map(({ problem, blocked }) => (blocked ? undefined : problem)));
             return problems.length > 0
-                ? Future.error(
-                      `No data submission was created: a stored submission of this organisation unit cannot be trusted and may be this one with a changed key. ${problems.join(
-                          "; "
-                      )}`
-                  )
-                : Future.success(undefined);
+                ? `No data submission was created: a stored submission of this organisation unit cannot be trusted and may be this one with a changed key. ${problems.join(
+                      "; "
+                  )}`
+                : undefined;
         });
     }
 

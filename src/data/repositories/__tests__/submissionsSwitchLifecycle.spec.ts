@@ -6,6 +6,7 @@ import {
     EDIT_MODE_STATUSES,
     GlassDataSubmission,
     StatusChange,
+    submissionNotPreparedMessage,
 } from "../../../domain/entities/GlassDataSubmission";
 import { GlassModule } from "../../../domain/entities/GlassModule";
 import { GlassUploads } from "../../../domain/entities/GlassUploads";
@@ -183,42 +184,83 @@ describe.each(STORES)("submissions with the switch on %s", store => {
             expect(stores[store].stored()).toHaveLength(1);
         });
 
-        it("creates a NOT_COMPLETED submission when there is none, once, in the named store only", async () => {
-            const { repository, active, otherUntouched } = setup(store, []);
+        it.runIf(store === "datastore")(
+            "datastore: creates a NOT_COMPLETED submission when there is none, once, in the DataStore only",
+            async () => {
+                const { repository, active, otherUntouched } = setup(store, []);
 
-            const first = await open(repository);
-            const second = await open(repository);
+                const first = await open(repository);
+                const second = await open(repository);
 
-            expect(first.data).toMatchObject({
-                module: "amcModuleId",
-                orgUnit: "ou1",
-                period: "2024",
-                status: "NOT_COMPLETED",
-            });
-            expect(second.data?.id).toBe(first.data?.id);
-            expect(active.stored()).toHaveLength(1);
-            expect(otherUntouched()).toBe(true);
-        });
+                expect(first.data).toMatchObject({
+                    module: "amcModuleId",
+                    orgUnit: "ou1",
+                    period: "2024",
+                    status: "NOT_COMPLETED",
+                });
+                expect(second.data?.id).toBe(first.data?.id);
+                expect(active.stored()).toHaveLength(1);
+                expect(otherUntouched()).toBe(true);
+            }
+        );
+
+        it.runIf(store === "program")(
+            "program: a key nobody prepared is 'not prepared', twice, with zero POSTs and no write to either store",
+            async () => {
+                const { repository, program, dataStore } = setup(store, []);
+
+                const first = await open(repository);
+                const second = await open(repository);
+
+                expect(first.data).toBeUndefined();
+                expect(first.error).toBe(submissionNotPreparedMessage());
+                expect(second.error).toBe(submissionNotPreparedMessage());
+                expect(program.requests.posts).toHaveLength(0);
+                expect(program.writes()).toBe(0);
+                expect(dataStore.writes()).toBe(0);
+            }
+        );
     });
 
     describe("history page and lists", () => {
-        it("adds one NOT_COMPLETED submission per new period and none for periods that exist, even when run twice", async () => {
-            const { repository, active, otherUntouched } = setup(store, [inStatus("COMPLETE")]);
-            const save = () =>
-                new SaveDataSubmissionsUseCase(repository)
-                    .execute("amcModuleId", "ou1", ["2022", "2023", "2024"])
-                    .runAsync();
+        it.runIf(store === "datastore")(
+            "datastore: adds one NOT_COMPLETED submission per new period and none for periods that exist, even when run twice",
+            async () => {
+                const { repository, active, otherUntouched } = setup(store, [inStatus("COMPLETE")]);
+                const save = () =>
+                    new SaveDataSubmissionsUseCase(repository)
+                        .execute("amcModuleId", "ou1", ["2022", "2023", "2024"])
+                        .runAsync();
 
-            expect((await save()).error).toBeUndefined();
-            expect((await save()).error).toBeUndefined();
+                expect((await save()).error).toBeUndefined();
+                expect((await save()).error).toBeUndefined();
 
-            expect(_.sortBy(active.stored().map(ds => `${ds.period}:${ds.status}`))).toEqual([
-                "2022:NOT_COMPLETED",
-                "2023:NOT_COMPLETED",
-                "2024:COMPLETE",
-            ]);
-            expect(otherUntouched()).toBe(true);
-        });
+                expect(_.sortBy(active.stored().map(ds => `${ds.period}:${ds.status}`))).toEqual([
+                    "2022:NOT_COMPLETED",
+                    "2023:NOT_COMPLETED",
+                    "2024:COMPLETE",
+                ]);
+                expect(otherUntouched()).toBe(true);
+            }
+        );
+
+        it.runIf(store === "program")(
+            "program: periods that exist are accepted; a missing one is 'not prepared' and nothing is posted, run twice",
+            async () => {
+                const { repository, program, dataStore } = setup(store, [inStatus("COMPLETE")]);
+                const save = (periods: string[]) =>
+                    new SaveDataSubmissionsUseCase(repository).execute("amcModuleId", "ou1", periods).runAsync();
+
+                expect((await save(["2024"])).error).toBeUndefined();
+                expect((await save(["2022", "2023", "2024"])).error).toBe(submissionNotPreparedMessage());
+                expect((await save(["2022", "2023", "2024"])).error).toBe(submissionNotPreparedMessage());
+
+                expect(program.requests.posts).toHaveLength(0);
+                expect(program.writes()).toBe(0);
+                expect(program.stored().map(ds => `${ds.period}:${ds.status}`)).toEqual(["2024:COMPLETE"]);
+                expect(dataStore.writes()).toBe(0);
+            }
+        );
 
         it("lists the submissions of one module in one org unit, each once, when there are more than 1,200", async () => {
             const many = _.range(1201).map(index =>
@@ -406,7 +448,7 @@ describe("the submissions program only", () => {
         expect(stores.program.writes()).toBe(0);
     });
 
-    it("another country's key registered in this org unit: that country's page open is an error and creates nothing", async () => {
+    it("another country's key registered in this org unit: that country's page open is an error and posts nothing", async () => {
         const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
         const { repository, program } = setup("program", []);
         const squat = toTrackedEntity(inStatus("COMPLETE", { orgUnit: "ou2" })) as unknown as FakeEntity;
@@ -419,7 +461,9 @@ describe("the submissions program only", () => {
             .execute("amcModuleId", "ou1")
             .runAsync();
 
-        expect(open.error).toContain("E1064");
+        // Nothing is stored under ou2's own key, so the page says "not prepared"; it no longer tries a create.
+        expect(open.error).toBe(submissionNotPreparedMessage());
+        expect(program.requests.posts).toHaveLength(0);
         expect(program.stored().map(ds => ds.id)).toEqual(["ds1"]);
         expect(ou1List.error).toContain("names org unit ou2 but it is registered in ou1");
         consoleError.mockRestore();

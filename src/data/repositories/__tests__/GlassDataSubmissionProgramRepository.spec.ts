@@ -1,7 +1,7 @@
 import _ from "lodash";
 import { vi } from "vitest";
 import { Future } from "../../../domain/entities/Future";
-import { GlassDataSubmission } from "../../../domain/entities/GlassDataSubmission";
+import { GlassDataSubmission, submissionNotPreparedMessage } from "../../../domain/entities/GlassDataSubmission";
 import { GlassModule } from "../../../domain/entities/GlassModule";
 import { GlassDocumentsRepository } from "../../../domain/repositories/GlassDocumentsRepository";
 import { GlassUploadsRepository } from "../../../domain/repositories/GlassUploadsRepository";
@@ -44,7 +44,7 @@ const makeHarness = (
     };
 };
 
-describeDataSubmissionsContract("Program adapter", makeHarness);
+describeDataSubmissionsContract("Program adapter", makeHarness, { pageLoadsCreate: false });
 
 describe("GlassDataSubmissionProgramRepository", () => {
     const repositoryFor = (program: ReturnType<typeof fakeProgram>) =>
@@ -90,20 +90,20 @@ describe("GlassDataSubmissionProgramRepository", () => {
     it("returns the submission another tab created first, when DHIS2 refuses the second one for its key", async () => {
         const program = fakeProgram([], { createdByOtherTab: submission("winner") });
 
-        const result = await repositoryFor(program).getOrCreate(submission("mine")).toPromise();
+        const result = await repositoryFor(program).createPrepared(submission("mine")).toPromise();
 
-        expect(result.id).toBe("winner");
+        expect(result).toEqual({ result: "EXISTS", submission: expect.objectContaining({ id: "winner" }) });
         expect(program.stored().map(ds => ds.id)).toEqual(["winner"]);
     });
 
     it("returns the same submission as the other tab when DHIS2 accepts two simultaneous creations of one key", async () => {
         const program = fakeProgram([], { createdByOtherTab: submission("aOther"), duplicateKeysAccepted: true });
 
-        const result = await repositoryFor(program).getOrCreate(submission("zMine")).toPromise();
+        const result = await repositoryFor(program).createPrepared(submission("zMine")).toPromise();
 
         // Both are stored (the server accepted the duplicate key); every reader picks the lowest id of equal histories.
         const mine = submissionEntityId(dataSubmissionKey(submission("zMine")));
-        expect(result.id).toBe([mine, "aOther"].sort()[0]);
+        expect(result.result === "CREATED" && result.submission.id).toBe([mine, "aOther"].sort()[0]);
         expect(program.stored().map(ds => ds.id)).toEqual(["aOther", mine]);
     });
 
@@ -297,29 +297,29 @@ describe("GlassDataSubmissionProgramRepository: opening a page beside an edited 
         expect(program.writes()).toBe(0);
     });
 
-    it("C (known limit): an edit inside the org unit with no WHO decision cannot be told from a real record, so the old period's page still creates", async () => {
+    it("C (known limit): an edit inside the org unit with no WHO decision cannot be told from a real record, so the operator create still goes ahead", async () => {
         const program = fakeProgram([submission("moved123456", { period: "2022", status: "COMPLETE" })]);
         editKey(program, "moved123456", "AMC|ou1|2023");
 
         const created = await repositoryFor(program)
-            .getOrCreate(submission("new12345678", { period: "2022" }))
+            .createPrepared(submission("new12345678", { period: "2022" }))
             .toPromise();
 
         const newId = submissionEntityId(dataSubmissionKey(submission("new12345678", { period: "2022" })));
-        expect(created.id).toBe(newId);
+        expect(created.result === "CREATED" && created.submission.id).toBe(newId);
         expect(program.stored().map(ds => ds.id)).toEqual(["moved123456", newId]);
     });
 
-    it("still creates when every entity of the org unit is trusted, and never searches outside the org unit", async () => {
+    it("the operator create goes ahead when every entity of the org unit is trusted, and never searches outside the org unit", async () => {
         const program = fakeProgram([
             submission("other123456", { period: "2023" }),
             submission("fra", { orgUnit: "ou2" }),
         ]);
 
-        const created = await repositoryFor(program).getOrCreate(submission("new12345678")).toPromise();
+        const created = await repositoryFor(program).createPrepared(submission("new12345678")).toPromise();
 
         const newId = submissionEntityId(dataSubmissionKey(submission("new12345678")));
-        expect(created.id).toBe(newId);
+        expect(created.result === "CREATED" && created.submission.id).toBe(newId);
         // Searches by key or org unit stay in the org unit; the only other read asks for the one derived uid.
         const searches = program.requests.searches;
         expect(
@@ -334,9 +334,11 @@ describe("GlassDataSubmissionProgramRepository: opening a page beside an edited 
         const program = fakeProgram([submission("edited12345", { orgUnit: "ou2" })]);
         editKey(program, "edited12345", "AMC|ou3|2024");
 
-        const created = await repositoryFor(program).getOrCreate(submission("new12345678")).toPromise();
+        const created = await repositoryFor(program).createPrepared(submission("new12345678")).toPromise();
 
-        expect(created.id).toBe(submissionEntityId(dataSubmissionKey(submission("new12345678"))));
+        expect(created.result === "CREATED" && created.submission.id).toBe(
+            submissionEntityId(dataSubmissionKey(submission("new12345678")))
+        );
     });
 });
 
@@ -484,14 +486,14 @@ describe("GlassDataSubmissionProgramRepository: deleted status events (MF-10)", 
         const change = await repository
             .changeStatus("good", { from: ["PENDING_APPROVAL"], to: "PENDING_UPDATE_APPROVAL" }, changedBy)
             .runAsync();
-        const created = await repository.getOrCreate(submission("new12345678", { period: "2022" })).runAsync();
+        const created = await repository.createPrepared(submission("new12345678", { period: "2022" })).runAsync();
         const bad = await repository.getSpecificDataSubmission("AMC", "ou1", "2024").runAsync();
 
         expect(good.error).toBeUndefined();
         expect(good.data?.[0]?.status).toBe("PENDING_APPROVAL");
         expect(change.error).toBeUndefined();
         expect(created.error).toBeUndefined();
-        expect(created.data?.period).toBe("2022");
+        expect(created.data?.result === "CREATED" && created.data.submission.period).toBe("2022");
         expect(bad.error).toContain(COUNTRY_TEXT);
     });
 
@@ -817,16 +819,18 @@ describe("GlassDataSubmissionProgramRepository: one blocked submission does not 
         expect(program.stored().map(item => item.id)).toEqual([originalId]);
     });
 
-    it("G-13b: a blocked submission of another period does not stop a new period being created", async () => {
+    it("G-13b: a blocked submission of another period does not stop a new period being prepared, and a page load of it only says not prepared", async () => {
         const program = fakeProgram([pending("bad", { period: "2024" })]);
         breakTail(program, "bad");
+        const repository = repositoryFor(program);
 
-        const result = await repositoryFor(program)
-            .getOrCreate(submission("new12345678", { period: "2022" }))
-            .runAsync();
+        const pageLoad = await repository.getOrCreate(submission("new12345678", { period: "2022" })).runAsync();
+        const result = await repository.createPrepared(submission("new12345678", { period: "2022" })).runAsync();
 
+        expect(pageLoad.error).toBe(submissionNotPreparedMessage());
         expect(result.error).toBeUndefined();
-        expect(result.data?.period).toBe("2022");
+        expect(result.data?.result === "CREATED" && result.data.submission.period).toBe("2022");
+        expect(program.writes()).toBe(1);
     });
 
     it("G-12a: an event of the unknown stage FutureStg01 stays ignored by the new list read (D-g)", async () => {

@@ -1,16 +1,17 @@
 import { MODULE_NAMES } from "../../../domain/entities/GlassModule";
+import { submissionNotPreparedMessage } from "../../../domain/entities/GlassDataSubmission";
 import { GetSpecificDataSubmissionUseCase } from "../../../domain/usecases/GetSpecificDataSubmissionUseCase";
 import { moduleProperties } from "../../../domain/utils/ModuleProperties";
 import { getGlassDataSubmissionRepository } from "../GlassDataSubmissionSelectedRepository";
-import { dataSubmissionsProgramIds as ids } from "../utils/dataSubmissionsProgram";
 import { fakeStore } from "./fakeSubmissionsDataStore";
 import { fakeProgram } from "./fakeSubmissionsProgram";
 import { submission } from "./glassDataSubmissionsContract";
 
 /**
- * Opening a module's data submission page, for every module that can create its own submission, with the switch
- * `dataSubmissionsStore` on "program" and on "datastore": the submission is created in the store the switch names
- * (keyed `module|orgUnit|period` in the program) and the other store is not touched.
+ * Opening a module's data submission page, for every module that can create its own submission. Switch on "datastore":
+ * the submission is created in the DataStore list, as before, and the program is not touched. Switch on "program"
+ * (decision 7 Dec 2026): a page load never creates; a key nobody prepared is "not prepared", with zero POSTs, and a
+ * stored submission is opened.
  */
 const STORES = ["program", "datastore"] as const;
 const moduleNames = [...moduleProperties.keys()];
@@ -41,24 +42,16 @@ describe("every module with its own data submission", () => {
     });
 
     describe.each(moduleNames)("%s", moduleName => {
-        it("creates the submission in the program, keyed module|orgUnit|period, and not in the DataStore", async () => {
+        it("program: a key nobody prepared is 'not prepared', with zero POSTs and nothing stored anywhere", async () => {
             const { open, program, dataStore } = setup("program");
 
             const { data, error } = await open(moduleName);
 
-            expect(error).toBeUndefined();
-            expect(data).toMatchObject({
-                module: `${moduleName}-id`,
-                orgUnit: "ou1",
-                period: "2024",
-                status: "NOT_COMPLETED",
-            });
-            const created = program.requests.posts.flatMap(post => post.request.trackedEntities ?? []);
-            expect(created).toHaveLength(1);
-            expect(created[0].attributes).toEqual([
-                { attribute: ids.keyAttribute, value: `${moduleName}-id|ou1|2024` },
-            ]);
-            expect(program.stored().map(ds => ds.id)).toEqual([data?.id]);
+            expect(data).toBeUndefined();
+            expect(error).toBe(submissionNotPreparedMessage());
+            expect(program.requests.posts).toHaveLength(0);
+            expect(program.writes()).toBe(0);
+            expect(program.stored()).toEqual([]);
             expect(dataStore.writes()).toBe(0);
         });
 
@@ -73,14 +66,33 @@ describe("every module with its own data submission", () => {
             expect(program.writes()).toBe(0);
         });
 
-        it.each(STORES)("opens the stored submission again without a second one (%s)", async store => {
-            const { open, program, dataStore } = setup(store);
+        it("program: opens a prepared submission (keyed module|orgUnit|period) twice, with zero POSTs", async () => {
+            const stored = submission(`${moduleName}-sub`, {
+                module: `${moduleName}-id`,
+                orgUnit: "ou1",
+                period: "2024",
+            });
+            const { open, program, dataStore } = setup("program", [stored]);
+
+            const first = await open(moduleName);
+            const second = await open(moduleName);
+
+            expect(first.error).toBeUndefined();
+            expect(first.data?.id).toBe(stored.id);
+            expect(second.data?.id).toBe(stored.id);
+            expect(program.requests.posts).toHaveLength(0);
+            expect(program.stored().map(item => item.id)).toEqual([stored.id]);
+            expect(dataStore.writes()).toBe(0);
+        });
+
+        it("datastore: opens the stored submission again without a second one", async () => {
+            const { open, dataStore } = setup("datastore");
 
             const first = await open(moduleName);
             const second = await open(moduleName);
 
             expect(second.data?.id).toBe(first.data?.id);
-            expect((store === "program" ? program.stored() : dataStore.stored()).length).toBe(1);
+            expect(dataStore.stored().length).toBe(1);
         });
     });
 
