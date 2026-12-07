@@ -20,6 +20,7 @@ import { YesNoUnknownValues } from "../../../../../domain/entities/amc-questionn
 import i18n from "../../../../../locales";
 import { getValidationMessage } from "../../../../../domain/entities/amc-questionnaires/ValidationError";
 import { UNPopulation } from "../../../../../domain/entities/amc-questionnaires/UNPopulation";
+import { Maybe } from "../../../../../utils/ts-utils";
 
 export type ComponentAMCQuestionnaireContext = {
     unPopulation?: UNPopulation;
@@ -65,15 +66,18 @@ export function mapFormStateToComponentAMCQuestionnaire(
     );
     const commentsForDataSources = getStringFieldValue("commentsForDataSources", allFields);
     const sameAsUNPopulation = getOptionCodeFromFieldValue("sameAsUNPopulation", options.yesNoOptions, allFields);
-    const unPopulation = parseInt(getStringFieldValue("unPopulation", allFields)) || undefined;
-    const populationCovered = parseFloat(getStringFieldValue("populationCovered", allFields)) || undefined;
+    const unPopulation = parseOptionalNumber(getStringFieldValue("unPopulation", allFields), parseInt);
+    const populationCovered = parseOptionalNumber(getStringFieldValue("populationCovered", allFields), parseFloat);
     const sourceOfNationalPopulation = getOptionCodeFromFieldValue(
         "sourceOfNationalPopulation",
         options.nationalPopulationDataSourceOptions,
         allFields
     );
-    const nationalCoverage = parseFloat(getStringFieldValue("nationalCoverage", allFields)) || undefined;
-    const unPopulationCoverage = parseFloat(getStringFieldValue("unPopulationCoverage", allFields)) || undefined;
+    const nationalCoverage = parseOptionalNumber(getStringFieldValue("nationalCoverage", allFields), parseFloat);
+    const unPopulationCoverage = parseOptionalNumber(
+        getStringFieldValue("unPopulationCoverage", allFields),
+        parseFloat
+    );
     const commentOnNationalPopulation = getStringFieldValue("commentOnNationalPopulation", allFields);
     const coverageVolumeWithinTheStratum = getOptionCodeFromFieldValue(
         "coverageVolumeWithinTheStratum",
@@ -128,6 +132,12 @@ export function mapFormStateToComponentAMCQuestionnaire(
     });
 
     return validGeneralAMCQuestionnaire;
+}
+
+// Not `parse(text) || undefined`: that would also turn a typed 0 into missing.
+function parseOptionalNumber(text: string, parse: (text: string) => number): Maybe<number> {
+    const value = parse(text);
+    return Number.isNaN(value) ? undefined : value;
 }
 
 function getComponentAMCQuestionnaireBaseAttributes(
