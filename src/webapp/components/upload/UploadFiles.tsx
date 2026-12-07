@@ -367,6 +367,7 @@ export const UploadFiles: React.FC<UploadFilesProps> = ({
 
     const setToAsyncUploads = useCallback(
         (primaryUploadId: Maybe<Id>, secondaryUploadId: Maybe<Id>) => {
+            setImportLoading(true);
             compositionRoot.glassUploads.setToAsyncUploads(primaryUploadId, secondaryUploadId).run(
                 () => {
                     snackbar.info(`File marked to be uploaded asynchronously`);
@@ -660,7 +661,8 @@ export const UploadFiles: React.FC<UploadFilesProps> = ({
                     color={isValidated ? "primary" : "default"}
                     disabled={
                         // While a file's upload record is being saved, its upload id is not known yet.
-                        isValidated && !isLoadingPrimary && !isLoadingSecondary
+                        // While an import or queue save is running, a second press must not start another.
+                        isValidated && !isLoadingPrimary && !isLoadingSecondary && !importLoading
                             ? isAsyncUploadsEnabled && !primaryUploadId && !secondaryUploadId
                             : true
                     }

@@ -44,16 +44,19 @@ export class GlassAsyncUploadsDefaultRepository implements GlassAsyncUploadsRepo
             return Future.error("At least one of the primary or secondary upload id must be provided");
         }
 
+        const uploadId = primaryUploadId || secondaryUploadId || INITIAL_ASYNC_UPLOAD_STATE.uploadId;
+
         return this.getAsyncUploads().flatMap(asyncUploadsArray => {
+            // Already queued (a retry after an overwritten save, a double click): leave the entry and the list alone.
+            if (asyncUploadsArray.some(asyncUpload => asyncUpload.uploadId === uploadId)) {
+                return Future.success(undefined);
+            }
+
             const newAsyncUploads: GlassAsyncUpload[] = [
                 ...asyncUploadsArray,
                 {
                     ...INITIAL_ASYNC_UPLOAD_STATE,
-                    uploadId: primaryUploadId
-                        ? primaryUploadId
-                        : secondaryUploadId
-                        ? secondaryUploadId
-                        : INITIAL_ASYNC_UPLOAD_STATE.uploadId,
+                    uploadId,
                     type: primaryUploadId ? "primary" : "secondary",
                 },
             ];

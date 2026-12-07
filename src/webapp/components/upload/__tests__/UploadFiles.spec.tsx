@@ -1,11 +1,15 @@
 import React, { useEffect } from "react";
 import { vi } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MemoryRouter } from "react-router-dom";
-import { Future } from "../../../../domain/entities/Future";
+import { MemoryRouter, Route } from "react-router-dom";
+import { Future, FutureData } from "../../../../domain/entities/Future";
 import { GlassUploadsStatus } from "../../../../domain/entities/GlassUploads";
+import { GlassAsyncUpload } from "../../../../domain/entities/GlassAsyncUploads";
 import { ImportSummary } from "../../../../domain/entities/data-entry/ImportSummary";
+import { GlassAsyncUploadsRepository } from "../../../../domain/repositories/GlassAsyncUploadsRepository";
+import { GlassUploadsRepository } from "../../../../domain/repositories/GlassUploadsRepository";
+import { SetAsyncUploadsUseCase, UPLOAD_NOT_QUEUED_ERROR } from "../../../../domain/usecases/SetAsyncUploadsUseCase";
 import { AppContext, AppContextState } from "../../../contexts/app-context";
 import { CurrentModuleContext, defaultModuleContextState } from "../../../contexts/current-module-context";
 import { UploadFiles } from "../UploadFiles";
@@ -58,12 +62,17 @@ function renderStep(options: {
     primaryUploadId?: string;
     secondaryUploadId?: string;
     primaryFileTotalRows?: number;
+    setToAsyncUploads?: (primary?: string, secondary?: string) => FutureData<void>;
 }) {
     const primaryFile = vi.fn((..._args: unknown[]) => Future.success(summary()));
     const secondaryFile = vi.fn((..._args: unknown[]) => Future.success(summary()));
     const setStatus = vi.fn((_params: { id: string; status: GlassUploadsStatus }) => Future.success(undefined));
     const saveImportSummaryErrorsOfFiles = vi.fn((_params: unknown) => Future.success(undefined));
-    const setToAsyncUploads = vi.fn((_primary?: string, _secondary?: string) => Future.success(undefined));
+    const setToAsyncUploads = vi.fn(
+        options.setToAsyncUploads ??
+            ((_primary?: string, _secondary?: string) => Future.success<void, string>(undefined))
+    );
+    const visited: string[] = [];
     const changeStep = vi.fn();
     const context = {
         compositionRoot: {
@@ -83,6 +92,13 @@ function renderStep(options: {
     localStorage.setItem("secondaryUploadId", OTHER_TAB_UPLOAD);
     render(
         <MemoryRouter>
+            <Route
+                path="*"
+                render={({ location }) => {
+                    visited.push(location.pathname);
+                    return null;
+                }}
+            />
             <AppContext.Provider value={context}>
                 <CurrentModuleContext.Provider value={moduleContext}>
                     <UploadFiles
@@ -118,7 +134,11 @@ function renderStep(options: {
         </MemoryRouter>
     );
     const continueButton = () => screen.getByRole("button", { name: /continue/i });
+    // The import backdrop stays in the page when closed, hidden by the visibility style.
+    const isImportLoadingShown = () => getComputedStyle(screen.getByText("Importing data,")).visibility !== "hidden";
     return {
+        isImportLoadingShown,
+        visited,
         continueButton,
         primaryFile,
         secondaryFile,
@@ -199,5 +219,154 @@ describe("UploadFiles: only this page's uploads (B-05)", () => {
         expect(saveImportSummaryErrorsOfFiles).not.toHaveBeenCalled();
         expect(setStatus).not.toHaveBeenCalled();
         expect(changeStep).not.toHaveBeenCalled();
+    });
+
+    describe("AMR - Individual large file: loading while the queue save is confirmed", () => {
+        const asyncStep = (setToAsyncUploads: (primary?: string, secondary?: string) => FutureData<void>) =>
+            renderStep({
+                moduleName: "AMR - Individual",
+                primaryFile: new File(["x"], "individual.csv"),
+                primaryUploadId: "upload-1",
+                primaryFileTotalRows: 5000,
+                setToAsyncUploads,
+            });
+
+        // A queue save that finishes only when the test says so.
+        const pendingQueueSave = () => {
+            const settle: { success: () => void; fail: (error: string) => void } = {
+                success: () => {},
+                fail: () => {},
+            };
+            const queueSave = () =>
+                Future.fromComputation<string, void>((resolve, reject) => {
+                    settle.success = () => resolve(undefined);
+                    settle.fail = reject;
+                    return () => {};
+                });
+            return { settle, queueSave };
+        };
+
+        const queueRepository = (options: { lostSaves?: number; saveError?: string; readError?: string }) => {
+            const queue: GlassAsyncUpload[] = [];
+            let saves = 0;
+            const glassAsyncUploadsRepository = {
+                setAsyncUploadById: (primary?: string) => {
+                    saves++;
+                    if (options.saveError) return Future.error<string, void>(options.saveError);
+                    if (saves > (options.lostSaves ?? 0)) {
+                        queue.push({ uploadId: primary ?? "", type: "primary", attempts: 0, status: "PENDING" });
+                    }
+                    return Future.success<void, string>(undefined);
+                },
+                getAsyncUploads: () =>
+                    options.readError
+                        ? Future.error<string, GlassAsyncUpload[]>(options.readError)
+                        : Future.success<GlassAsyncUpload[], string>([...queue]),
+            } as unknown as GlassAsyncUploadsRepository;
+            const useCase = new SetAsyncUploadsUseCase(
+                { glassAsyncUploadsRepository, glassUploadsRepository: {} as GlassUploadsRepository },
+                0
+            );
+            return (primary?: string, secondary?: string) => useCase.execute(primary, secondary);
+        };
+
+        beforeEach(() => {
+            snackbar.info.mockReset();
+            vi.spyOn(console, "warn").mockImplementation(() => {});
+            vi.spyOn(console, "error").mockImplementation(() => {});
+        });
+        afterEach(() => vi.restoreAllMocks());
+
+        it("shows loading before the queue save is confirmed, and a second Continue starts no second request", async () => {
+            const { settle, queueSave } = pendingQueueSave();
+            const { continueButton, setToAsyncUploads, isImportLoadingShown } = asyncStep(queueSave);
+            expect(isImportLoadingShown()).toBe(false);
+
+            await userEvent.click(continueButton());
+
+            await waitFor(() => expect(isImportLoadingShown()).toBe(true));
+            // The backdrop sits over the page, so the user's next click lands on it, not on Continue; even a click
+            // on the button itself must not start a second queue request while loading.
+            fireEvent.click(continueButton());
+            expect(setToAsyncUploads).toHaveBeenCalledTimes(1);
+            settle.success();
+        });
+
+        it.each([UPLOAD_NOT_QUEUED_ERROR, "write failed", "read failed"])(
+            "loading is on when the queue save fails with %j, then cleared",
+            async error => {
+                const { settle, queueSave } = pendingQueueSave();
+                const { continueButton, isImportLoadingShown } = asyncStep(queueSave);
+
+                await userEvent.click(continueButton());
+                await waitFor(() => expect(isImportLoadingShown()).toBe(true));
+                settle.fail(error);
+
+                await waitFor(() => expect(snackbar.error).toHaveBeenCalledWith(expect.stringContaining(error)));
+                await waitFor(() => expect(isImportLoadingShown()).toBe(false));
+                expect(snackbar.info).not.toHaveBeenCalled();
+            }
+        );
+
+        it("on success: one message, one navigation, loading cleared", async () => {
+            const { settle, queueSave } = pendingQueueSave();
+            const { continueButton, isImportLoadingShown, visited } = asyncStep(queueSave);
+
+            await userEvent.click(continueButton());
+            await waitFor(() => expect(isImportLoadingShown()).toBe(true));
+            settle.success();
+
+            await waitFor(() => expect(isImportLoadingShown()).toBe(false));
+            expect(snackbar.info.mock.calls).toEqual([["File marked to be uploaded asynchronously"]]);
+            expect(visited.filter(path => path === "/current-data-submission")).toHaveLength(1);
+            expect(snackbar.error).not.toHaveBeenCalled();
+        });
+
+        it("with the real use case, the entry lost once and saved again: loading ends, one success", async () => {
+            const { continueButton, isImportLoadingShown, visited } = asyncStep(queueRepository({ lostSaves: 1 }));
+
+            await userEvent.click(continueButton());
+
+            await waitFor(() => expect(snackbar.info).toHaveBeenCalledTimes(1));
+            await waitFor(() => expect(isImportLoadingShown()).toBe(false));
+            expect(visited.filter(path => path === "/current-data-submission")).toHaveLength(1);
+            expect(snackbar.error).not.toHaveBeenCalled();
+        });
+
+        it("after the third lost save: loading cleared, the not-queued message, no success, no navigation", async () => {
+            const { continueButton, isImportLoadingShown, visited } = asyncStep(queueRepository({ lostSaves: 3 }));
+
+            await userEvent.click(continueButton());
+
+            await waitFor(() =>
+                expect(snackbar.error).toHaveBeenCalledWith(expect.stringContaining(UPLOAD_NOT_QUEUED_ERROR))
+            );
+            expect(snackbar.error).toHaveBeenCalledTimes(1);
+            await waitFor(() => expect(isImportLoadingShown()).toBe(false));
+            expect(snackbar.info).not.toHaveBeenCalled();
+            expect(visited.filter(path => path === "/current-data-submission")).toHaveLength(0);
+            // Continue is available again.
+            expect((continueButton() as HTMLButtonElement).disabled).toBe(false);
+        });
+
+        it("queue write error: loading cleared, error shown, no success", async () => {
+            const { continueButton, isImportLoadingShown } = asyncStep(queueRepository({ saveError: "write failed" }));
+
+            await userEvent.click(continueButton());
+
+            await waitFor(() => expect(snackbar.error).toHaveBeenCalledWith(expect.stringContaining("write failed")));
+            await waitFor(() => expect(isImportLoadingShown()).toBe(false));
+            expect(snackbar.info).not.toHaveBeenCalled();
+        });
+
+        it("read-back error: loading cleared, error shown, no success", async () => {
+            const { continueButton, isImportLoadingShown } = asyncStep(queueRepository({ readError: "read failed" }));
+
+            await userEvent.click(continueButton());
+
+            await waitFor(() => expect(snackbar.error).toHaveBeenCalledWith(expect.stringContaining("read failed")));
+            await waitFor(() => expect(isImportLoadingShown()).toBe(false));
+            expect(snackbar.info).not.toHaveBeenCalled();
+        });
     });
 });
