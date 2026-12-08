@@ -9,7 +9,9 @@ import { FakeOptions, fakeProgram } from "../../../data/repositories/__tests__/f
 import { submission } from "../../../data/repositories/__tests__/glassDataSubmissionsContract";
 import { GlassModule } from "../../../domain/entities/GlassModule";
 import {
+    authorizeRegion,
     authorizeRepair,
+    OrgUnitPath,
     planRepair,
     RepairInput,
     RepairRun,
@@ -56,8 +58,22 @@ const STAGE: WhoStageSharing = {
     ],
 };
 
-/** A WHO/module admin of AMC (the key's module); no ALL authority is read or needed. */
-const WHO: RepairUser = { id: "whouser0001", username: "who.operator", userGroups: [{ id: "amcApprove1" }] };
+/** Synthetic hierarchy: ou1 (the key's org unit) is in region A, ou2 in region B, both under one root. */
+const ORG_UNITS: Record<string, OrgUnitPath> = {
+    ou1: { id: "ou1", path: "/root/regionA/ou1" },
+    ou2: { id: "ou2", path: "/root/regionB/ou2" },
+};
+const GLOBAL_SCOPE: OrgUnitPath[] = [{ id: "root", path: "/root" }];
+const REGION_A: OrgUnitPath[] = [{ id: "regionA", path: "/root/regionA" }];
+const REGION_B: OrgUnitPath[] = [{ id: "regionB", path: "/root/regionB" }];
+
+/** A global WHO/module admin of AMC (the key's module, capture at the root); no ALL authority is read or needed. */
+const WHO: RepairUser = {
+    id: "whouser0001",
+    username: "who.operator",
+    userGroups: [{ id: "amcApprove1" }],
+    organisationUnits: GLOBAL_SCOPE,
+};
 /** A country data-capture account of AMC: in the approval list of AMC but with no write on the WHO stage. */
 const COUNTRY: RepairUser = { id: "country0001", username: "country.user", userGroups: [{ id: "amcCapture1" }] };
 /** A superuser of the shared instance (ALL) who is in no GLASS approval group. */
@@ -110,6 +126,7 @@ async function setup(
             readUser: async () => options.user ?? WHO,
             readModules: async () => MODULES,
             readWhoStageSharing: async () => options.stage ?? STAGE,
+            readOrgUnit: async id => ORG_UNITS[id] ?? Promise.reject(new Error("HTTP 404")),
             confirm: async () => undefined,
             secrets: [],
             auditDir,
@@ -323,6 +340,137 @@ describe("repair: only a WHO operator group that approves the key's module may r
         expect(fs.readFileSync(result.reportPath ?? "", "utf8")).toMatch(/the account cannot be checked/);
         expect(program.requests.searches).toHaveLength(0);
         expect(program.requests.posts).toHaveLength(0);
+    });
+});
+
+describe("repair: a regional account repairs only in its region (capture org units, read from the server)", () => {
+    const REGIONAL_A: RepairUser = { ...WHO, id: "regionA0001", username: "region.a", organisationUnits: REGION_A };
+    const REGIONAL_B: RepairUser = { ...WHO, id: "regionB0001", username: "region.b", organisationUnits: REGION_B };
+    const OUTSIDE = /outside the capture org units/;
+    const UNKNOWN = /region is unknown/;
+
+    it("same region: a region A admin of AMC may repair an AMC key of a region A country, and the run writes once", async () => {
+        expect(authorizeRegion(REGIONAL_A, ORG_UNITS.ou1, KEY)).toEqual({});
+
+        const { run, program } = await setup({ user: REGIONAL_A });
+        const result = await run(true);
+
+        expect(result).toMatchObject({ outcome: "SAVED", exitCode: 0 });
+        expect(program.requests.posts).toHaveLength(1);
+    });
+
+    it("other region: a region B admin of AMC is refused before the submission is read; no POST", async () => {
+        expect(authorizeRegion(REGIONAL_B, ORG_UNITS.ou1, KEY).refusal).toMatch(OUTSIDE);
+
+        const { run, program } = await setup({ user: REGIONAL_B });
+        const result = await run(true);
+
+        expect(result).toMatchObject({ outcome: "REFUSED", exitCode: 2 });
+        expect(fs.readFileSync(result.reportPath ?? "", "utf8")).toMatch(OUTSIDE);
+        expect(program.requests.searches).toHaveLength(0);
+        expect(program.requests.posts).toHaveLength(0);
+    });
+
+    it("global admin: capture at the root reaches every country under it, and nothing outside it", () => {
+        expect(authorizeRegion(WHO, ORG_UNITS.ou1, KEY)).toEqual({});
+        const ou2Key = dataSubmissionKey({ module: "AMC", orgUnit: "ou2", period: "2024" });
+        expect(authorizeRegion(WHO, ORG_UNITS.ou2, ou2Key)).toEqual({});
+        // "Global" only where explicitly authorized: a capture root of another hierarchy does not reach this one.
+        const otherTree = { ...WHO, organisationUnits: [{ id: "otherRoot", path: "/otherRoot" }] };
+        expect(authorizeRegion(otherTree, ORG_UNITS.ou1, KEY).refusal).toMatch(OUTSIDE);
+    });
+
+    it("capture at a country does not reach its region or a sibling: deeper scope never widens", () => {
+        const countryScope = { ...WHO, organisationUnits: [ORG_UNITS.ou2 as OrgUnitPath] };
+        expect(authorizeRegion(countryScope, ORG_UNITS.ou1, KEY).refusal).toMatch(OUTSIDE);
+        const regionKey = dataSubmissionKey({ module: "AMC", orgUnit: "regionA", period: "2024" });
+        const onlyOu1 = { ...WHO, organisationUnits: [ORG_UNITS.ou1 as OrgUnitPath] };
+        expect(authorizeRegion(onlyOu1, { id: "regionA", path: "/root/regionA" }, regionKey).refusal).toMatch(OUTSIDE);
+    });
+
+    it.each([
+        ["no capture org units read", { ...WHO, organisationUnits: undefined }, ORG_UNITS.ou1],
+        ["an empty capture list", { ...WHO, organisationUnits: [] }, ORG_UNITS.ou1],
+        ["a capture org unit without a path", { ...WHO, organisationUnits: [{ id: "root" }] as never }, ORG_UNITS.ou1],
+        [
+            "a capture path that does not end in its own id",
+            { ...WHO, organisationUnits: [{ id: "regionA", path: "/root" }] },
+            ORG_UNITS.ou1,
+        ],
+        ["the key's org unit has no path", WHO, { id: "ou1" }],
+        ["the key's org unit was not returned", WHO, undefined],
+        ["a malformed path", WHO, { id: "ou1", path: "root/regionA/ou1" }],
+        ["a path with an empty segment", WHO, { id: "ou1", path: "/root//ou1" }],
+    ])("missing or ambiguous region metadata refuses: %s", (_name, user, target) => {
+        expect(authorizeRegion(user as RepairUser, target, KEY).refusal).toMatch(UNKNOWN);
+    });
+
+    it("the org unit read fails (403/404): refused, no read of the submission, no POST", async () => {
+        const { run, program } = await setup({ user: REGIONAL_A });
+
+        const result = await run(true, { readOrgUnit: () => Promise.reject(new Error("HTTP 404")) });
+
+        expect(result).toMatchObject({ outcome: "REFUSED", exitCode: 2 });
+        expect(fs.readFileSync(result.reportPath ?? "", "utf8")).toMatch(/key's org unit could not be read/);
+        expect(program.requests.searches).toHaveLength(0);
+        expect(program.requests.posts).toHaveLength(0);
+    });
+
+    it("a key whose org unit is not a plain id is refused without any org unit read (it would go into a URL)", async () => {
+        const readOrgUnit = vi.fn(async (id: string) => ORG_UNITS[id] as OrgUnitPath);
+        const { run, program } = await setup({ user: REGIONAL_A });
+
+        const result = await run(true, { readOrgUnit }, { key: "AMC|..%2Fme|2024" });
+
+        expect(result).toMatchObject({ outcome: "REFUSED", exitCode: 2 });
+        expect(readOrgUnit).not.toHaveBeenCalled();
+        expect(program.requests.posts).toHaveLength(0);
+    });
+
+    it("country user: refused even in its own country with --execute (module rule first, the region does not help)", async () => {
+        const countryInOu1 = { ...COUNTRY, organisationUnits: [ORG_UNITS.ou1 as OrgUnitPath] };
+        const readOrgUnit = vi.fn(async (id: string) => ORG_UNITS[id] as OrgUnitPath);
+        const { run, program } = await setup({ user: countryInOu1 });
+
+        const result = await run(true, { readOrgUnit });
+
+        expect(result).toMatchObject({ outcome: "REFUSED", exitCode: 2 });
+        expect(readOrgUnit).not.toHaveBeenCalled();
+        expect(program.requests.posts).toHaveLength(0);
+    });
+
+    it("wrong module: a region A EGASP admin is refused on a region A AMC key", async () => {
+        const egaspInA = { ...OTHER_MODULE, organisationUnits: REGION_A };
+        expect(authorizeRegion(egaspInA, ORG_UNITS.ou1, KEY)).toEqual({});
+        expect(authorizeRepair(egaspInA, MODULES, STAGE, KEY).refusal).toMatch(REFUSAL);
+
+        const { run, program } = await setup({ user: egaspInA });
+        expect(await run(true)).toMatchObject({ outcome: "REFUSED", exitCode: 2 });
+        expect(program.requests.posts).toHaveLength(0);
+    });
+
+    it("forged region: a path for another org unit, or a look-alike prefix, is refused", () => {
+        // The server answered for a different org unit than the key names.
+        expect(authorizeRegion(REGIONAL_A, ORG_UNITS.ou2, KEY).refusal).toMatch(UNKNOWN);
+        // A path that claims region A but does not end in the key's org unit.
+        expect(authorizeRegion(REGIONAL_A, { id: "ou1", path: "/root/regionA" }, KEY).refusal).toMatch(UNKNOWN);
+        // "regionAB" starts with the text "regionA" but is not under it: segments are compared, not text.
+        const lookAlike = { id: "ou1", path: "/root/regionAB/ou1" };
+        expect(authorizeRegion(REGIONAL_A, lookAlike, KEY).refusal).toMatch(OUTSIDE);
+        // The ALL authority on the account is never read.
+        const withAll = { ...REGIONAL_B, authorities: ["ALL"] } as RepairUser;
+        expect(authorizeRegion(withAll, ORG_UNITS.ou1, KEY).refusal).toMatch(OUTSIDE);
+    });
+
+    it("forged key: an entity registered in another region but keyed to an in-region org unit is refused after the read", async () => {
+        const { repository, tail } = await setup({ user: REGIONAL_A });
+        const read = await repository.readForRepair(ID).toPromise();
+        expect(read).toMatchObject({ kind: "FOUND", orgUnit: "ou1" });
+
+        const registeredElsewhere = { ...read, orgUnit: "ou2" } as typeof read;
+        expect(planRepair(registeredElsewhere, REGIONAL_A, input(tail))).toMatchObject({
+            refusal: expect.stringMatching(/registered in org unit ou2, not in ou1/),
+        });
     });
 });
 

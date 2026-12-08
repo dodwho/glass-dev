@@ -37,8 +37,19 @@ export type RepairInput = {
     reason: string;
 };
 
-/** The account as read from `/me`: its user groups decide, never its authorities. */
-export type RepairUser = { id: string; username: string; userGroups: { id: string }[] };
+/**
+ * The account as read from `/me`: its user groups and its capture org units decide, never its authorities. The view
+ * and search org units are never read: they cannot widen what the account may repair.
+ */
+export type RepairUser = {
+    id: string;
+    username: string;
+    userGroups: { id: string }[];
+    organisationUnits?: OrgUnitPath[];
+};
+
+/** An org unit as the server returns it: `path` is `/<root id>/.../<id>`. */
+export type OrgUnitPath = { id: string; path: string };
 
 /**
  * The sharing of the WHO decision stage (`dataSubmissionsProgramIds.whoStage`), as DHIS2 returns it. Its user groups
@@ -71,6 +82,8 @@ export interface RepairRun {
     readModules: () => Promise<GlassModule[]>;
     /** The WHO decision stage's sharing: which user groups are WHO operators. */
     readWhoStageSharing: () => Promise<WhoStageSharing>;
+    /** The org unit the key names, read from the server: its path decides the region, never the operator's input. */
+    readOrgUnit: (id: string) => Promise<OrgUnitPath>;
     beforeReads?: () => Promise<void>;
     confirm: ConfirmationReader;
     secrets: string[];
@@ -165,6 +178,46 @@ export function authorizeRepair(
     return {};
 }
 
+const PATH_SEGMENT = /^[A-Za-z0-9]+$/;
+
+/** The path's segments when it is well formed and ends with the org unit's own id; otherwise undefined. */
+function segmentsOf(orgUnit: unknown): string[] | undefined {
+    const { id, path } = (orgUnit ?? {}) as Partial<OrgUnitPath>;
+    if (typeof id !== "string" || typeof path !== "string" || !path.startsWith("/")) return undefined;
+    const segments = path.slice(1).split("/");
+    return segments.every(segment => PATH_SEGMENT.test(segment)) && segments.at(-1) === id ? segments : undefined;
+}
+
+/**
+ * Region rule (owner decision of 8 Dec 2026: regional users repair only in their region). The org unit the key names
+ * must lie at or under one of the account's CAPTURE org units, both read from the server. A global admin passes because
+ * their capture org unit is the root, and only for org units under it. The `ALL` authority, view and search org units
+ * never widen it. Anything that cannot be read exactly (no capture org unit, a malformed path, an org unit other than
+ * the key's) is a refusal.
+ */
+export function authorizeRegion(user: RepairUser, target: unknown, key: string): { refusal?: string } {
+    const parts = parseDataSubmissionKey(key);
+    if (!parts) return REFUSED(`--key "${key}" is not a submission key (module|org unit|period).`);
+    const targetSegments = segmentsOf(target);
+    if (!targetSegments || (target as OrgUnitPath).id !== parts.orgUnit)
+        return REFUSED(`The path of org unit ${parts.orgUnit} could not be read exactly: its region is unknown.`);
+    const captures = user.organisationUnits;
+    if (!Array.isArray(captures) || captures.length === 0)
+        return REFUSED(`The capture org units of ${user.username} could not be read: their region is unknown.`);
+    const captureSegments = captures.map(segmentsOf);
+    if (captureSegments.some(segments => segments === undefined))
+        return REFUSED(`A capture org unit of ${user.username} has no exact path: their region is unknown.`);
+    const inScope = captureSegments.some(
+        segments => segments && segments.every((segment, index) => targetSegments[index] === segment)
+    );
+    return inScope
+        ? {}
+        : REFUSED(
+              `Org unit ${parts.orgUnit} is outside the capture org units of ${user.username}: a regional account ` +
+                  `repairs only in its own region, and no authority (ALL included) widens it.`
+          );
+}
+
 /**
  * What the repair would do, or why it must not. The account was authorized for the key's module first
  * (`authorizeRepair`); every check here is on what was read: the exact identity, that the submission really is
@@ -185,6 +238,14 @@ export function planRepair(
     if (read.id !== input.id) return REFUSED(`The entity read is ${read.id}, not ${input.id}.`);
     if (read.key !== input.key)
         return REFUSED(`${input.id} holds the key ${read.key ?? "(none)"}, not the expected ${input.key}.`);
+    // The region was checked on the key's org unit: the entity must be registered there, whatever its key says.
+    const keyOrgUnit = parseDataSubmissionKey(input.key)?.orgUnit;
+    if (read.orgUnit !== keyOrgUnit)
+        return REFUSED(
+            `${input.id} is registered in org unit ${
+                read.orgUnit ?? "(none)"
+            }, not in ${keyOrgUnit}, the one its key names.`
+        );
     if (!read.blocked)
         return REFUSED(
             read.problem
@@ -260,7 +321,8 @@ export async function runRepair(run: RepairRun): Promise<RepairResult> {
             ownershipBasis:
                 "a Tracker data submission whose key and id are the ones named, blocked in its status chain, repaired by a " +
                 "WHO operator (a group with data write on the WHO decision stage) that approves its module (approval user groups " +
-                "in glass/modules) by appending one event after the newest live status event",
+                "in glass/modules) and whose capture org units hold the key's org unit, by appending one event after the " +
+                "newest live status event",
             scope: {
                 id: run.input.id,
                 key: run.input.key,
@@ -293,9 +355,15 @@ export async function runRepair(run: RepairRun): Promise<RepairResult> {
                     await run.readWhoStageSharing(),
                     run.input.key
                 ).refusal;
+                const orgUnit = parseDataSubmissionKey(run.input.key)?.orgUnit;
+                // The id goes into a request path: only a plain id is ever read.
+                if (!refusal && orgUnit)
+                    refusal = PATH_SEGMENT.test(orgUnit)
+                        ? authorizeRegion(user, await run.readOrgUnit(orgUnit), run.input.key).refusal
+                        : `--key names "${orgUnit}", which is not an org unit id: its region is unknown.`;
             } catch (error) {
                 // Message only: a d2-api error object carries the request headers, including the access token.
-                refusal = `The account, glass/modules or the WHO decision stage's sharing could not be read, so the account cannot be checked: ${
+                refusal = `The account, glass/modules, the WHO decision stage's sharing or the key's org unit could not be read, so the account cannot be checked: ${
                     error instanceof Error ? error.message : String(error)
                 }`;
             }

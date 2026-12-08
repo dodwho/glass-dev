@@ -8,7 +8,7 @@ import { GlassModule } from "../domain/entities/GlassModule";
 import { GlassDataSubmissionProgramRepository } from "../data/repositories/GlassDataSubmissionProgramRepository";
 import { dataSubmissionsProgramIds } from "../data/repositories/utils/dataSubmissionsProgram";
 import { exitCodeFor, operatorGuardArgs, OperatorGuardError, terminalConfirmation } from "./utils/operatorGuard";
-import { runRepair, WhoStageSharing } from "./utils/repairSubmissionStatus";
+import { OrgUnitPath, runRepair, WhoStageSharing } from "./utils/repairSubmissionStatus";
 
 dotenv.config();
 
@@ -30,6 +30,10 @@ SAFETY
   of another module. The DHIS2 ALL authority does not count: a superuser outside those groups is refused. If the
   account's groups, glass/modules or the stage's sharing cannot be read, the run is refused. This is checked before
   the submission is read.
+- Region (owner decision 8 Dec 2026): the key's org unit must lie at or under one of the account's CAPTURE org units,
+  both paths read from the server. A regional admin repairs only in its region; view/search org units and ALL never
+  widen it; no readable capture org unit or org-unit path refuses. The submission must also be registered in that org unit.
+  This tool's checks are not the security boundary for a direct API call: DHIS2's own capture scope and stage sharing are.
 - Exact identity: --id and --key must be what the submission holds; it must really be blocked; the newest live event must be the one named.
 - --execute makes ONE write. If the answer is lost or the server fails, the command does NOT write again: it reads the
   submission back (3 reads at most) and ends COULD_NOT_VERIFY if that does not settle it. Then read the submission before anything else.
@@ -95,10 +99,23 @@ function main() {
                 repository: new GlassDataSubmissionProgramRepository(api, dataStoreClient),
                 readUser: async () => {
                     const me = await api.currentUser
-                        .get({ fields: { id: true, userGroups: { id: true }, userCredentials: { username: true } } })
+                        .get({
+                            fields: {
+                                id: true,
+                                userGroups: { id: true },
+                                organisationUnits: { id: true, path: true },
+                                userCredentials: { username: true },
+                            },
+                        })
                         .getData();
-                    return { id: me.id, username: me.userCredentials.username, userGroups: me.userGroups };
+                    return {
+                        id: me.id,
+                        username: me.userCredentials.username,
+                        userGroups: me.userGroups,
+                        organisationUnits: me.organisationUnits,
+                    };
                 },
+                readOrgUnit: id => api.get<OrgUnitPath>(`/organisationUnits/${id}`, { fields: "id,path" }).getData(),
                 // No `?? []` default: an absent or unreadable list must refuse, never mean "no module".
                 readModules: async () => {
                     const modules = await api
