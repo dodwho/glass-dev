@@ -133,6 +133,45 @@ export function isYearInConfiguredRange(
 // Upload / submission state classification
 // ---------------------------------------------------------------------------
 
+/**
+ * What the operator does with an AMC upload that is stuck at UPLOADED with a saved id list. The delete scripts refuse it
+ * on purpose (operatorUploadDeleteGuard.ts): its records may be in DHIS2 and the list is the only index of them. Nothing
+ * here deletes automatically: an ambiguous import is looked at by a person, and the steps name the tools that exist.
+ */
+export const UNRESOLVED_IMPORT_RECOVERY =
+    "Do not delete the upload or upload the file again yet: its records may be in DHIS2, and delete_file_by_uploadId.ts refuses it. " +
+    "To recover: (0) wait until the import job has ended (the tool refuses for 3 hours after the upload and while a tracker import job is unfinished); " +
+    "(1) run amc_reconcile_upload.ts (dry run) with this upload id: it reads DHIS2 and says whether any AMC record of this country and year is left; " +
+    "(2) if records are left, delete the upload in the app (it deletes its records and the upload: then you are done, run the bulk upload again), or delete them with amc_delete_data_for_period_ou.ts (dry run, then --execute) and repeat step 1; " +
+    "(3) when none is left, run amc_reconcile_upload.ts with --execute --expected-count <count of the dry run>; " +
+    "(4) then delete_file_by_uploadId.ts accepts the upload; run the bulk upload again.";
+
+/**
+ * How a file that threw is recorded. Once the import has started the id list is saved and records may be in DHIS2
+ * whatever the error says, so the file needs a person (NEEDS_REVIEW): no blind re-run, no delete. Before that point
+ * nothing was written for the import, so it is a plain failure.
+ */
+export function classifyImportFailure(params: {
+    importStarted: boolean;
+    /** Whether the upload read back after the error holds a saved id list; undefined when it could not be read. */
+    listSaved: boolean | undefined;
+    errorMessage: string;
+    uploadId?: string;
+}): {
+    outcome: "FAILED" | "NEEDS_REVIEW";
+    reason: string;
+} {
+    const { importStarted, listSaved, errorMessage, uploadId } = params;
+    // No list: the import was refused before anything was saved or posted (e.g. file errors), a plain failure.
+    if (!importStarted || listSaved === false) return { outcome: "FAILED", reason: errorMessage };
+    return {
+        outcome: "NEEDS_REVIEW",
+        reason: `Upload ${
+            uploadId ?? "(unknown)"
+        }: the import started and then failed or could not be confirmed (${errorMessage.trim()}). ${UNRESOLVED_IMPORT_RECOVERY}`,
+    };
+}
+
 export type FileState =
     /** An upload of the OTHER file type already holds this country-year. AMC allows only one. */
     | { kind: "conflict"; conflicting: GlassUploads }
@@ -235,6 +274,24 @@ export function classifyFileState(params: {
             kind: "needs-review",
             upload: imported,
             reason: "Upload is IMPORTED but has no eventListFileId: raw data is in DHIS2 with no id list, so it cannot be deleted through the app or resumed. Clean up manually.",
+        };
+    }
+
+    // The id list is saved before the data is posted, so an UPLOADED upload that has a list may hold data (the post
+    // was sent, its outcome unknown, or the run stopped before the status was set): that is never "nothing imported".
+    // It is checked before the list-less uploads so one of each cannot hide the other.
+    // A list already marked as deleted (by amc_reconcile_upload.ts) is resolved: that upload is the orphan case again.
+    const uploadedWithList = matches.find(
+        upload =>
+            upload.status === "UPLOADED" &&
+            ((upload.eventListFileId && !upload.eventListDataDeleted) ||
+                (upload.calculatedEventListFileId && !upload.calculatedEventListDataDeleted))
+    );
+    if (uploadedWithList) {
+        return {
+            kind: "needs-review",
+            upload: uploadedWithList,
+            reason: `Upload is UPLOADED but already has an id list: the data was posted (or may still be saving) and the upload was never marked IMPORTED. ${UNRESOLVED_IMPORT_RECOVERY}`,
         };
     }
 

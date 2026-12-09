@@ -7,6 +7,7 @@ import {
     classifyCalculationOutcome,
     classifyDiagnostic,
     classifyFileState,
+    classifyImportFailure,
     evaluateImportSummary,
     isYearInConfiguredRange,
     parseAmuFileName,
@@ -237,6 +238,48 @@ describe("classifyFileState: other upload states", () => {
     it("classifies UPLOADED as an orphan that must not be duplicated", () => {
         const state = classify([upload({ status: "UPLOADED" })]);
         expect(state.kind).toBe("orphaned-upload");
+    });
+
+    it("escalates UPLOADED with an event list: the data was posted or may still be saving", () => {
+        const state = classify([upload({ status: "UPLOADED", eventListFileId: "ev-1" })]);
+        expect(state.kind).toBe("needs-review");
+        const { reason } = state as { reason: string };
+        expect(reason).toContain("already has an id list");
+        // The reason describes the real workflow, in order, and never says to delete first.
+        expect(reason).toContain("amc_reconcile_upload.ts");
+        expect(reason).toContain("amc_delete_data_for_period_ou.ts");
+        expect(reason.indexOf("amc_reconcile_upload.ts")).toBeLessThan(
+            reason.indexOf("delete_file_by_uploadId.ts accepts")
+        );
+    });
+
+    it("escalates UPLOADED with only a calculated list too", () => {
+        expect(classify([upload({ status: "UPLOADED", calculatedEventListFileId: "calc-1" })]).kind).toBe(
+            "needs-review"
+        );
+    });
+
+    it("escalates when one UPLOADED upload has a list and another has none, whichever comes first", () => {
+        const withList = upload({ id: "with-list", status: "UPLOADED", eventListFileId: "ev-1" });
+        const withoutList = upload({ id: "no-list", status: "UPLOADED" });
+        for (const uploads of [
+            [withoutList, withList],
+            [withList, withoutList],
+        ]) {
+            const state = classify(uploads);
+            expect(state.kind).toBe("needs-review");
+            expect((state as { upload: GlassUploads }).upload.id).toBe("with-list");
+        }
+    });
+
+    it("treats UPLOADED whose lists are all marked deleted as the orphan case again (after amc_reconcile_upload.ts)", () => {
+        expect(
+            classify([upload({ status: "UPLOADED", eventListFileId: "ev-1", eventListDataDeleted: true })]).kind
+        ).toBe("orphaned-upload");
+    });
+
+    it("keeps UPLOADED with no list as the orphan whose delete removes no data", () => {
+        expect(classify([upload({ status: "UPLOADED" })]).kind).toBe("orphaned-upload");
     });
 
     it("escalates IMPORTED with calculatedEventListFileId instead of recalculating", () => {
@@ -566,5 +609,50 @@ describe("truncateForCsv", () => {
 
     it("passes undefined through", () => {
         expect(truncateForCsv(undefined)).toBeUndefined();
+    });
+});
+
+describe("classifyImportFailure", () => {
+    it("is a plain failure when the import was refused before any list was saved (file errors)", () => {
+        expect(
+            classifyImportFailure({ importStarted: true, listSaved: false, errorMessage: "wrong year", uploadId: "u1" })
+                .outcome
+        ).toBe("FAILED");
+    });
+
+    it("needs review when it cannot be read whether a list was saved", () => {
+        expect(
+            classifyImportFailure({ importStarted: true, listSaved: undefined, errorMessage: "x", uploadId: "u1" })
+                .outcome
+        ).toBe("NEEDS_REVIEW");
+    });
+
+    it("is a plain failure when the import never started", () => {
+        expect(
+            classifyImportFailure({
+                importStarted: false,
+                listSaved: false,
+                errorMessage: "bad column",
+                uploadId: "u1",
+            })
+        ).toEqual({
+            outcome: "FAILED",
+            reason: "bad column",
+        });
+    });
+
+    it("needs review once the import started: records may be in DHIS2, so no retry and no delete", () => {
+        const { outcome, reason } = classifyImportFailure({
+            importStarted: true,
+            listSaved: true,
+            errorMessage: "Import rejected by DHIS2 ",
+            uploadId: "u1",
+        });
+        expect(outcome).toBe("NEEDS_REVIEW");
+        expect(reason).toContain("Upload u1");
+        expect(reason).toContain("Import rejected by DHIS2)");
+        expect(reason).toContain("amc_reconcile_upload.ts");
+        expect(reason).toContain("amc_delete_data_for_period_ou.ts");
+        expect(reason).toContain("Do not delete the upload");
     });
 });

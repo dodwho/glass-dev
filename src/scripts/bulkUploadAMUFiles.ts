@@ -53,6 +53,7 @@ import {
     classifyCalculationOutcome,
     classifyDiagnostic,
     classifyFileState,
+    classifyImportFailure,
     DiagnosticClass,
     evaluateImportSummary,
     FILE_TYPE_LABELS,
@@ -1088,6 +1089,8 @@ function outcomeDetail(fileMetaData: FileMetaData, startTime: number, reason?: s
 async function uploadDataValuesAndFile(fileMetaData: FileMetaData): Promise<void> {
     await batch_semaphore.acquire();
     const startTime = Date.now();
+    // True from the moment the import is started until the upload is marked IMPORTED: in between, records may be in DHIS2.
+    let importStarted = false;
     try {
         console.info(
             `Processing ${fileMetaData.fileName} (${fileMetaData.batchMetaData.orgUnitCode} ${fileMetaData.batchMetaData.dataSubmission.period})`
@@ -1162,7 +1165,7 @@ async function uploadDataValuesAndFile(fileMetaData: FileMetaData): Promise<void
                 // A previous run saved the document and upload record but never imported. Creating
                 // a second document + upload record here is exactly what must not happen: the
                 // documents datastore is a blind append with no dedupe.
-                const reason = `ORPHANED UPLOAD: upload ${state.upload.id} (fileId ${state.upload.fileId}, "${state.upload.fileName}", orgUnit ${fileMetaData.batchMetaData.orgUnitCode}, period ${fileMetaData.batchMetaData.dataSubmission.period}) is stuck at UPLOADED with nothing imported. Not creating a duplicate. Delete it (delete_file_by_uploadId.ts) and re-run.`;
+                const reason = `ORPHANED UPLOAD: upload ${state.upload.id} (fileId ${state.upload.fileId}, "${state.upload.fileName}", orgUnit ${fileMetaData.batchMetaData.orgUnitCode}, period ${fileMetaData.batchMetaData.dataSubmission.period}) is stuck at UPLOADED with no unresolved id list. This script saves the list before it posts anything, so nothing of it was imported; an upload left by an older version of the script may still hold records, so for those check the country and year first (amc_delete_data_for_period_ou.ts, dry run). Not creating a duplicate. Delete it (delete_file_by_uploadId.ts) and re-run.`;
                 log(`${reason} (${formatDuration(Date.now() - startTime)})`, LogLevel.ERROR);
                 recordOutcome("NEEDS_REVIEW", fileMetaData.fileName, outcomeDetail(fileMetaData, startTime, reason));
                 return;
@@ -1200,7 +1203,9 @@ async function uploadDataValuesAndFile(fileMetaData: FileMetaData): Promise<void
         //    import can associate its event-id list file with this upload.
         await processFile(fileMetaData);
 
-        // 3. Import the raw data using the real upload id.
+        // 3. Import the raw data using the real upload id. From here the saved id list exists (or is being saved) and
+        //    records may be in DHIS2, so a failure is NEEDS_REVIEW (see the catch below), never a plain FAILED.
+        importStarted = true;
         const importSummary = await uploadDataValues(fileMetaData);
 
         // Capture the structured import diagnostics (upload phase) into the durable log — these
@@ -1217,15 +1222,13 @@ async function uploadDataValuesAndFile(fileMetaData: FileMetaData): Promise<void
             throw new Error(importVerdict.reason);
         }
 
-        // PROVE the raw import is recoverable before going any further. mapToImportSummary only
-        // fills eventIdList when the tracker returned OK, so a WARNING import writes data into
-        // DHIS2 and saves NO event-id list — leaving data that cannot be deleted through the app
-        // and cannot be resumed. This read-back is the only way to detect that.
+        // Defence in depth: the id list is saved BEFORE the data is posted, so the upload should already show it.
+        // If it does not, the list link did not persist while records may be in DHIS2: stop for a person.
         const uploadAfterImport = await retryWithBackoff(() =>
             glassUploadsRepository.getById(fileMetaData.fileUploadId).toPromise()
         );
         if (!uploadAfterImport?.eventListFileId) {
-            const reason = `Import reported ${importSummary.status} but no eventListFileId was saved on upload ${fileMetaData.fileUploadId} (orgUnit ${fileMetaData.batchMetaData.orgUnitCode}, period ${fileMetaData.batchMetaData.dataSubmission.period}). Raw data may be in DHIS2 with no id list, so it cannot be deleted through the app or resumed. Clean up with delete_file_by_uploadId.ts + amc_delete_data_for_period_ou.ts before retrying.`;
+            const reason = `Import reported ${importSummary.status} but no eventListFileId was saved on upload ${fileMetaData.fileUploadId} (orgUnit ${fileMetaData.batchMetaData.orgUnitCode}, period ${fileMetaData.batchMetaData.dataSubmission.period}). Raw data may be in DHIS2 with no id list, so it cannot be deleted through the app or resumed. Do not delete the upload yet: run amc_delete_data_for_period_ou.ts (dry run) for this country and year, delete what it lists (--execute), then delete_file_by_uploadId.ts, then retry.`;
             log(`${reason} (${formatDuration(Date.now() - startTime)})`, LogLevel.ERROR);
             recordOutcome("NEEDS_REVIEW", fileMetaData.fileName, outcomeDetail(fileMetaData, startTime, reason));
             return;
@@ -1251,6 +1254,7 @@ async function uploadDataValuesAndFile(fileMetaData: FileMetaData): Promise<void
         await retryWithBackoff(() =>
             setUploadStatusUseCase.execute({ id: fileMetaData.fileUploadId, status: "IMPORTED" }).toPromise()
         );
+        importStarted = false;
 
         // 4 + 5. Calculate consumption, then complete the submission.
         currentPhase = "CALCULATION";
@@ -1260,7 +1264,23 @@ async function uploadDataValuesAndFile(fileMetaData: FileMetaData): Promise<void
             error instanceof Error ? error.message : String(error)
         } `;
         log(`${errorMessage}(${formatDuration(Date.now() - startTime)})`, LogLevel.ERROR);
-        recordOutcome("FAILED", fileMetaData.fileName, outcomeDetail(fileMetaData, startTime, errorMessage));
+        // After the import started a person decides: nothing is deleted or retried here (see classifyImportFailure).
+        const listSaved = importStarted
+            ? await glassUploadsRepository
+                  .getById(fileMetaData.fileUploadId)
+                  .toPromise()
+                  .then(
+                      saved => !!(saved?.eventListFileId || saved?.calculatedEventListFileId),
+                      () => undefined
+                  )
+            : false;
+        const failure = classifyImportFailure({
+            importStarted,
+            listSaved,
+            errorMessage,
+            uploadId: fileMetaData.fileUploadId,
+        });
+        recordOutcome(failure.outcome, fileMetaData.fileName, outcomeDetail(fileMetaData, startTime, failure.reason));
     } finally {
         batch_semaphore.release();
     }

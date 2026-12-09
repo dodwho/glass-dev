@@ -240,29 +240,27 @@ export class ImportBLTemplateEventProgram {
                                                 e.event = generatedId;
                                                 return e;
                                             });
-                                            return this.dhis2EventsDefaultRepository
-                                                .import({ events: eventsWithId ?? [] }, action, {
-                                                    skipRuleEngine: programId === EGASP_PROGRAM_ID,
-                                                })
-                                                .flatMap(result => {
-                                                    return mapToImportSummary(
-                                                        result,
-                                                        "event",
-                                                        this.metadataRepository,
-                                                        {
-                                                            nonBlockingErrors: validatedEventResults.nonBlockingErrors,
-                                                            eventIdLineNoMap,
-                                                        }
-                                                    ).flatMap(summary => {
-                                                        return uploadIdListFileAndSaveWithUploadId(
-                                                            uploadId,
-                                                            summary,
-                                                            moduleName,
-                                                            this.glassDocumentsRepository,
-                                                            this.glassUploadsRepository
-                                                        );
-                                                    });
-                                                });
+                                            // As in import(): the id list is saved and linked to the upload before the
+                                            // events are posted, so a failed save posts nothing and a failed or unknown
+                                            // post leaves the list that refuses a second import of the same upload.
+                                            return saveIdListBeforeImport({
+                                                uploadId,
+                                                recordIds: eventIdLineNoMap.map(({ id }) => id),
+                                                moduleName,
+                                                glassDocumentsRepository: this.glassDocumentsRepository,
+                                                glassUploadsRepository: this.glassUploadsRepository,
+                                                postRecords: () =>
+                                                    this.dhis2EventsDefaultRepository.import(
+                                                        { events: eventsWithId ?? [] },
+                                                        action,
+                                                        { skipRuleEngine: programId === EGASP_PROGRAM_ID }
+                                                    ),
+                                                summarise: result =>
+                                                    mapToImportSummary(result, "event", this.metadataRepository, {
+                                                        nonBlockingErrors: validatedEventResults.nonBlockingErrors,
+                                                        eventIdLineNoMap,
+                                                    }).map(({ importSummary }) => importSummary),
+                                            });
                                         }
                                     });
                                 } //action === "DELETE"
@@ -456,29 +454,6 @@ export class ImportBLTemplateEventProgram {
         });
     }
 }
-
-// Saves the ids of the imported events or tracked entities on the given upload, so they can be found and deleted.
-export const uploadIdListFileAndSaveWithUploadId = (
-    uploadId: Maybe<Id>,
-    summary: ImportSummaryWithEventIdList,
-    moduleName: string,
-    glassDocumentsRepository: GlassDocumentsRepository,
-    glassUploadsRepository: GlassUploadsRepository
-): FutureData<ImportSummary> => {
-    if (summary.eventIdList.length > 0 && uploadId) {
-        const eventListBlob = new Blob([JSON.stringify(summary.eventIdList)], {
-            type: "text/plain",
-        });
-        const eventIdListFile = new File([eventListBlob], `${uploadId}_eventIdsFile`);
-        return glassDocumentsRepository.save(eventIdListFile, moduleName).flatMap(fileId => {
-            return glassUploadsRepository.setEventListFileId(uploadId, fileId).flatMap(() => {
-                return Future.success(summary.importSummary);
-            });
-        });
-    } else {
-        return Future.success(summary.importSummary);
-    }
-};
 
 // E5000: "<object> cannot be persisted because <referenced object> cannot be persisted". It only repeats a
 // failure already reported for the referenced object, and each one has a unique message, so they would

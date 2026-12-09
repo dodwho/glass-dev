@@ -21,6 +21,7 @@ import { getGlassDataSubmissionRepository } from "../data/repositories/GlassData
 import { GlassUploadsProgramRepository } from "../data/repositories/GlassUploadsProgramRepository";
 import { getD2APiFromInstance } from "../utils/d2-api";
 import { getUploadsFormDataBuilder } from "../utils/getUploadsFormDataBuilder";
+import { deleteUploadsIfResolved } from "./utils/operatorUploadDeleteGuard";
 dotenv.config();
 
 let instance: Instance;
@@ -98,13 +99,25 @@ function main() {
             //1: Get the directory
 
             try {
-                await recordDeletionRequest(glassUploadsRepository, {
-                    uploadId: uploadId,
-                    tokenOwner: tokenOwner,
-                    reason: args.reason,
+                const outcome = await deleteUploadsIfResolved({
+                    uploadIds: [uploadId],
+                    getUpload: id => glassUploadsRepository.getById(id).toPromise(),
+                    deleteOne: async id => {
+                        await recordDeletionRequest(glassUploadsRepository, {
+                            uploadId: id,
+                            tokenOwner: tokenOwner,
+                            reason: args.reason,
+                        });
+                        return deleteDocumentInfoByUploadIdUseCase.execute(id).toPromise();
+                    },
                 });
-                const { statusWarning } = await deleteDocumentInfoByUploadIdUseCase.execute(uploadId).toPromise();
+                if ("refusal" in outcome) {
+                    console.error(outcome.refusal);
+                    process.exitCode = 2;
+                    return;
+                }
                 console.log("deleted the upload and its documents, uploadId: " + uploadId);
+                const statusWarning = outcome.results[0]?.statusWarning;
                 if (statusWarning) console.error(`STATUS NOT RESET - ${statusWarning}`);
             } catch (error) {
                 console.error(`Error thrown while trying to delete Document: ${error}`);

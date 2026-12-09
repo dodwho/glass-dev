@@ -1,10 +1,6 @@
 import _ from "lodash";
 import { ImportStrategy } from "../../../entities/data-entry/DataValuesSaveSummary";
-import {
-    ConsistencyError,
-    ImportSummary,
-    ImportSummaryWithEventIdList,
-} from "../../../entities/data-entry/ImportSummary";
+import { ConsistencyError, ImportSummary } from "../../../entities/data-entry/ImportSummary";
 import { Future, FutureData } from "../../../entities/Future";
 import { ExcelRepository } from "../../../repositories/ExcelRepository";
 import * as templates from "../../../entities/data-entry/program-templates";
@@ -170,32 +166,27 @@ export class ImportAMCProductLevelData {
                                             return Future.success(errorSummary);
                                         }
                                         console.log("TEIs and Events validated, proceeding to import...");
-                                        return this.trackerRepository
-                                            .import(
-                                                {
-                                                    trackedEntities:
-                                                        validationResults.teis && validationResults.teis.length > 0
-                                                            ? validationResults.teis
-                                                            : [],
-                                                },
-                                                { action, async: true }
-                                            )
-                                            .flatMap(response => {
-                                                return mapToImportSummary(
-                                                    response,
-                                                    "trackedEntity",
-                                                    this.metadataRepository,
-                                                    {
-                                                        nonBlockingErrors: validationResults.nonBlockingErrors,
-                                                    }
-                                                ).flatMap(summary => {
-                                                    return this.uploadTeiIdListFileAndSaveWithUpLoadId(
-                                                        uploadId,
-                                                        summary,
-                                                        moduleName
-                                                    );
-                                                });
-                                            });
+                                        // The id list is saved and linked to the upload before the products are posted
+                                        // (saveIdListBeforeImport): if that fails nothing is posted, and if the post
+                                        // fails or its outcome is unknown the upload keeps its list, so a retry is
+                                        // refused instead of importing the products twice.
+                                        const trackedEntities = withGeneratedIds(validationResults.teis ?? []);
+                                        return saveIdListBeforeImport({
+                                            uploadId,
+                                            recordIds: trackedEntities.map(({ trackedEntity }) => trackedEntity),
+                                            moduleName,
+                                            glassDocumentsRepository: this.glassDocumentsRepository,
+                                            glassUploadsRepository: this.glassUploadsRepository,
+                                            postRecords: () =>
+                                                this.trackerRepository.import(
+                                                    { trackedEntities },
+                                                    { action, async: true }
+                                                ),
+                                            summarise: response =>
+                                                mapToImportSummary(response, "trackedEntity", this.metadataRepository, {
+                                                    nonBlockingErrors: validationResults.nonBlockingErrors,
+                                                }).map(({ importSummary }) => importSummary),
+                                        });
                                     });
                                 });
                             } else {
@@ -554,29 +545,6 @@ export class ImportAMCProductLevelData {
             return Future.success(consolidatedValidationResults);
         });
     }
-
-    private uploadTeiIdListFileAndSaveWithUpLoadId = (
-        uploadId: Maybe<Id>,
-        summary: ImportSummaryWithEventIdList,
-        moduleName: string
-    ): FutureData<ImportSummary> => {
-        if (summary.eventIdList.length > 0 && uploadId) {
-            //Events were imported successfully, so create and uplaod a file with tei ids
-            // and associate it with the upload datastore object
-            const teisListBlob = new Blob([JSON.stringify(summary.eventIdList)], {
-                type: "text/plain",
-            });
-            const teiIdListFile = new File([teisListBlob], `${uploadId}_eventIdsFile`);
-            console.log("Uploading TEI ID list file for upload ID:", uploadId);
-            return this.glassDocumentsRepository.save(teiIdListFile, moduleName).flatMap(fileId => {
-                return this.glassUploadsRepository.setEventListFileId(uploadId, fileId).flatMap(() => {
-                    return Future.success(summary.importSummary);
-                });
-            });
-        } else {
-            return Future.success(summary.importSummary);
-        }
-    };
 }
 
 /** Gives each product (tracked entity), its enrolment and its events an id, so they exist before DHIS2 is called. */

@@ -61,6 +61,8 @@ function setup(
         existingProductIds?: string[];
         importResult?: FutureData<TrackerImportResult>;
         saveIdListError?: string;
+        linkIdListError?: string;
+        linkFailsOnce?: boolean;
         storedRecord?: object;
     } = {}
 ) {
@@ -81,6 +83,10 @@ function setup(
     const loadTemplate = vi.fn((_buffer: ArrayBuffer, _programId: string) => Future.success("template"));
     const deleteCalculated = vi.fn((_ids: string[]) => Future.success(substanceDeleteResult("OK", 2)));
     const calls: string[] = [];
+    // Set when the list is linked to the upload, so a second call sees the upload as the record would show it.
+    let linkedListId: string | undefined;
+    let saveAttemptCount = 0;
+    let linkAttempts = 0;
     const saveIdList = vi.fn((_file: File, _moduleName: string) => {
         calls.push("save id list");
         return Future.success("idListDoc");
@@ -106,13 +112,19 @@ function setup(
         } as unknown as TrackerRepository,
         {
             download: () => Future.success(new Blob([JSON.stringify(["calc-1", "calc-2"])])),
-            save: (file: File, moduleName: string) =>
-                options.saveIdListError ? Future.error(options.saveIdListError) : saveIdList(file, moduleName),
+            save: (file: File, moduleName: string) => {
+                saveAttemptCount += 1;
+                return options.saveIdListError ? Future.error(options.saveIdListError) : saveIdList(file, moduleName);
+            },
         } as unknown as GlassDocumentsRepository,
         {
-            getById: (id: string) => Future.success(options.storedRecord ?? { id }),
-            setEventListFileId: () => {
+            getById: (id: string) => Future.success(options.storedRecord ?? { id, eventListFileId: linkedListId }),
+            setEventListFileId: (_id: string, fileId: string) => {
                 calls.push("link id list to upload");
+                linkAttempts += 1;
+                if (options.linkIdListError && (!options.linkFailsOnce || linkAttempts === 1))
+                    return Future.error(options.linkIdListError);
+                linkedListId = fileId;
                 return Future.success(undefined);
             },
         } as unknown as GlassUploadsRepository,
@@ -157,7 +169,18 @@ function setup(
                 []
             )
             .runAsync();
-    return { run, runInBrowser, loadTemplate, deleteCalculated, checkedDelete, trackerImport, saveIdList, calls };
+    const saveAttempts = () => saveAttemptCount;
+    return {
+        run,
+        runInBrowser,
+        loadTemplate,
+        deleteCalculated,
+        checkedDelete,
+        trackerImport,
+        saveIdList,
+        saveAttempts,
+        calls,
+    };
 }
 
 /** The upload record as stored: its own list pointers, which may differ from what the caller passes. */
@@ -299,7 +322,7 @@ describe("ImportAMCProductLevelData.importAMCProductFileAsBuffer", () => {
         rules.mockRestore();
     });
 
-    it("sends the products to DHIS2 without the temporary ids the checks used", async () => {
+    it("sends the products to DHIS2 with new ids of their own, not the temporary ids the checks used", async () => {
         const product: TrackedEntityInstance = {
             program: { id: "program" },
             id: "P1",
@@ -335,26 +358,141 @@ describe("ImportAMCProductLevelData.importAMCProductFileAsBuffer", () => {
         const sent = (trackerImport.mock.calls[0] as unknown[] | undefined)?.[0] as {
             trackedEntities: TrackerTrackedEntity[];
         };
-        expect(
-            sent.trackedEntities.map(tei => [
-                tei.trackedEntity,
-                tei.enrollments?.map(e => [e.enrollment, e.events.map(ev => [ev.event, ev.trackedEntity])]),
-            ])
-        ).toEqual([
-            [
-                "",
-                [
-                    [
-                        "",
-                        [
-                            ["", ""],
-                            ["", ""],
-                        ],
-                    ],
-                ],
-            ],
-        ]);
+        // The checks' temporary ids (the file line, "0", "1") are gone: every id is a generated DHIS2 id, so the list
+        // saved before the post names exactly the records posted.
+        const tei = sent.trackedEntities[0] as TrackerTrackedEntity;
+        const enrollment = tei.enrollments?.[0] as TrackerEnrollment;
+        const ids = [tei.trackedEntity, enrollment.enrollment, ...enrollment.events.map(ev => ev.event)];
+        expect(sent.trackedEntities).toHaveLength(1);
+        expect(enrollment.events).toHaveLength(2);
+        expect(ids.every(id => /^[A-Za-z][A-Za-z0-9]{10}$/.test(id))).toBe(true);
+        expect(new Set(ids).size).toBe(ids.length);
+        expect(enrollment.events.every(ev => ev.trackedEntity === tei.trackedEntity)).toBe(true);
         rules.mockRestore();
+    });
+
+    describe("operator script import: the id list is saved before the products (companion to the sharing change)", () => {
+        const passRules = () =>
+            vi
+                .spyOn(ProgramRuleValidationForBLEventProgram.prototype, "getValidatedTeisAndEvents")
+                .mockImplementation((_programId, _events, teis) =>
+                    Future.success({ teis, blockingErrors: [], nonBlockingErrors: [] })
+                );
+        afterEach(() => vi.restoreAllMocks());
+
+        it("saves the list of product ids, links it, and only then sends those same products", async () => {
+            passRules();
+            const { run, trackerImport, saveIdList, calls } = setup({ dataPackage: productDataPackage() });
+
+            const { error } = await run("CREATE_AND_UPDATE");
+
+            expect(error).toBeUndefined();
+            expect(calls).toEqual(["save id list", "link id list to upload", "import data"]);
+            const sent = (trackerImport.mock.calls[0] as unknown[])[0] as { trackedEntities: TrackerTrackedEntity[] };
+            const [file, moduleName] = saveIdList.mock.calls[0] as [File, string];
+            expect(moduleName).toBe("AMC");
+            expect(JSON.parse(await file.text())).toEqual(sent.trackedEntities.map(tei => tei.trackedEntity));
+        });
+
+        // A document whose sharing is not confirmed, or whose group is missing, makes the repository's save fail.
+        it("sends no products when the id list cannot be saved, and does not retry the save", async () => {
+            passRules();
+            const { run, trackerImport, saveAttempts, checkedDelete, deleteCalculated } = setup({
+                dataPackage: productDataPackage(),
+                saveIdListError: "No sharing group is configured for module AMC",
+            });
+
+            const { data, error } = await run("CREATE_AND_UPDATE");
+
+            expect(data).toBeUndefined();
+            expect(error).toContain("could not be saved");
+            expect(error).toContain("No sharing group");
+            expect(trackerImport).not.toHaveBeenCalled();
+            expect(saveAttempts()).toBe(1);
+            expect(checkedDelete).not.toHaveBeenCalled();
+            expect(deleteCalculated).not.toHaveBeenCalled();
+        });
+
+        it("sends no products when the list was saved but could not be linked to the upload", async () => {
+            passRules();
+            const { run, trackerImport, calls } = setup({
+                dataPackage: productDataPackage(),
+                linkIdListError: "upload record not writable",
+            });
+
+            const { data, error } = await run("CREATE_AND_UPDATE");
+
+            expect(data).toBeUndefined();
+            expect(error).toContain("could not be saved");
+            expect(trackerImport).not.toHaveBeenCalled();
+            expect(calls).toEqual(["save id list", "link id list to upload"]);
+        });
+
+        it("after a failed list link, a second call on the same upload saves a list and sends the products once", async () => {
+            passRules();
+            const { run, trackerImport, calls } = setup({
+                dataPackage: productDataPackage(),
+                linkIdListError: "upload record not writable",
+                linkFailsOnce: true,
+            });
+
+            const first = await run("CREATE_AND_UPDATE");
+            expect(first.error).toContain("could not be saved");
+            expect(trackerImport).not.toHaveBeenCalled();
+
+            const second = await run("CREATE_AND_UPDATE");
+
+            expect(second.error).toBeUndefined();
+            expect(trackerImport).toHaveBeenCalledTimes(1);
+            expect(calls.filter(call => call === "import data")).toHaveLength(1);
+            expect(calls.filter(call => call === "link id list to upload")).toHaveLength(2);
+        });
+
+        it("reports an unknown outcome, keeps the list and deletes nothing when the post fails or times out", async () => {
+            passRules();
+            const { run, calls, checkedDelete, deleteCalculated } = setup({
+                dataPackage: productDataPackage(),
+                importResult: Future.error("timeout while waiting for the job"),
+            });
+
+            const { data, error } = await run("CREATE_AND_UPDATE");
+
+            expect(data).toBeUndefined();
+            expect(error).toContain("could not confirm whether this import finished");
+            expect(calls).toEqual(["save id list", "link id list to upload", "import data"]);
+            expect(checkedDelete).not.toHaveBeenCalled();
+            expect(deleteCalculated).not.toHaveBeenCalled();
+        });
+
+        it("does not post a second time for the same upload after a failed or unknown post", async () => {
+            passRules();
+            const { run, trackerImport, calls } = setup({
+                dataPackage: productDataPackage(),
+                importResult: Future.error("network error"),
+            });
+
+            await run("CREATE_AND_UPDATE");
+            const second = await run("CREATE_AND_UPDATE");
+
+            expect(second.data).toBeUndefined();
+            expect(second.error).toContain("already started");
+            expect(trackerImport).toHaveBeenCalledTimes(1);
+            expect(calls.filter(call => call === "save id list")).toHaveLength(1);
+        });
+
+        it("refuses an upload that already has a list, sending nothing and saving no second list", async () => {
+            passRules();
+            const { run, trackerImport, saveIdList } = setup({
+                dataPackage: productDataPackage(),
+                storedRecord: { id: "upload0001", eventListFileId: "list-of-an-earlier-attempt" },
+            });
+
+            const { error } = await run("CREATE_AND_UPDATE");
+
+            expect(error).toContain("already started");
+            expect(trackerImport).not.toHaveBeenCalled();
+            expect(saveIdList).not.toHaveBeenCalled();
+        });
     });
 
     describe("browser import: the id list is saved before the products (B-15)", () => {

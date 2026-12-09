@@ -17,17 +17,16 @@ import { ImportBLTemplateEventProgram } from "../domain/usecases/data-entry/Impo
 import { Dhis2EventsDefaultRepository } from "../data/repositories/Dhis2EventsDefaultRepository";
 import { getPreprodInstance } from "./utils/preprodInstance";
 import { ErrorSummary, mask, summarise } from "./utils/egaspReplaySummary";
+import { createReplayRecordStubs } from "./utils/replayRecordStubs";
 import { EGASP_PROGRAM_ID } from "../domain/entities/GlassMetadataReferences";
 import { Future } from "../domain/entities/Future";
 import { ImportStrategy } from "../domain/entities/data-entry/ImportSummary";
 import { EventsRepository } from "../domain/repositories/EventsRepository";
-import { GlassDocumentsRepository } from "../domain/repositories/GlassDocumentsRepository";
-import { GlassUploadsRepository } from "../domain/repositories/GlassUploadsRepository";
 import { TrackerEventsPostRequest } from "../domain/entities/TrackedEntityInstance";
 
 // Replays saved EGASP upload files through the GLASS upload path (read, checks, values against metadata, country,
 // period and in-file duplicate checks) and writes one verdict per file. Nothing is posted: the event import is a stub
-// that only counts the events, and the document/upload repositories throw if anything tries to save.
+// that only counts the events, and the document/upload stand-ins keep nothing (replayRecordStubs.ts).
 // Reads only (GET) from the instance in .env: program metadata, countries, clinics. The duplicate check against
 // events already stored is skipped (it would flag every file that was later imported) unless --with-duplicate-check.
 // The files hold patient data: keep them, and the output, outside the repo. Error messages are written with runs of
@@ -105,23 +104,16 @@ async function main() {
             });
         },
     } as unknown as EventsRepository;
-    // Plain replay: any save is a bug. Validate mode: the server may list event ids of the validated rows, so saves
-    // are accepted and dropped.
-    const noSave = new Proxy(
-        {},
-        {
-            get: (_target, name) => () => {
-                if (validateOnPreprod) return Future.success(undefined);
-                throw new Error(`replay: unexpected save call ${String(name)}`);
-            },
-        }
-    );
+    // The import saves its id list before posting (saveIdListBeforeImport), so the replay needs stand-ins that
+    // answer like an upload without a list and keep nothing: no document or upload record is ever written. Any other
+    // call is a bug.
+    const { documentsStub, uploadsStub } = createReplayRecordStubs();
 
     const useCase = new ImportBLTemplateEventProgram(
         new ExcelPopulateDefaultRepository(),
         new InstanceDefaultRepository(instance, dataStoreClient),
-        noSave as GlassDocumentsRepository,
-        noSave as GlassUploadsRepository,
+        documentsStub,
+        uploadsStub,
         eventsStub,
         new MetadataDefaultRepository(undefined, api),
         new ProgramRulesMetadataDefaultRepository(instance),

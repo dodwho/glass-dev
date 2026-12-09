@@ -21,6 +21,7 @@ import { getGlassDataSubmissionRepository } from "../data/repositories/GlassData
 import { GlassUploadsProgramRepository } from "../data/repositories/GlassUploadsProgramRepository";
 import { getUploadsFormDataBuilder } from "../utils/getUploadsFormDataBuilder";
 import { getD2APiFromInstance } from "../utils/d2-api";
+import { deleteUploadsIfResolved } from "./utils/operatorUploadDeleteGuard";
 dotenv.config();
 
 let instance: Instance;
@@ -106,13 +107,25 @@ function main() {
                 const uploads = await glassUploadsRepository
                     .getUploadsByDataSubmission(args.dataSubmissionId)
                     .toPromise();
-                for (const upload of uploads) {
-                    await recordDeletionRequest(glassUploadsRepository, {
-                        uploadId: upload.id,
-                        tokenOwner: tokenOwner,
-                        reason: args.reason,
-                    });
-                    const { statusWarning } = await deleteDocumentInfoByUploadIdUseCase.execute(upload.id).toPromise();
+                // Every upload is checked before any is deleted: one with an unresolved id list stops the whole run.
+                const outcome = await deleteUploadsIfResolved({
+                    uploadIds: uploads.map(upload => upload.id),
+                    getUpload: id => glassUploadsRepository.getById(id).toPromise(),
+                    deleteOne: async id => {
+                        await recordDeletionRequest(glassUploadsRepository, {
+                            uploadId: id,
+                            tokenOwner: tokenOwner,
+                            reason: args.reason,
+                        });
+                        return deleteDocumentInfoByUploadIdUseCase.execute(id).toPromise();
+                    },
+                });
+                if ("refusal" in outcome) {
+                    console.error(outcome.refusal);
+                    process.exitCode = 2;
+                    return;
+                }
+                for (const { statusWarning } of outcome.results) {
                     if (statusWarning) console.error(`STATUS NOT RESET - ${statusWarning}`);
                 }
             } catch (error) {

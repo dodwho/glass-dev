@@ -23,6 +23,7 @@ import { InstanceDefaultRepository } from "../data/repositories/InstanceDefaultR
 import { GlassUploadsProgramRepository } from "../data/repositories/GlassUploadsProgramRepository";
 import { getD2APiFromInstance } from "../utils/d2-api";
 import { getUploadsFormDataBuilder } from "../utils/getUploadsFormDataBuilder";
+import { getUnresolvedUploadRefusal } from "./utils/operatorUploadDeleteGuard";
 dotenv.config();
 
 console.log("Base URL:", process.env.REACT_APP_DHIS2_BASE_URL);
@@ -197,6 +198,15 @@ function main() {
                 );
 
                 if (targets.length === 0) return;
+
+                // Any module id is accepted, so an AMC/EGASP/Individual/Fungal upload with an unresolved id list can be
+                // here: refuse the whole run (also a dry run) before anything is listed as deletable or written.
+                const refusals = targets.flatMap(upload => getUnresolvedUploadRefusal(upload) ?? []);
+                if (refusals.length > 0) {
+                    refusals.forEach(refusal => console.error(refusal));
+                    process.exitCode = 2;
+                    return;
+                }
 
                 if (args.dryRun) {
                     targets.forEach(upload =>
