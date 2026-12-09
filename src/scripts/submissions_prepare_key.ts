@@ -31,9 +31,9 @@ SAFETY
   you must also type a phrase at a terminal.
 - A POST happens only for a key stored nowhere (NEW), once. An answer that is lost is settled by reading the exact id
   back (3 reads at most); it is never posted again, so an uncertain result ends as COULD_NOT_VERIFY: run the dry run later.
-- A key that exists is left alone. A key only in the DataStore copy stops with LEGACY_MIGRATE_REQUIRED: use
-  yarn migrate-submissions-to-program for it. A deleted derived id (E1114) stops: there is no replacement id and no
-  option to make one.
+- A key that exists is left alone. A key only in the DataStore copy stops with LEGACY_MIGRATE_REQUIRED: nothing
+  is created, because a new id would orphan its uploads; the key is handled by hand (no tool). A deleted derived id
+  (E1114) stops: there is no replacement id and no option to make one.
 - The period must be one the module's History page shows on --as-of (default: today). EAR has no History: refused.
 - BULK: --from <readiness.json> prepares ONLY the keys that file lists as candidates (dry run by default; --execute needs
   --expected-count from the dry run, --legacy-frozen, a readiness result with legacy-only = 0, and on PROD one typed

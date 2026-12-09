@@ -207,7 +207,7 @@ export async function runPrepareBulk(run: PrepareBulkRun): Promise<PrepareBulkRe
     // Gate step 4, the part code can check: the readiness run this batch comes from saw no legacy-only key.
     if (operator.mode === "execute" && report.criteria?.c3LegacyOnly?.length !== 0)
         throw new OperatorGuardError(
-            "The readiness result does not show legacy-only = 0 (gate step 4): migrate those keys and run the readiness reader again."
+            "The readiness result does not show legacy-only = 0 (gate step 4): those keys are handled by hand (no tool), then run the readiness reader again."
         );
     if (candidates.length === 0) {
         log(`No ${run.scope} candidates in the readiness result. Nothing to do.`);

@@ -202,8 +202,8 @@ export function describeClassification(classification: KeyClassification, reques
         case "LEGACY_MIGRATE_REQUIRED":
             return (
                 `LEGACY_MIGRATE_REQUIRED: ${key} exists only in the DataStore as ${classification.ids.join(", ")} ` +
-                `(${classification.historyLength} status change(s)). Run yarn migrate-submissions-to-program for it; ` +
-                `creating it here would give it a new id and orphan its uploads.`
+                `(${classification.historyLength} status change(s)). Nothing is created here: a new id would orphan its uploads. ` +
+                `This key is handled by hand (no tool).`
             );
         case "BURNED_ID":
             return `BURNED_ID: the id ${classification.id} derived from ${key} was deleted earlier and cannot be used again (E1114). No replacement id is made.`;

@@ -207,7 +207,8 @@ describe("submissions-prepare-key: stops that must not create", () => {
         expect(dataStore.writes()).toBe(0);
         const text = log.mock.calls.map(call => call[0]).join("\n");
         expect(text).toContain("legacyDs001");
-        expect(text).toContain("migrate-submissions-to-program");
+        expect(text).toMatch(/by hand/);
+        expect(text).not.toMatch(/migrate-submissions-to-program/);
     });
 
     it("G: a key in the program wins over a legacy copy: EXISTS", async () => {
