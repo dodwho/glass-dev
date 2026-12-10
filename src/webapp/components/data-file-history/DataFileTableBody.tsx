@@ -1,4 +1,6 @@
 import i18n from "@eyeseetea/d2-ui-components/locales";
+import { UploadStatusChip } from "../status-chip/UploadStatusChip";
+import { toneOfStoredStatus } from "../status-chip/uploadStatusTone";
 import { useSnackbar } from "@eyeseetea/d2-ui-components";
 import React from "react";
 import { Button, TableBody, TableCell, TableRow } from "@material-ui/core";
@@ -61,7 +63,11 @@ export const DataFileTableBody: React.FC<DataFileTableBodyProps> = ({ rows }) =>
                                     {row.specimens.join(", ")}
                                 </TableCell>
                             )}
-                            <TableCell>{row.status}</TableCell>
+                            <TableCell>
+                                <UploadStatusChip tone={toneOfStoredStatus(row.status, currentModuleAccess.moduleName)}>
+                                    {row.status}
+                                </UploadStatusChip>
+                            </TableCell>
                             <TableCell>{dayjs(row.uploadDate).format("YYYY-MM-DD HH:mm:ss")}</TableCell>
                             <TableCell>{row.uploadedBy ?? i18n.t("Not recorded")}</TableCell>
                             <TableCell>{row.fileName}</TableCell>

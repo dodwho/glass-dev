@@ -46,6 +46,8 @@ import { GlassUploads, secondaryUploadMayHoldValues } from "../../../domain/enti
 import { GlassAsyncUpload } from "../../../domain/entities/GlassAsyncUploads";
 import { UploadDeleted } from "../../../domain/usecases/DeleteDocumentInfoByUploadIdUseCase";
 import { GlassAsyncDeletionStatus } from "../../../domain/entities/GlassAsyncDeletions";
+import { UploadStatusChip } from "../status-chip/UploadStatusChip";
+import { toneOfDisplayState } from "../status-chip/uploadStatusTone";
 import { getUploadDisplayState, getUploadStatusNotice, getUploadStatusText } from "./uploadStatusDisplay";
 import { deleteAmrPairSampleFirst } from "../../../domain/usecases/data-entry/amr/deleteAmrPairSampleFirst";
 import { sampleDeleteRefusalKind } from "../../../domain/usecases/data-entry/amr/preflightSampleDelete";
@@ -822,7 +824,12 @@ export const UploadsTableBody: React.FC<UploadsTableBodyProps> = ({
                                 <TableCell style={{ opacity: 0.5 }}>{row.batchId}</TableCell>
                             )}
                             <TableCell>
-                                <span title={getStatusText(row).description}>{getStatusText(row).label}</span>
+                                <UploadStatusChip
+                                    tone={toneOfDisplayState(getDisplayState(row))}
+                                    title={getStatusText(row).description}
+                                >
+                                    {getStatusText(row).label}
+                                </UploadStatusChip>
                             </TableCell>
                             <TableCell style={{ opacity: 0.5 }}>
                                 {hasCurrentUserCaptureAccess ? (
