@@ -130,7 +130,7 @@ describe("deleting the last completed upload in DataStore mode (the real legacy 
         const useCase = new DeleteDocumentInfoByUploadIdUseCase(
             { delete: () => Future.success("documentId"), deleteDocumentApi: () => Future.success(undefined) } as never,
             {
-                getById: () => Future.success(deleted),
+                getByIdIncludingDeleted: () => Future.success(deleted),
                 delete: deleteUpload,
                 getUploadsByModuleOUPeriod: () => Future.success([deleted]),
             } as never,

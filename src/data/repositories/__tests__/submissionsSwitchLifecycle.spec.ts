@@ -306,7 +306,7 @@ describe.each(STORES)("submissions with the switch on %s", store => {
                 fileId: "file1",
             } as GlassUploads;
             const uploadsRepository = {
-                getById: () => Future.success(upload),
+                getByIdIncludingDeleted: () => Future.success(upload),
                 delete: () => Future.success({ fileId: "file1" }),
                 getUploadsByModuleOUPeriod: () => Future.success([upload]),
             } as unknown as GlassUploadsRepository;

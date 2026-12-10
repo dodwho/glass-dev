@@ -23,6 +23,11 @@ type PartialSaveFileResourceResponse = {
 
 type UserGroupAccess = { id: Id; name: string; access: string };
 
+/** The document is already gone (an earlier delete reached the server). The error text is all the request keeps of the answer. */
+export function isDocumentAlreadyDeleted(message: string): boolean {
+    return /\b404\b|not found|could not be found/i.test(message);
+}
+
 export class GlassDocumentsDefaultRepository implements GlassDocumentsRepository {
     private api: D2Api;
     private downloadApi: D2Api;
@@ -140,10 +145,14 @@ export class GlassDocumentsDefaultRepository implements GlassDocumentsRepository
         }
     }
     deleteDocumentApi(id: string): FutureData<void> {
-        return apiToFuture(this.api.files.delete(id)).flatMap(response => {
-            if (response.httpStatus === "OK") return Future.success(undefined);
-            else return Future.error("Error when deleting document");
-        });
+        return apiToFuture(this.api.files.delete(id))
+            .flatMap((response): FutureData<void> => {
+                if (response.httpStatus === "OK") return Future.success(undefined);
+                else return Future.error("Error when deleting document");
+            })
+            .flatMapError(error =>
+                isDocumentAlreadyDeleted(String(error)) ? Future.success<void, string>(undefined) : Future.error(error)
+            );
     }
 
     private shareDocument(id: Id, userGroupAccesses: UserGroupAccess[]): FutureData<string> {

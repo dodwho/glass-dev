@@ -51,7 +51,8 @@ function setup(options: {
             : Future.success<void, string>(undefined)
     );
     const uploadsRepository = {
-        getById: () => (options.getByIdFails ? Future.error("not found") : Future.success(options.deleted)),
+        getByIdIncludingDeleted: () =>
+            options.getByIdFails ? Future.error("not found") : Future.success(options.deleted),
         delete: deleteUpload,
         getUploadsByModuleOUPeriod: () =>
             options.readFails === "uploads"
@@ -234,5 +235,57 @@ describe("DeleteDocumentInfoByUploadIdUseCase: status after deleting the last co
         expect(deleteUpload).toHaveBeenCalledWith("u1");
         expect(changeStatus).not.toHaveBeenCalled();
         expect(data?.statusWarning).toContain("Upload u1 was deleted, but it could not be read first (not found)");
+    });
+});
+
+describe("DeleteDocumentInfoByUploadIdUseCase: retry after the record is deleted but a document delete failed", () => {
+    function retrySetup() {
+        const state = { recordDeleted: false, documentFailuresLeft: 1 };
+        const stored = {
+            ...upload("u1", "VALIDATED"),
+            fileId: "file-u1",
+            eventListFileId: "events-u1",
+            calculatedEventListFileId: undefined,
+        } as GlassUploads;
+        const ids = { fileId: "file-u1", eventListFileId: "events-u1", calculatedEventListFileId: undefined };
+        const deleteUpload = vi.fn(() => {
+            if (state.recordDeleted) return Future.error<string, typeof ids>("Upload not found");
+            state.recordDeleted = true;
+            return Future.success<typeof ids, string>(ids);
+        });
+        const deleteDocumentApi = vi.fn((_id: string) => {
+            if (state.documentFailuresLeft > 0) {
+                state.documentFailuresLeft -= 1;
+                return Future.error<string, void>("network down");
+            }
+            return Future.success<void, string>(undefined);
+        });
+        const uploadsRepository = {
+            // The app deletes by soft-deleting the event, so getById no longer finds it.
+            getById: () => (state.recordDeleted ? Future.error("Upload not found") : Future.success(stored)),
+            getByIdIncludingDeleted: () => Future.success({ ...stored, deleted: state.recordDeleted }),
+            delete: deleteUpload,
+        } as unknown as GlassUploadsRepository;
+        const useCase = new DeleteDocumentInfoByUploadIdUseCase(
+            { deleteDocumentApi } as unknown as GlassDocumentsRepository,
+            uploadsRepository,
+            {} as GlassDataSubmissionsRepository,
+            {} as GlassModuleRepository,
+            {} as InstanceRepository
+        );
+        return { run: () => useCase.execute("u1").runAsync(), deleteUpload, deleteDocumentApi };
+    }
+
+    it("the first run fails on the document, the second finishes the documents without deleting the record again", async () => {
+        const { run, deleteUpload, deleteDocumentApi } = retrySetup();
+
+        expect((await run()).error).toBe("network down");
+
+        const second = await run();
+
+        expect(second.error).toBeUndefined();
+        expect(deleteUpload).toHaveBeenCalledTimes(1);
+        expect(deleteDocumentApi).toHaveBeenCalledWith("file-u1");
+        expect(deleteDocumentApi).toHaveBeenCalledWith("events-u1");
     });
 });

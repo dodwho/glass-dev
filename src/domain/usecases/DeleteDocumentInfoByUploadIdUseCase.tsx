@@ -42,6 +42,8 @@ export function resetStatusWarning(upload: GlassUploads, error: string, sent: bo
     }
 }
 
+type FileIds = Pick<GlassUploads, "fileId" | "eventListFileId" | "calculatedEventListFileId">;
+
 type UploadRead = { upload: GlassUploads } | { readError: string };
 
 export class DeleteDocumentInfoByUploadIdUseCase implements UseCase {
@@ -54,13 +56,20 @@ export class DeleteDocumentInfoByUploadIdUseCase implements UseCase {
     ) {}
 
     public execute(uploadId: string): FutureData<UploadDeleted> {
-        // The upload is read first only for the status reset, so a failed read must not stop the delete; it is reported.
+        // The upload is read first for the status reset and to see whether its record is already deleted (a retry after
+        // a failed document delete). A failed read must not stop the delete; it is reported.
         return this.glassUploadsRepository
-            .getById(uploadId)
+            .getByIdIncludingDeleted(uploadId)
+            .flatMap(upload =>
+                upload ? Future.success(upload) : Future.error<string, GlassUploads>("Upload not found")
+            )
             .map((upload): UploadRead => ({ upload }))
             .flatMapError(error => Future.success<UploadRead, string>({ readError: String(error) }))
             .flatMap(read =>
-                this.deleteUploadAndDocuments(uploadId).flatMap(() =>
+                this.deleteUploadAndDocuments(
+                    uploadId,
+                    "upload" in read && read.upload.deleted ? read.upload : undefined
+                ).flatMap(() =>
                     "upload" in read
                         ? this.resetStatusAfterLastCompletedUpload(read.upload)
                         : Future.success<UploadDeleted, string>({
@@ -70,8 +79,12 @@ export class DeleteDocumentInfoByUploadIdUseCase implements UseCase {
             );
     }
 
-    private deleteUploadAndDocuments(uploadId: string): FutureData<void> {
-        return this.glassUploadsRepository.delete(uploadId).flatMap(uploadFileData => {
+    /** alreadyDeleted: the record was deleted by an earlier run that failed on a document, so only the documents are left. */
+    private deleteUploadAndDocuments(uploadId: string, alreadyDeleted: Maybe<GlassUploads>): FutureData<void> {
+        const deleteRecord = alreadyDeleted
+            ? Future.success<FileIds, string>(alreadyDeleted)
+            : this.glassUploadsRepository.delete(uploadId);
+        return deleteRecord.flatMap(uploadFileData => {
             return this.glassDocumentsRepository.deleteDocumentApi(uploadFileData.fileId).flatMap(_data => {
                 return Future.joinObj({
                     _eventListFileDeleted: uploadFileData.eventListFileId
