@@ -2,7 +2,7 @@ import { CancelableResponse } from "@eyeseetea/d2-api/repositories/CancelableRes
 import { Future, FutureData } from "../domain/entities/Future";
 import { noteDhis2Response } from "./jobActivity";
 
-export function apiToFuture<Data>(res: CancelableResponse<Data>): FutureData<Data> {
+export function apiToFuture<Data>(res: Pick<CancelableResponse<Data>, "getData" | "cancel">): FutureData<Data> {
     return Future.fromComputation((resolve, reject) => {
         res.getData()
             .then(data => {

@@ -23,9 +23,17 @@ type PartialSaveFileResourceResponse = {
 
 type UserGroupAccess = { id: Id; name: string; access: string };
 
-/** The document is already gone (an earlier delete reached the server). The error text is all the request keeps of the answer. */
-export function isDocumentAlreadyDeleted(message: string): boolean {
-    return /\b404\b|not found|could not be found/i.test(message);
+/**
+ * A delete answered with HTTP 404: the document is already gone, so the delete is done. Only the status counts, never the
+ * message text; every other failure (403, 500, a timeout with no response) is thrown again unchanged, so its message
+ * and retryability are what they were.
+ */
+export function treatNotFoundAsDeleted<T>(getData: () => Promise<T>): () => Promise<T | undefined> {
+    return () =>
+        getData().catch((error: unknown) => {
+            if ((error as { response?: { status?: unknown } } | undefined)?.response?.status === 404) return undefined;
+            throw error;
+        });
 }
 
 export class GlassDocumentsDefaultRepository implements GlassDocumentsRepository {
@@ -145,14 +153,13 @@ export class GlassDocumentsDefaultRepository implements GlassDocumentsRepository
         }
     }
     deleteDocumentApi(id: string): FutureData<void> {
-        return apiToFuture(this.api.files.delete(id))
-            .flatMap((response): FutureData<void> => {
-                if (response.httpStatus === "OK") return Future.success(undefined);
-                else return Future.error("Error when deleting document");
-            })
-            .flatMapError(error =>
-                isDocumentAlreadyDeleted(String(error)) ? Future.success<void, string>(undefined) : Future.error(error)
-            );
+        const request = this.api.files.delete(id);
+        const response = { cancel: request.cancel, getData: treatNotFoundAsDeleted(() => request.getData()) };
+        return apiToFuture(response).flatMap((result): FutureData<void> => {
+            // Undefined: the server said 404, the document is already gone.
+            if (!result || result.httpStatus === "OK") return Future.success(undefined);
+            else return Future.error("Error when deleting document");
+        });
     }
 
     private shareDocument(id: Id, userGroupAccesses: UserGroupAccess[]): FutureData<string> {
