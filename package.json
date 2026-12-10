@@ -92,9 +92,9 @@
         "vitest": "5.0.5"
     },
     "resolutions": {
-        "**/@eyeseetea/d2-api/axios": "1.20.0",
+        "**/@eyeseetea/d2-api/axios": "1.22.0",
         "**/@eyeseetea/d2-api/form-data": "4.0.6",
-        "**/@eyeseetea/d2-api/qs": "6.16.0",
+        "**/@eyeseetea/d2-api/qs": "6.16.2",
         "**/excel4node/uuid": "11.1.1",
         "**/isomorphic-fetch/node-fetch": "2.7.0",
         "**/react-linkify/linkify-it": "5.0.2",
@@ -104,7 +104,7 @@
         "**/styled-components/@babel/traverse": "7.29.10",
         "**/styled-jsx/loader-utils": "1.4.2",
         "@babel/runtime": "7.29.10",
-        "follow-redirects": "1.16.1",
+        "follow-redirects": "1.16.2",
         "handlebars": "4.7.10",
         "lodash": "4.18.1",
         "minimist": "1.2.8",
