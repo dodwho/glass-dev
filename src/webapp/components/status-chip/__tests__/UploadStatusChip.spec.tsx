@@ -14,8 +14,8 @@ const everyState: Record<UploadDisplayState, UploadStatusTone> = {
     IMPORT_NOT_CONFIRMED: "warning",
     IMPORTED_WITH_ERRORS: "negative",
     DELETE_FAILED: "negative",
-    DELETE_QUEUED: "neutral",
-    DELETING: "neutral",
+    DELETE_QUEUED: "info",
+    DELETING: "info",
     OTHER: "neutral",
 };
 

@@ -13,6 +13,8 @@ export function toneOfDisplayState(state: UploadDisplayState): UploadStatusTone 
         case "VALIDATED":
         case "WAITING":
         case "IMPORTING":
+        case "DELETE_QUEUED":
+        case "DELETING":
             return "info";
         case "IMPORTED":
         case "COMPLETED":
@@ -23,8 +25,6 @@ export function toneOfDisplayState(state: UploadDisplayState): UploadStatusTone 
         case "IMPORTED_WITH_ERRORS":
         case "DELETE_FAILED":
             return "negative";
-        case "DELETE_QUEUED":
-        case "DELETING":
         case "OTHER":
             return "neutral";
     }
