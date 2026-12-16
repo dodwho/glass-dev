@@ -1,3 +1,4 @@
+import { toDhis2Number } from "../../../domain/usecases/data-entry/amc/utils/toDhis2Number";
 import _ from "lodash";
 import { D2Api, D2Program, D2ProgramStageDataElement, SelectedPick } from "@eyeseetea/d2-api/2.41";
 import { Future, FutureData } from "../../../domain/entities/Future";
@@ -416,7 +417,7 @@ export class AMCSubstanceDataDefaultRepository implements AMCSubstanceDataReposi
 
                             return {
                                 dataElement: id,
-                                value: dataValue.toString(),
+                                value: typeof dataValue === "number" ? toDhis2Number(dataValue) : dataValue.toString(),
                             };
                         }
                     );
