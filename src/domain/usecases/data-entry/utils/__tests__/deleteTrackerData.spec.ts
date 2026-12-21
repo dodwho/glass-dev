@@ -18,6 +18,8 @@ class FakeDhis2 {
     unreachable = new Set<Id>();
     /** Ids whose request goes through but is answered with an error, as when a resend follows a lost answer. */
     answeredWithError = new Set<Id>();
+    /** Every request refused with E1100, nothing deleted (an account without F_TEI_CASCADE_DELETE, DEV 11 Dec 2026). */
+    refuseForAuthority = false;
 
     constructor(ids: Id[]) {
         this.existing = new Set(ids);
@@ -35,6 +37,7 @@ class FakeDhis2 {
             const timer = setTimeout(() => {
                 this.inFlight--;
                 if (ids.some(id => this.unreachable.has(id))) return reject("socket hang up");
+                if (this.refuseForAuthority) return resolve(authorityRefusal());
                 ids.forEach(id => this.existing.delete(id));
                 resolve(result(ids.some(id => this.answeredWithError.has(id)) ? "ERROR" : "OK"));
             }, 5);
@@ -61,6 +64,18 @@ function result(status: "OK" | "ERROR"): TrackerImportResult {
         },
         bundleReport: { typeReportMap: { EVENT: { objectReports: [] }, TRACKED_ENTITY: { objectReports: [] } } },
     };
+}
+
+function authorityRefusal(): TrackerImportResult {
+    const refused = result("ERROR");
+    refused.validationReport.errorReports = [
+        {
+            message: "User: `test_Ireland`, is lacking F_TEI_CASCADE_DELETE authority to delete TrackedEntity: `x`",
+            errorCode: "E1100",
+            uid: "",
+        },
+    ];
+    return refused;
 }
 
 function ids(count: number): Id[] {
@@ -130,6 +145,29 @@ describe("deleteTrackerData", () => {
                 { error: "Delete request failed: socket hang up", count: 1 },
             ],
         });
+    });
+
+    // FIR-1b of the 14 Dec recovery review: the advice "Delete the upload again to retry" could never work here.
+    it("an E1100 refusal keeps every record and says a retry will fail the same way, on every attempt", async () => {
+        const all = ids(150);
+        const dhis2 = new FakeDhis2(all);
+        dhis2.refuseForAuthority = true;
+
+        for (const attempt of [1, 2]) {
+            const deleted = await deleteTrackedEntities(
+                all,
+                TARGET,
+                dhis2.getExistingIds,
+                dhis2.asRepository()
+            ).toPromise();
+            const summary = getDeleteImportSummary(deleted);
+
+            expect({ attempt, remaining: deleted.remaining.length }).toEqual({ attempt, remaining: 150 });
+            expect(summary.status).toBe("ERROR");
+            expect(summary.blockingErrors[0]?.error).toMatch(/^This account is not allowed to delete these records:/);
+            expect(summary.blockingErrors[0]?.error).toContain("refused to delete 150 of 150 records");
+            expect(summary.blockingErrors[0]?.error).not.toMatch(/again to retry/);
+        }
     });
 
     it("succeeds when a request answered with an error but its records are gone", async () => {

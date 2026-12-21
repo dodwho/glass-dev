@@ -41,6 +41,7 @@ import { SampleDataCSVDeafultRepository } from "./data/repositories/data-entry/S
 import { GetGlassUploadsByModuleOUPeriodUseCase } from "./domain/usecases/GetGlassUploadsByModuleOUPeriodUseCase";
 import { GetDeletedGlassUploadsByModuleOUUseCase } from "./domain/usecases/GetDeletedGlassUploadsByModuleOUUseCase";
 import { RequestUploadDeletionInEditModeUseCase } from "./domain/usecases/RequestUploadDeletionInEditModeUseCase";
+import { WithdrawUploadDeletionRequestUseCase } from "./domain/usecases/WithdrawUploadDeletionRequestUseCase";
 import { CompleteUploadInEditModeUseCase } from "./domain/usecases/CompleteUploadInEditModeUseCase";
 import { SetDataSubmissionStatusUseCase } from "./domain/usecases/SetDataSubmissionStatusUseCase";
 import { DownloadDocumentUseCase } from "./domain/usecases/DownloadDocumentUseCase";
@@ -226,6 +227,7 @@ export function getCompositionRoot(instance: Instance) {
                 glassUploadsRepository,
                 glassDataSubmissionRepository
             ),
+            withdrawDeletionRequest: new WithdrawUploadDeletionRequestUseCase(glassUploadsRepository),
             getDeletedByModuleOU: new GetDeletedGlassUploadsByModuleOUUseCase(glassUploadsRepository),
             getAMRUploadsForCurrentDataSubmission: new GetGlassUploadsByDataSubmissionUseCase(
                 glassUploadsRepository,

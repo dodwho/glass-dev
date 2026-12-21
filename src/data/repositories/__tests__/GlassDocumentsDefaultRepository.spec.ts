@@ -1,10 +1,11 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Future } from "../../../domain/entities/Future";
 import { DataStoreClient } from "../../data-store/DataStoreClient";
 import { Instance } from "../../entities/Instance";
 
 const fakeApi = vi.hoisted(() => ({
-    files: { upload: vi.fn() },
+    files: { upload: vi.fn(), delete: vi.fn() },
+    get: vi.fn(),
     post: vi.fn(),
     sharing: { search: vi.fn(), post: vi.fn() },
 }));
@@ -101,4 +102,71 @@ describe("GlassDocumentsDefaultRepository save and saveBuffer", () => {
             expect(fakeApi.sharing.post).not.toHaveBeenCalled();
         }
     );
+});
+
+/*
+ * R-D of the 14 Dec retry review: one failed document delete used to open the window where the upload record is
+ * deleted and its documents are not. A transient failure now sends a new request; 404 is still "already deleted".
+ */
+describe("GlassDocumentsDefaultRepository deleteDocumentApi", () => {
+    const repository = new GlassDocumentsDefaultRepository(
+        {} as DataStoreClient,
+        new Instance({ url: "http://localhost" })
+    );
+    const httpError = (status: number) =>
+        Object.assign(new Error(`Request failed with status code ${status}`), { response: { status } });
+    const answers = (...results: (number | "ok" | "network")[]) => {
+        results.forEach(answer =>
+            fakeApi.files.delete.mockImplementationOnce(() => ({
+                getData: () =>
+                    answer === "ok"
+                        ? Promise.resolve({ httpStatus: "OK" })
+                        : Promise.reject(answer === "network" ? new Error("socket hang up") : httpError(answer)),
+                cancel: () => {},
+            }))
+        );
+    };
+    const run = () => repository.deleteDocumentApi("doc0000001").runAsync();
+
+    beforeEach(() => {
+        fakeApi.files.delete.mockReset();
+        vi.spyOn(Math, "random").mockReturnValue(0); // no backoff wait in the test
+        vi.spyOn(console, "error").mockImplementation(() => {});
+    });
+    afterEach(() => vi.restoreAllMocks());
+
+    it("a 503 then a success: deleted, with a second request", async () => {
+        answers(503, "ok");
+        expect((await run()).error).toBeUndefined();
+        expect(fakeApi.files.delete).toHaveBeenCalledTimes(2);
+    });
+
+    it("a network error then 404 (the first request went through): deleted", async () => {
+        answers("network", 404);
+        expect((await run()).error).toBeUndefined();
+        expect(fakeApi.files.delete).toHaveBeenCalledTimes(2);
+    });
+
+    it("404 at once: deleted, no second request", async () => {
+        answers(404);
+        expect((await run()).error).toBeUndefined();
+        expect(fakeApi.files.delete).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([403, 409])("%s is never retried and never counts as deleted", async status => {
+        answers(status);
+        expect((await run()).error).toBeDefined();
+        expect(fakeApi.files.delete).toHaveBeenCalledTimes(1);
+    });
+
+    it("three transient failures: the error is returned after three requests", async () => {
+        answers(500, 502, 503, "ok");
+        expect((await run()).error).toBeDefined();
+        expect(fakeApi.files.delete).toHaveBeenCalledTimes(3);
+    });
+
+    it("nothing is sent until the future runs", () => {
+        repository.deleteDocumentApi("doc0000001");
+        expect(fakeApi.files.delete).not.toHaveBeenCalled();
+    });
 });

@@ -21,7 +21,7 @@ import { getGlassDataSubmissionRepository } from "../data/repositories/GlassData
 import { GlassUploadsProgramRepository } from "../data/repositories/GlassUploadsProgramRepository";
 import { getUploadsFormDataBuilder } from "../utils/getUploadsFormDataBuilder";
 import { getD2APiFromInstance } from "../utils/d2-api";
-import { deleteUploadsIfResolved } from "./utils/operatorUploadDeleteGuard";
+import { deleteUploadsIfResolved, readUploadIncludingDeleted } from "./utils/operatorUploadDeleteGuard";
 dotenv.config();
 
 let instance: Instance;
@@ -110,13 +110,20 @@ function main() {
                 // Every upload is checked before any is deleted: one with an unresolved id list stops the whole run.
                 const outcome = await deleteUploadsIfResolved({
                     uploadIds: uploads.map(upload => upload.id),
-                    getUpload: id => glassUploadsRepository.getById(id).toPromise(),
-                    deleteOne: async id => {
-                        await recordDeletionRequest(glassUploadsRepository, {
-                            uploadId: id,
-                            tokenOwner: tokenOwner,
-                            reason: args.reason,
-                        });
+                    getUpload: id =>
+                        readUploadIncludingDeleted(
+                            id => glassUploadsRepository.getByIdIncludingDeleted(id).toPromise(),
+                            id
+                        ),
+                    deleteOne: async (id, upload) => {
+                        // A deleted record keeps the request of the run that deleted it, and cannot be written.
+                        if (!upload.deleted) {
+                            await recordDeletionRequest(glassUploadsRepository, {
+                                uploadId: id,
+                                tokenOwner: tokenOwner,
+                                reason: args.reason,
+                            });
+                        }
                         return deleteDocumentInfoByUploadIdUseCase.execute(id).toPromise();
                     },
                 });

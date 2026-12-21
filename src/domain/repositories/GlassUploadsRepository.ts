@@ -34,6 +34,7 @@ export interface GlassUploadsRepository {
         calculatedEventListFileId: string | undefined;
     }>;
     requestDeletion(id: Id, request: DeletionRequest): FutureData<void>;
+    withdrawDeletionRequest(id: Id): FutureData<void>;
     getDeletedUploadsByModuleOU(module: Id, orgUnit: Id): FutureData<GlassUploads[]>;
     getUploadsByModuleOU(module: string, orgUnit: string): FutureData<GlassUploads[]>;
     getUploadsByModuleOUPeriod(props: GetUploadsByModuleOuParams): FutureData<GlassUploads[]>;

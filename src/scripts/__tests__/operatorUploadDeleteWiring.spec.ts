@@ -68,6 +68,8 @@ vi.mock("../../data/repositories/GlassUploadsProgramRepository", () => ({
                 return world.uploads[id];
             },
         });
+        // Also returns a deleted upload (deleted: true); undefined for an id DHIS2 does not hold.
+        getByIdIncludingDeleted = (id: string) => this.getById(id);
         getUploadsByDataSubmission = () => ({
             toPromise: async () => {
                 world.steps.push("read");
@@ -159,6 +161,30 @@ describe("operator scripts that delete an upload refuse an unresolved id list", 
             expect(world.steps).toEqual(["read", "record", "delete"]);
             expect(world.deleted).toEqual(["upl0000001"]);
             expect(process.exitCode).toBeUndefined();
+        });
+
+        // A delete that failed on a document left the record deleted: the script finishes the documents and does not
+        // write the deleted record again (DHIS2 refuses it, which used to stop the script before the documents).
+        it("finishes an upload whose record is already deleted, without recording the request again", async () => {
+            world.uploads = { upl0000001: upload("upl0000001", { ...RESOLVED, deleted: true }) };
+            await runScript(script, args);
+            expect(world.steps).toEqual(["read", "delete"]);
+            expect(world.deleted).toEqual(["upl0000001"]);
+            expect(process.exitCode).toBeUndefined();
+        });
+
+        it("refuses an id DHIS2 does not hold at all, deleted or not", async () => {
+            await runScript(script, args);
+            expect(world.deleted).toEqual([]);
+            expect(process.exitCode).toBe(2);
+            expect(errors()).toContain("no upload with id upl0000001 exists");
+        });
+
+        it("a deleted upload whose list is not marked deleted is still refused", async () => {
+            world.uploads = { upl0000001: upload("upl0000001", { ...UNRESOLVED, deleted: true }) };
+            await runScript(script, args);
+            expect(world.deleted).toEqual([]);
+            expect(process.exitCode).toBe(2);
         });
     });
 

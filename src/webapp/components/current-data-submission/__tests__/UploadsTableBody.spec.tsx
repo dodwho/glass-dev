@@ -13,6 +13,7 @@ import { UploadsDataItem } from "../../../entities/uploads";
 import { AppContext, AppContextState } from "../../../contexts/app-context";
 import { CurrentModuleContext, defaultModuleContextState } from "../../../contexts/current-module-context";
 import { UploadsTableBody } from "../UploadsTableBody";
+import { getDeleteImportSummary } from "../../../../domain/usecases/data-entry/utils/deleteTrackerData";
 
 /*
  * Deleting an upload from the list of uploads. The loading screen ("Deleting Files") covers the page while the delete
@@ -100,6 +101,10 @@ function renderList(options: {
     secondarySummaries?: ImportSummary[];
     /** What deleting the RIS values returns (default: deleted). */
     primarySummary?: ImportSummary;
+    /** The error of the failing record delete (default "record is locked"). */
+    recordDeleteError?: string;
+    /** The error of the queue write that hands leftover documents to the deletion server. */
+    queueError?: string;
 }) {
     const { moduleName, rows, failingRecordDelete, pauseDownload, statusWarnings = {} } = options;
     const secondarySummaries = options.secondarySummaries ?? [deleted];
@@ -123,17 +128,22 @@ function renderList(options: {
     let release: () => void = () => {};
     const deleteByUploadId = vi.fn((id: string) =>
         id === failingRecordDelete
-            ? Future.error<string, UploadDeleted>("record is locked")
+            ? Future.error<string, UploadDeleted>(options.recordDeleteError ?? "record is locked")
             : Future.success<UploadDeleted, string>({ statusWarning: statusWarnings[id] })
     );
     const download = vi.fn((_fileId: string) => Future.success<Blob, string>(new Blob(["raw file"])));
+    const setToAsyncDeletions = vi.fn((_id: string) =>
+        options.queueError ? Future.error<string, void>(options.queueError) : Future.success<void, string>(undefined)
+    );
     const compositionRoot = {
         glassUploads: {
             requestDeletion: () =>
                 deletionRefusal.current
                     ? Future.error<string, void>(deletionRefusal.current)
                     : Future.success<void, string>(undefined),
+            withdrawDeletionRequest: () => Future.success<void, string>(undefined),
             removeAsyncUploadById: () => Future.success(undefined),
+            setToAsyncDeletions,
             getImportSummaries: () => Future.success({ importSummary: { nonBlockingErrors: [], blockingErrors: [] } }),
             complete: completeUpload,
         },
@@ -183,6 +193,7 @@ function renderList(options: {
     );
     return {
         deleteByUploadId,
+        setToAsyncDeletions,
         deletePrimaryFile,
         deleteSecondaryFile,
         deleteOrder,
@@ -637,7 +648,7 @@ describe("UploadsTableBody delete with a status that was not reset (B-18)", { ti
         await waitFor(() => expect(refreshUploads).toHaveBeenCalled());
         expect(snackbar.warning).not.toHaveBeenCalled();
         expect(lastSnackbar()).toEqual(
-            expect.objectContaining({ level: "info", message: "5 rows deleted for EGASP file" })
+            expect.objectContaining({ level: "info", message: "5 stored records deleted for the EGASP file." })
         );
     });
 });
@@ -680,5 +691,97 @@ describe("UploadsTableBody Complete and submission status", { timeout: 20_000 },
             expect(snackbar.error).toHaveBeenCalledWith(expect.stringContaining("s1 is APPROVED, not open for changes"))
         );
         expect(setSubmissionStatus).not.toHaveBeenCalled();
+    });
+});
+
+/*
+ * 14 Dec recovery fixes in the browser delete: a half-removed upload says what is left and hands its leftover documents
+ * to the deletion server; refusals the user can act on are shown as they are; the success message uses DHIS2's counts.
+ */
+describe("UploadsTableBody delete feedback", { timeout: 20_000 }, () => {
+    beforeEach(() => vi.clearAllMocks());
+
+    const FILES_LEFT = "UPLOAD DELETED, FILES LEFT: upload up-1: HTTP 503";
+    const errorShown = () => snackbar.error.mock.calls.map(call => String(call[0])).join("\n");
+
+    it("record deleted, documents left: they are queued for the deletion server and the list is refreshed", async () => {
+        const { setToAsyncDeletions, refreshUploads } = renderList({
+            moduleName: "EGASP",
+            rows: [row("up-1", "EGASP", "VALIDATED")],
+            failingRecordDelete: "up-1",
+            recordDeleteError: FILES_LEFT,
+        });
+
+        await deleteUpload("up-1.csv");
+
+        await waitFor(() => expect(snackbar.error).toHaveBeenCalled());
+        expect(setToAsyncDeletions).toHaveBeenCalledWith("up-1");
+        expect(errorShown()).toContain("GLASS will remove the file automatically");
+        expect(errorShown()).toContain("HTTP 503");
+        expect(snackbar.info).not.toHaveBeenCalled(); // no success message for a half-finished delete
+        expect(refreshUploads).toHaveBeenCalled();
+        expect(isLoadingScreenShown()).toBe(false);
+    });
+
+    it("record deleted, documents left and the queue write fails: the user is told to contact the GLASS team", async () => {
+        renderList({
+            moduleName: "EGASP",
+            rows: [row("up-1", "EGASP", "VALIDATED")],
+            failingRecordDelete: "up-1",
+            recordDeleteError: FILES_LEFT,
+            queueError: "DataStore write failed",
+        });
+
+        await deleteUpload("up-1.csv");
+
+        await waitFor(() => expect(errorShown()).toContain("Please contact the GLASS team so they can remove it."));
+        expect(isLoadingScreenShown()).toBe(false);
+    });
+
+    it("record not deleted: nothing is queued, the user is told to delete again, and the list is refreshed", async () => {
+        const { setToAsyncDeletions, refreshUploads } = renderList({
+            moduleName: "EGASP",
+            rows: [row("up-1", "EGASP", "VALIDATED")],
+            failingRecordDelete: "up-1",
+        });
+
+        await deleteUpload("up-1.csv");
+
+        await waitFor(() => expect(errorShown()).toContain("It is still in the list: delete it again to finish."));
+        expect(setToAsyncDeletions).not.toHaveBeenCalled();
+        expect(refreshUploads).toHaveBeenCalled();
+    });
+
+    it("an E1100 refusal is shown as it is and nothing else is deleted", async () => {
+        const refused = getDeleteImportSummary({
+            total: 150,
+            remaining: Array(150).fill("x"),
+            failures: ["User: `u`, is lacking F_TEI_CASCADE_DELETE authority to delete TrackedEntity: `x`"],
+        });
+        const { deleteByUploadId } = renderList({
+            moduleName: "AMR - Fungal",
+            rows: [row("up-1", "RIS Fungal", "VALIDATED")],
+            primarySummary: refused,
+        });
+
+        await deleteUpload("up-1.csv");
+
+        await waitFor(() => expect(errorShown()).toMatch(/^This account is not allowed to delete these records:/));
+        expect(errorShown()).not.toMatch(/Please try again/);
+        expect(deleteByUploadId).not.toHaveBeenCalled();
+    });
+
+    it("the success message counts what DHIS2 deleted, not the file's rows", async () => {
+        renderList({
+            moduleName: "EGASP",
+            rows: [row("up-1", "EGASP", "VALIDATED")],
+            primarySummary: { ...deleted, importCount: { ...deleted.importCount, deleted: 0, total: 0 } },
+        });
+
+        await deleteUpload("up-1.csv");
+
+        await waitFor(() =>
+            expect(snackbar.info).toHaveBeenCalledWith("No stored records were found to delete for the EGASP file.")
+        );
     });
 });

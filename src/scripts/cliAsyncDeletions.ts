@@ -85,6 +85,7 @@ import {
     UploadPair,
 } from "../domain/usecases/ProcessAsyncDeletionUseCase";
 import { getUploadsFormDataBuilder } from "../utils/getUploadsFormDataBuilder";
+import { FinishDeletedUploadResult, FinishDeletedUploadUseCase } from "../domain/usecases/FinishDeletedUploadUseCase";
 
 const IMPORT_SUMMARY_STATUS_ERROR = "ERROR";
 const DEFAULT_MAX_ATTEMPS_FOR_ASYNC_DELETIONS = 3;
@@ -247,7 +248,7 @@ async function main() {
                                                 failRun(
                                                     `ERROR - Deletions of uploads ${alreadyDeleted.join(
                                                         ", "
-                                                    )} used all their attempts, and DHIS2 shows these uploads as already deleted: queue entries removed, nothing else changed.`
+                                                    )} used all their attempts, and DHIS2 shows these uploads as already deleted: queue entries removed, nothing else changed. Their documents may still be stored: finish each with delete_file_by_uploadId.ts.`
                                                 );
                                             }
                                         });
@@ -271,31 +272,31 @@ async function main() {
                                             )
                                         ),
                                     }).flatMap(({ glassModules, glassUploadsToDelete }) => {
-                                        // Some IDs in the queue may no longer exist as events in DHIS2
-                                        // (already deleted externally, or orphaned after a partial run).
-                                        // Remove them from the queue so they don't block future runs.
+                                        // The queue read finds live uploads only. An upload it did not return may
+                                        // have been deleted by a run that failed on its documents: finish those
+                                        // documents before the entry goes (see FinishDeletedUploadUseCase).
                                         const foundIds = new Set(glassUploadsToDelete.map(u => u.id));
                                         const missingIds = uploadsIdsToContinueAsyncDeletion.filter(
                                             id => !foundIds.has(id)
                                         );
 
-                                        if (missingIds.length > 0) {
-                                            consoleLogger.debug(
-                                                `${
-                                                    missingIds.length
-                                                } upload(s) no longer exist in DHIS2, removing from async deletion queue: ${missingIds.join(
-                                                    ", "
-                                                )}`
-                                            );
-                                        }
-
-                                        const cleanupMissingFuture: FutureData<void> =
-                                            missingIds.length > 0
-                                                ? removeAsyncDeletionsFromDatastore(
-                                                      missingIds,
-                                                      glassAsyncDeletionsRepository
-                                                  )
-                                                : Future.success(undefined);
+                                        const cleanupMissingFuture: FutureData<void> = Future.sequential(
+                                            missingIds.map(uploadId =>
+                                                new FinishDeletedUploadUseCase(
+                                                    { glassAsyncDeletionsRepository, glassUploadsRepository },
+                                                    upload =>
+                                                        deleteUploadAndDocumentFromDatasoreAndDHIS2(upload, {
+                                                            glassDocumentsRepository,
+                                                            glassUploadsRepository,
+                                                            glassDataSubmissionRepository,
+                                                            glassModuleRepository,
+                                                            instanceRepository,
+                                                        })
+                                                )
+                                                    .execute(uploadId)
+                                                    .map(result => reportFinishDeletedUpload(uploadId, result))
+                                            )
+                                        ).toVoid();
 
                                         // An upload of an unknown module cannot be deleted: it leaves the queue and is
                                         // marked as an error, and the other deletions go on.
@@ -814,6 +815,45 @@ function getDeletionTimingResult(result: AsyncDeletionResult): JobResult | undef
         case "retry":
         case "closed":
             return "ERROR";
+    }
+}
+
+/** A queue entry whose upload the queue read did not return (see FinishDeletedUploadUseCase). */
+function reportFinishDeletedUpload(uploadId: Id, result: FinishDeletedUploadResult): void {
+    switch (result.kind) {
+        case "skipped":
+            return;
+        case "dropped":
+            consoleLogger.error(
+                `Upload ${uploadId}: ${result.reason}. Removed from the deletion queue, nothing deleted`
+            );
+            return;
+        case "finished":
+            deletionRun.tried++;
+            consoleLogger.debug(
+                `SUCCESS - Upload ${uploadId} was already deleted; the documents a failed run had left are now deleted`
+            );
+            if (result.statusWarning) {
+                deletionRun.statusWarnings++;
+                failRun(`STATUS NOT RESET - ${result.statusWarning}`);
+            }
+            if (result.queueNotRemoved) {
+                deletionRun.queueNotRemoved++;
+                failRun(`QUEUE ENTRY NOT REMOVED - ${result.queueNotRemoved}. Its documents are deleted.`);
+            }
+            return;
+        case "retry":
+            deletionRun.tried++;
+            deletionRun.failed++;
+            consoleLogger.error(
+                `Deletion of upload ${uploadId} did not complete and will be retried: ${result.reason}`
+            );
+            return;
+        case "kept":
+            deletionRun.tried++;
+            deletionRun.failed++;
+            consoleLogger.error(`Deletion of upload ${uploadId} kept in the queue for the next run: ${result.reason}`);
+            return;
     }
 }
 

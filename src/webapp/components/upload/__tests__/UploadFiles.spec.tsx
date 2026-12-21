@@ -63,10 +63,16 @@ function renderStep(options: {
     secondaryUploadId?: string;
     primaryFileTotalRows?: number;
     setToAsyncUploads?: (primary?: string, secondary?: string) => FutureData<void>;
+    /** The status write after a good import fails with this error. */
+    setStatusError?: string;
 }) {
     const primaryFile = vi.fn((..._args: unknown[]) => Future.success(summary()));
     const secondaryFile = vi.fn((..._args: unknown[]) => Future.success(summary()));
-    const setStatus = vi.fn((_params: { id: string; status: GlassUploadsStatus }) => Future.success(undefined));
+    const setStatus = vi.fn((_params: { id: string; status: GlassUploadsStatus }) =>
+        options.setStatusError
+            ? Future.error<string, void>(options.setStatusError)
+            : Future.success<void, string>(undefined)
+    );
     const saveImportSummaryErrorsOfFiles = vi.fn((_params: unknown) => Future.success(undefined));
     const setToAsyncUploads = vi.fn(
         options.setToAsyncUploads ??
@@ -317,7 +323,11 @@ describe("UploadFiles: only this page's uploads (B-05)", () => {
             settle.success();
 
             await waitFor(() => expect(isImportLoadingShown()).toBe(false));
-            expect(snackbar.info.mock.calls).toEqual([["File marked to be uploaded asynchronously"]]);
+            expect(snackbar.info.mock.calls).toEqual([
+                [
+                    "File marked to be uploaded asynchronously. It is not imported yet: the server imports it in the background. You can leave this page; the Status column shows how far it is.",
+                ],
+            ]);
             expect(visited.filter(path => path === "/current-data-submission")).toHaveLength(1);
             expect(snackbar.error).not.toHaveBeenCalled();
         });
@@ -369,4 +379,37 @@ describe("UploadFiles: only this page's uploads (B-05)", () => {
             expect(snackbar.info).not.toHaveBeenCalled();
         });
     });
+});
+
+// D5 / FM-03 of the 14 Dec recovery review: the data was imported but the status write failed. The page used to go on
+// to a clean summary next to a red message, for an upload that could never be completed.
+describe("UploadFiles: the status write fails after a good import", () => {
+    beforeEach(() => snackbar.error.mockReset());
+    afterEach(() => localStorage.clear());
+
+    it.each([
+        { moduleName: "EGASP", primary: true },
+        { moduleName: "AMC", primary: false },
+    ])(
+        "$moduleName: stays on this step, says the data was imported and what to do",
+        async ({ moduleName, primary }) => {
+            const { continueButton, setStatus, changeStep, isImportLoadingShown } = renderStep({
+                moduleName,
+                ...(primary
+                    ? { primaryFile: new File(["x"], "file.xlsx"), primaryUploadId: "upload-1" }
+                    : { secondaryFile: new File(["x"], "substance.xlsx"), secondaryUploadId: "upload-1" }),
+                setStatusError: "HTTP 500",
+            });
+
+            await userEvent.click(continueButton());
+
+            await waitFor(() => expect(snackbar.error).toHaveBeenCalled());
+            expect(setStatus).toHaveBeenCalledTimes(1);
+            expect(String(snackbar.error.mock.calls[0]?.[0])).toMatch(
+                /^The file was imported, but its upload could not be marked as imported.*Do not upload the file again/
+            );
+            expect(changeStep).not.toHaveBeenCalled();
+            expect(isImportLoadingShown()).toBe(false);
+        }
+    );
 });

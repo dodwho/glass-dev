@@ -12,6 +12,8 @@ import { FileUploadResult } from "@eyeseetea/d2-api/api/files";
 import { generateUid } from "../../utils/uid";
 import { Id } from "../../domain/entities/Ref";
 import { HttpResponse } from "@eyeseetea/d2-api/api/common";
+import { retryAsync } from "../../utils/promises";
+import { Maybe } from "../../utils/ts-utils";
 
 type PartialSaveFileResourceResponse = {
     response?: {
@@ -22,6 +24,9 @@ type PartialSaveFileResourceResponse = {
 };
 
 type UserGroupAccess = { id: Id; name: string; access: string };
+
+const DOCUMENT_DELETE_ATTEMPTS = 3;
+const DOCUMENT_DELETE_RETRY_DELAY_MS = 1000;
 
 /**
  * A delete answered with HTTP 404: the document is already gone, so the delete is done. Only the status counts, never the
@@ -152,9 +157,23 @@ export class GlassDocumentsDefaultRepository implements GlassDocumentsRepository
             }
         }
     }
+    // A network error, 5xx or 429 sends a new request (each attempt is its own request): the delete is safe to repeat,
+    // because a document already gone answers 404, which counts as deleted.
     deleteDocumentApi(id: string): FutureData<void> {
-        const request = this.api.files.delete(id);
-        const response = { cancel: request.cancel, getData: treatNotFoundAsDeleted(() => request.getData()) };
+        let request: Maybe<ReturnType<D2Api["files"]["delete"]>>;
+        const send = () => {
+            request = this.api.files.delete(id);
+            return request.getData();
+        };
+        const response = {
+            cancel: () => request?.cancel(),
+            getData: treatNotFoundAsDeleted(() =>
+                retryAsync(send, {
+                    attempts: DOCUMENT_DELETE_ATTEMPTS,
+                    baseDelayMs: DOCUMENT_DELETE_RETRY_DELAY_MS,
+                })
+            ),
+        };
         return apiToFuture(response).flatMap((result): FutureData<void> => {
             // Undefined: the server said 404, the document is already gone.
             if (!result || result.httpStatus === "OK") return Future.success(undefined);

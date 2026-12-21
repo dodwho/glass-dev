@@ -76,6 +76,35 @@ describe("GlassUploadsProgramRepository audit trail", () => {
         });
     });
 
+    it("withdraws a deletion request by sending null for its three values and keeping the others", async () => {
+        const { repository, post } = buildRepository([
+            buildEvent({
+                dataValues: {
+                    [uploadsDHIS2Ids.deletionRequestedBy]: "country.user",
+                    [uploadsDHIS2Ids.deletionRequestedAt]: "2026-12-16T09:06:55.657Z",
+                    [uploadsDHIS2Ids.deletionReason]: "Wrong file",
+                },
+            }),
+        ]);
+
+        await repository.withdrawDeletionRequest("event000001").toPromise();
+
+        expect(postedValues(post)).toMatchObject({
+            [uploadsDHIS2Ids.deletionRequestedBy]: null,
+            [uploadsDHIS2Ids.deletionRequestedAt]: null,
+            [uploadsDHIS2Ids.deletionReason]: null,
+            [uploadsDHIS2Ids.status]: "UPLOADED",
+            [uploadsDHIS2Ids.documentName]: "file.csv",
+        });
+    });
+
+    it("reports an error when DHIS2 does not accept the withdrawal", async () => {
+        const { repository, post } = buildRepository([buildEvent()]);
+        post.mockReturnValue(response({ status: "ERROR", message: "refused" }));
+
+        await expect(repository.withdrawDeletionRequest("event000001").toPromise()).rejects.toMatch(/refused/);
+    });
+
     it("does not send the deletion data elements for an upload without a deletion request", async () => {
         const { repository, post } = buildRepository([buildEvent()]);
 

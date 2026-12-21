@@ -29,6 +29,10 @@ const dhis2 = {
     includeDeletedReadError: undefined as string | undefined,
     includeDeletedReads: [] as string[],
     writes: [] as GlassUploads[][],
+    /** Document deletes of already-deleted uploads still to fail (the shared record-and-documents delete). */
+    documentFailuresLeft: 0,
+    /** Uploads whose documents the shared delete was asked to finish, in order. */
+    documentsFinished: [] as string[],
 };
 const queue = { entries: [] as GlassAsyncDeletion[], removeError: undefined as string | undefined };
 const failRun = vi.fn();
@@ -63,6 +67,7 @@ vi.mock("../../data/repositories/GlassDataSubmissionSelectedRepository", () => (
 vi.mock("../../data/repositories/GlassAsyncDeletionsDefaultRepository", () => ({
     GlassAsyncDeletionsDefaultRepository: class {
         getAsyncDeletions = () => Future.success(queue.entries.map(entry => ({ ...entry })));
+        getById = (id: string) => Future.success(queue.entries.find(entry => entry.uploadId === id));
         removeAsyncDeletions = (ids: string[]) => {
             if (queue.removeError) return Future.error(queue.removeError);
             queue.entries = queue.entries.filter(entry => !ids.includes(entry.uploadId));
@@ -124,6 +129,18 @@ async function runServerOnce() {
             return Future.success(undefined);
         });
     }
+    // The shared record-and-documents delete (own spec): for a deleted upload it only deletes the documents.
+    const { DeleteDocumentInfoByUploadIdUseCase, UPLOAD_DELETED_FILES_LEFT } = await import(
+        "../../domain/usecases/DeleteDocumentInfoByUploadIdUseCase"
+    );
+    vi.spyOn(DeleteDocumentInfoByUploadIdUseCase.prototype, "execute").mockImplementation(uploadId => {
+        dhis2.documentsFinished.push(uploadId);
+        if (dhis2.documentFailuresLeft > 0) {
+            dhis2.documentFailuresLeft--;
+            return Future.error(`${UPLOAD_DELETED_FILES_LEFT} upload ${uploadId}: HTTP 503`);
+        }
+        return Future.success({ statusWarning: undefined });
+    });
     const processed: string[] = [];
     vi.spyOn(ProcessAsyncDeletionUseCase.prototype, "execute").mockImplementation(queued => {
         processed.push(queued.id);
@@ -160,7 +177,7 @@ const valid = (): GlassAsyncDeletion => ({ uploadId: VALID, attempts: 0, status:
 const flagWrites = () => dhis2.writes.flat().map(written => [written.id, written.errorAsyncDeleting]);
 
 const alreadyDeletedLine = (ids: string) =>
-    `ERROR - Deletions of uploads ${ids} used all their attempts, and DHIS2 shows these uploads as already deleted: queue entries removed, nothing else changed.`;
+    `ERROR - Deletions of uploads ${ids} used all their attempts, and DHIS2 shows these uploads as already deleted: queue entries removed, nothing else changed. Their documents may still be stored: finish each with delete_file_by_uploadId.ts.`;
 const keptLine = (ids: string) =>
     `ERROR - Deletions of uploads ${ids} used all their attempts, but these uploads cannot be found (they may not exist, or this server's user may not see them): queue entries kept, nothing deleted or marked; check them by hand.`;
 const flaggedLine = (ids: string) =>
@@ -174,6 +191,8 @@ describe("deletion server run with exhausted queue entries whose upload is not f
         dhis2.includeDeletedReadError = undefined;
         dhis2.includeDeletedReads = [];
         dhis2.writes = [];
+        dhis2.documentFailuresLeft = 0;
+        dhis2.documentsFinished = [];
         queue.removeError = undefined;
         failRun.mockReset();
     });
@@ -341,3 +360,132 @@ describe("deletion server run with exhausted queue entries whose upload is not f
         expect(queue.entries.map(entry => entry.uploadId)).toEqual([STALE, VALID]);
     });
 });
+
+/*
+ * R-A / F6 of the 14 Dec retry review: a run deleted the upload record, then failed on a document. The next run's queue
+ * read (live uploads only) no longer returns the upload, and the entry used to be dropped as "no longer exists", leaving
+ * the country's file and id lists stored for good. Now the documents are finished first, and the entry stays until they
+ * are gone or its attempts run out.
+ */
+describe(
+    "deletion server run with an upload deleted by a run that failed on its documents",
+    { timeout: 30_000 },
+    () => {
+        const pending = (uploadId: string, attempts = 0): GlassAsyncDeletion => ({
+            uploadId,
+            attempts,
+            status: "PENDING",
+        });
+
+        beforeEach(() => {
+            dhis2.uploads = [upload(VALID)];
+            dhis2.deletedUploads = [upload(STALE, true)];
+            dhis2.readError = undefined;
+            dhis2.includeDeletedReadError = undefined;
+            dhis2.includeDeletedReads = [];
+            dhis2.writes = [];
+            dhis2.documentFailuresLeft = 0;
+            dhis2.documentsFinished = [];
+            queue.removeError = undefined;
+        });
+        afterEach(() => vi.restoreAllMocks());
+
+        it("finishes its documents, removes the entry, and the valid deletion goes on", async () => {
+            queue.entries = [pending(STALE), valid()];
+
+            const { processed, failMessages } = await runServerOnce();
+
+            expect(dhis2.documentsFinished).toEqual([STALE]);
+            expect(processed).toEqual([VALID]);
+            expect(failMessages).toEqual([]);
+            expect(queue.entries).toEqual([]);
+            expect(dhis2.writes).toEqual([]); // nothing is written to the deleted record
+        });
+
+        it("documents failing again: the entry stays with one attempt counted, and the next run finishes them", async () => {
+            queue.entries = [pending(STALE), valid()];
+            dhis2.documentFailuresLeft = 1;
+
+            const first = await runServerOnce();
+
+            expect(first.processed).toEqual([VALID]);
+            expect(first.failMessages).toEqual([expect.stringMatching(/^FINISHED WITH PROBLEMS - 1 of 2 deletions/)]);
+            expect(queue.entries).toEqual([pending(STALE, 1)]);
+
+            const second = await runServerOnce();
+
+            expect(second.failMessages).toEqual([]);
+            expect(queue.entries).toEqual([]);
+            expect(dhis2.documentsFinished).toEqual([STALE, STALE]);
+        });
+
+        it("documents failing on every attempt: the entry ends in the exhausted sweep with an ERROR line naming the documents", async () => {
+            queue.entries = [pending(STALE)];
+            dhis2.documentFailuresLeft = 99;
+
+            for (const attempts of [1, 2, 3]) {
+                await runServerOnce();
+                expect({ attempts, queue: queue.entries }).toEqual({ attempts, queue: [pending(STALE, attempts)] });
+            }
+            const last = await runServerOnce();
+
+            expect(last.failMessages).toEqual([alreadyDeletedLine(STALE)]);
+            expect(alreadyDeletedLine(STALE)).toContain("Their documents may still be stored");
+            expect(queue.entries).toEqual([]);
+            expect(dhis2.documentsFinished).toEqual([STALE, STALE, STALE]);
+        });
+
+        it("an interrupted run (entry left DELETING) is reset by the stale rule and then finished", async () => {
+            queue.entries = [
+                { uploadId: STALE, attempts: 0, status: "DELETING", lastSeenAt: "2000-01-01T00:00:00.000Z" },
+            ];
+
+            await runServerOnce();
+
+            expect(dhis2.documentsFinished).toEqual([STALE]);
+            expect(queue.entries).toEqual([]);
+        });
+
+        it("a deleted upload with no recorded request is dropped and nothing is deleted", async () => {
+            dhis2.deletedUploads = [{ ...upload(STALE, true), deletionRequest: undefined }];
+            queue.entries = [pending(STALE), valid()];
+
+            const { processed } = await runServerOnce();
+
+            expect(dhis2.documentsFinished).toEqual([]);
+            expect(processed).toEqual([VALID]);
+            expect(queue.entries).toEqual([]);
+        });
+
+        it("an id DHIS2 does not hold at all is dropped and nothing is deleted", async () => {
+            queue.entries = [pending(HIDDEN), valid()];
+
+            const { processed } = await runServerOnce();
+
+            expect(dhis2.documentsFinished).toEqual([]);
+            expect(processed).toEqual([VALID]);
+            expect(queue.entries).toEqual([]);
+        });
+
+        it("a failed read including deleted events keeps the entry untouched, and the valid deletion goes on", async () => {
+            dhis2.includeDeletedReadError = "HTTP 503";
+            queue.entries = [pending(STALE), valid()];
+
+            const { processed, failMessages } = await runServerOnce();
+
+            expect(processed).toEqual([VALID]);
+            expect(dhis2.documentsFinished).toEqual([]);
+            expect(queue.entries).toEqual([pending(STALE)]);
+            expect(failMessages).toEqual([expect.stringMatching(/^FINISHED WITH PROBLEMS/)]);
+        });
+
+        it("the same upload queued twice (a repeated request) is finished once", async () => {
+            queue.entries = [pending(STALE), pending(STALE)];
+
+            await runServerOnce();
+
+            expect(dhis2.documentsFinished).toEqual([STALE]);
+            expect(queue.entries).toEqual([]);
+        });
+    }
+);

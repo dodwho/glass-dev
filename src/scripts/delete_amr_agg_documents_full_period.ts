@@ -171,8 +171,8 @@ const cmd = command({
                                 tokenOwner: changedBy,
                                 reason: args.reason,
                             });
-                            await glassUploadsRepository.delete(upload.id).toPromise();
-                            await glassDocumentsRepository.deleteDocumentApi(upload.fileId).toPromise();
+                            // The shared delete: record, then its file and id lists; a repeat finishes the files.
+                            await deleteDocumentInfoByUploadIdUseCase.execute(upload.id).toPromise();
                         } catch (deleteError) {
                             console.error(
                                 `Error deleting upload or document for OrgUnit: ${orgUnitId}, Error: ${deleteError}`

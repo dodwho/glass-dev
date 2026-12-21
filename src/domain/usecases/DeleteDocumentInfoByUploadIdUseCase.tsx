@@ -42,6 +42,17 @@ export function resetStatusWarning(upload: GlassUploads, error: string, sent: bo
     }
 }
 
+/**
+ * Starts the error of a delete that removed the upload record but not all of its documents. The upload no longer
+ * appears in any list, so only a caller that keeps its id can finish the documents (this use case again: it skips the
+ * record and treats a document already gone as deleted).
+ */
+export const UPLOAD_DELETED_FILES_LEFT = "UPLOAD DELETED, FILES LEFT:";
+
+export function isUploadDeletedFilesLeft(error: unknown): boolean {
+    return String(error).startsWith(UPLOAD_DELETED_FILES_LEFT);
+}
+
 type FileIds = Pick<GlassUploads, "fileId" | "eventListFileId" | "calculatedEventListFileId">;
 
 type UploadRead = { upload: GlassUploads } | { readError: string };
@@ -85,18 +96,21 @@ export class DeleteDocumentInfoByUploadIdUseCase implements UseCase {
             ? Future.success<FileIds, string>(alreadyDeleted)
             : this.glassUploadsRepository.delete(uploadId);
         return deleteRecord.flatMap(uploadFileData => {
-            return this.glassDocumentsRepository.deleteDocumentApi(uploadFileData.fileId).flatMap(_data => {
-                return Future.joinObj({
-                    _eventListFileDeleted: uploadFileData.eventListFileId
-                        ? this.glassDocumentsRepository.deleteDocumentApi(uploadFileData.eventListFileId)
-                        : Future.success(undefined),
-                    _calculatedEventListFileDeleted: uploadFileData.calculatedEventListFileId
-                        ? this.glassDocumentsRepository.deleteDocumentApi(uploadFileData.calculatedEventListFileId)
-                        : Future.success(undefined),
-                }).flatMap(_result => {
-                    return Future.success(undefined);
-                });
-            });
+            return this.glassDocumentsRepository
+                .deleteDocumentApi(uploadFileData.fileId)
+                .flatMap(_data => {
+                    return Future.joinObj({
+                        _eventListFileDeleted: uploadFileData.eventListFileId
+                            ? this.glassDocumentsRepository.deleteDocumentApi(uploadFileData.eventListFileId)
+                            : Future.success(undefined),
+                        _calculatedEventListFileDeleted: uploadFileData.calculatedEventListFileId
+                            ? this.glassDocumentsRepository.deleteDocumentApi(uploadFileData.calculatedEventListFileId)
+                            : Future.success(undefined),
+                    }).flatMap(_result => {
+                        return Future.success(undefined);
+                    });
+                })
+                .mapError(error => `${UPLOAD_DELETED_FILES_LEFT} upload ${uploadId}: ${error}`);
         });
     }
 

@@ -5,8 +5,8 @@ msgstr ""
 "Content-Type: text/plain; charset=utf-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=2; plural=(n != 1)\n"
-"POT-Creation-Date: 2026-12-21T22:37:37.580Z\n"
-"PO-Revision-Date: 2026-12-21T22:37:37.581Z\n"
+"POT-Creation-Date: 2026-12-21T23:32:51.862Z\n"
+"PO-Revision-Date: 2026-12-21T23:32:51.863Z\n"
 
 msgid "TEI Instances tab — rows with a blank \"TEIid\""
 msgstr ""
@@ -316,6 +316,22 @@ msgstr ""
 msgid "Antimicrobial class strata data with characteristics defined"
 msgstr ""
 
+msgid "No stored records were found to delete for the {{fileType}} file."
+msgstr ""
+
+msgid "{{deleted}} stored records deleted for the {{fileType}} file."
+msgstr ""
+
+msgid ""
+"Its data and the upload were deleted, but its stored file could not be "
+"removed. GLASS will remove the file automatically; nothing else is needed."
+msgstr ""
+
+msgid ""
+"Its data and the upload were deleted, but its stored file could not be "
+"removed. Please contact the GLASS team so they can remove it."
+msgstr ""
+
 msgid "Correct Uploads"
 msgstr ""
 
@@ -560,6 +576,17 @@ msgid ""
 msgstr ""
 
 msgid "Error downloading file"
+msgstr ""
+
+msgid ""
+"The upload was not deleted, but its record still says a deletion was "
+"requested. Please tell the GLASS team."
+msgstr ""
+
+msgid "Its calculated substance consumption data, if any, was deleted too."
+msgstr ""
+
+msgid "This upload is already waiting to be deleted. Nothing was changed."
 msgstr ""
 
 msgid "Error occurred when removing async uploads"
@@ -1021,6 +1048,13 @@ msgid "Fix upload data"
 msgstr ""
 
 msgid ""
+"The file was imported, but its upload could not be marked as imported, so "
+"it cannot be completed. Do not upload the file again. In the list of "
+"uploads, delete this upload and then upload the file again; if that fails, "
+"contact the GLASS team"
+msgstr ""
+
+msgid ""
 "The import could not be completed. Check the list of uploads before trying "
 "again, and contact the GLASS team if the problem continues."
 msgstr ""
@@ -1180,6 +1214,9 @@ msgid "The download buttons could not be loaded"
 msgstr ""
 
 msgid "Download failed, no file was saved"
+msgstr ""
+
+msgid "The deletion was not queued and nothing was deleted"
 msgstr ""
 
 msgid "The import summary of this upload is empty"

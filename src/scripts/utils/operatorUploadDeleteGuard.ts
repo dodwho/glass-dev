@@ -32,13 +32,15 @@ export type GuardedDeleteOutcome<T> = { refusal: string } | { results: T[] };
 /**
  * Reads every upload first and deletes none unless all of them pass, so a submission is never left half deleted. A read
  * that fails is a refusal: what the upload holds is then unknown. Nothing is written before the checks are done.
+ * deleteOne gets the upload as read: one already deleted (a run that failed on its documents) must not be written again.
  */
 export async function deleteUploadsIfResolved<T>(params: {
     uploadIds: Id[];
     getUpload: (id: Id) => Promise<GlassUploads>;
-    deleteOne: (id: Id) => Promise<T>;
+    deleteOne: (id: Id, upload: GlassUploads) => Promise<T>;
 }): Promise<GuardedDeleteOutcome<T>> {
     const { uploadIds, getUpload, deleteOne } = params;
+    const uploads: { id: Id; upload: GlassUploads }[] = [];
     for (const id of uploadIds) {
         let upload: GlassUploads;
         try {
@@ -50,8 +52,22 @@ export async function deleteUploadsIfResolved<T>(params: {
         }
         const refusal = getUnresolvedUploadRefusal(upload);
         if (refusal) return { refusal };
+        uploads.push({ id, upload });
     }
     const results: T[] = [];
-    for (const id of uploadIds) results.push(await deleteOne(id));
+    for (const { id, upload } of uploads) results.push(await deleteOne(id, upload));
     return { results };
+}
+
+/**
+ * Reads an upload for an operator delete, including one whose record is already deleted: a delete that failed on its
+ * documents leaves the record deleted and its documents stored, and only the shared delete can finish them.
+ */
+export async function readUploadIncludingDeleted(
+    getByIdIncludingDeleted: (id: Id) => Promise<Maybe<GlassUploads>>,
+    id: Id
+): Promise<GlassUploads> {
+    const upload = await getByIdIncludingDeleted(id);
+    if (!upload) throw new Error(`no upload with id ${id} exists`);
+    return upload;
 }

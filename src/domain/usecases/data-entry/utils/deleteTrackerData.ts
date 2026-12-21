@@ -65,13 +65,24 @@ export function deleteEvents(
     );
 }
 
-/** An upload's delete summary: a success only when none of the records still exists. */
+/** First words of the summary error when DHIS2 refused the delete for a missing authority (see getDeleteImportSummary). */
+export const DELETE_NOT_ALLOWED_FOR_ACCOUNT = "This account is not allowed to delete these records:";
+
+// DHIS2 E1100 / E1103: deleting a record with enrollments or events needs F_TEI_CASCADE_DELETE or
+// F_ENROLLMENT_CASCADE_DELETE. The message names the authority (seen on DEV, 11 Dec 2026).
+const MISSING_CASCADE_AUTHORITY = /F_(TEI|ENROLLMENT)_CASCADE_DELETE/;
+
+/**
+ * An upload's delete summary: a success only when none of the records still exists. When DHIS2 refused for a missing
+ * authority, deleting again fails the same way for the same account, so the text does not invite a retry.
+ */
 export function getDeleteImportSummary({ total, remaining, failures }: DeleteResult): ImportSummary {
     const notDeleted = remaining.length;
     const failureErrors = _(failures)
         .countBy()
         .map((count, error) => ({ error, count }))
         .value();
+    const notAllowed = failures.some(failure => MISSING_CASCADE_AUTHORITY.test(failure));
 
     return {
         status: notDeleted === 0 ? "SUCCESS" : "ERROR",
@@ -82,7 +93,9 @@ export function getDeleteImportSummary({ total, remaining, failures }: DeleteRes
                 ? []
                 : [
                       {
-                          error: `${notDeleted} of ${total} records could not be deleted. Delete the upload again to retry.`,
+                          error: notAllowed
+                              ? `${DELETE_NOT_ALLOWED_FOR_ACCOUNT} DHIS2 refused to delete ${notDeleted} of ${total} records because they have enrolments or events, which this account may not delete. Deleting again will fail the same way. The upload and its remaining records were kept. Please contact the GLASS team to delete this upload.`
+                              : `${notDeleted} of ${total} records could not be deleted. Delete the upload again to retry.`,
                           count: notDeleted,
                       },
                       ...failureErrors,

@@ -185,6 +185,31 @@ export class GlassUploadsProgramRepository implements GlassUploadsRepository {
         return this.updateUpload(id, { deletionRequest: request });
     }
 
+    /**
+     * Takes the deletion request off the upload again, for a delete that was refused with nothing deleted. A value
+     * is removed in DHIS2 only by sending null for it (see mapUploadToEvent), and no other write sends the three
+     * deletion values as null, so this is the one place that does. Everything else on the event is sent as read.
+     */
+    withdrawDeletionRequest(id: Id): FutureData<void> {
+        return this.getById(id).flatMap(upload => {
+            const event = this.mapUploadToEvent({ ...upload, deletionRequest: undefined });
+            const cleared = [
+                uploadsDHIS2Ids.deletionRequestedBy,
+                uploadsDHIS2Ids.deletionRequestedAt,
+                uploadsDHIS2Ids.deletionReason,
+            ].map(dataElement => ({ dataElement, value: null })) as unknown as D2TrackerEventToPost["dataValues"];
+            const withdrawn: D2TrackerEventToPost = { ...event, dataValues: [...event.dataValues, ...cleared] };
+
+            return apiToFuture(
+                this.api.tracker.post({ importStrategy: "CREATE_AND_UPDATE" }, { events: [withdrawn] })
+            ).flatMap(response =>
+                response.status === "OK"
+                    ? Future.success(undefined)
+                    : Future.error(`Error withdrawing the deletion request: ${response.message}`)
+            );
+        });
+    }
+
     getDeletedUploadsByModuleOU(module: Id, orgUnit: Id): FutureData<GlassUploads[]> {
         return this.getEventsWithFilters({
             orgUnit,

@@ -44,7 +44,7 @@ import {
 } from "../../../domain/entities/GlassDataSubmission";
 import { GlassUploads, secondaryUploadMayHoldValues } from "../../../domain/entities/GlassUploads";
 import { GlassAsyncUpload } from "../../../domain/entities/GlassAsyncUploads";
-import { UploadDeleted } from "../../../domain/usecases/DeleteDocumentInfoByUploadIdUseCase";
+import { isUploadDeletedFilesLeft, UploadDeleted } from "../../../domain/usecases/DeleteDocumentInfoByUploadIdUseCase";
 import { GlassAsyncDeletionStatus } from "../../../domain/entities/GlassAsyncDeletions";
 import { UploadStatusChip } from "../status-chip/UploadStatusChip";
 import { toneOfDisplayState } from "../status-chip/uploadStatusTone";
@@ -52,6 +52,8 @@ import { getUploadDisplayState, getUploadStatusNotice, getUploadStatusText } fro
 import { deleteAmrPairSampleFirst } from "../../../domain/usecases/data-entry/amr/deleteAmrPairSampleFirst";
 import { sampleDeleteRefusalKind } from "../../../domain/usecases/data-entry/amr/preflightSampleDelete";
 import { ImportSummary } from "../../../domain/entities/data-entry/ImportSummary";
+import { getDeletedCountText, getDeleteRefusalText, getUploadNotRemovedText } from "./deletionFeedback";
+import { getDeleteFailure } from "../../../domain/usecases/data-entry/utils/deleteFailure";
 
 export interface UploadsTableBodyProps {
     rows?: UploadsDataItem[];
@@ -66,7 +68,10 @@ export interface UploadsTableBodyProps {
 
 // What a country user is told when a delete returned an ERROR. A SAMPLE delete that was refused on purpose (the stored
 // values differ from the file, or could not be read) gets a fixed message and never the details, which stay in the logs.
-function deleteErrorMessage(sampleSummary: ImportSummary | undefined): string {
+// A refusal the user can act on (account not allowed, import may still be running) is shown as it is.
+function deleteErrorMessage(sampleSummary: ImportSummary | undefined, primarySummary?: ImportSummary): string {
+    const refusal = getDeleteRefusalText(primarySummary, sampleSummary);
+    if (refusal) return refusal;
     switch (sampleDeleteRefusalKind(sampleSummary)) {
         case "changed-values":
             return i18n.t(
@@ -77,8 +82,10 @@ function deleteErrorMessage(sampleSummary: ImportSummary | undefined): string {
                 "GLASS did not delete this upload because it could not check the data currently stored in GLASS. Nothing was deleted. Please try again later; if this keeps happening, please contact the GLASS team."
             );
         default:
-            return i18n.t(
-                "An Error occured deleting the data, exiting. Please try again or contact your administrator."
+            // "N of M records could not be deleted. Delete the upload again to retry." is our own text and tells the user what to do.
+            return (
+                getDeleteFailure([primarySummary, sampleSummary])?.retryLead ??
+                i18n.t("An Error occured deleting the data, exiting. Please try again or contact your administrator.")
             );
     }
 }
@@ -250,12 +257,78 @@ export const UploadsTableBody: React.FC<UploadsTableBodyProps> = ({
         [asyncUploads]
     );
 
+    /** The uploads whose deletion request manageDeleteDataset writes: both files of a pair, or the row itself. */
+    const getDeletionRequestIds = useCallback(
+        (uploadDataItem: UploadsDataItem): Id[] => {
+            const ids = getPrimaryAndSecondaryUploadIdsByUploadDataItem(uploadDataItem);
+            return ids.length > 0 ? ids : [uploadDataItem.id];
+        },
+        [getPrimaryAndSecondaryUploadIdsByUploadDataItem]
+    );
+
+    /**
+     * A delete that was refused with nothing deleted must not leave "deletion requested by ... because ..." on the
+     * upload record. Only a refusal that provably deleted nothing (no permission, or the SAMPLE check) is withdrawn;
+     * after any other error the request stays, because records may be gone and a retry will write it again.
+     */
+    const withdrawRequestIfNothingDeleted = useCallback(
+        (
+            uploadDataItem: UploadsDataItem,
+            primarySummary: ImportSummary | undefined,
+            secondarySummary: ImportSummary | undefined
+        ) => {
+            const failure = getDeleteFailure([primarySummary, secondarySummary]);
+            const refusedWithNothingDeleted =
+                (failure?.noPermission && failure.nothingDeleted) ||
+                sampleDeleteRefusalKind(secondarySummary) !== undefined;
+            if (!refusedWithNothingDeleted) return;
+
+            compositionRoot.glassUploads.withdrawDeletionRequest(getDeletionRequestIds(uploadDataItem)).run(
+                () => {},
+                error => {
+                    console.error(error);
+                    snackbar.warning(
+                        i18n.t(
+                            "The upload was not deleted, but its record still says a deletion was requested. Please tell the GLASS team."
+                        )
+                    );
+                }
+            );
+        },
+        [compositionRoot.glassUploads, getDeletionRequestIds, snackbar]
+    );
+
     //Deleting a dataset completely has the following steps*:
     //1. Delete corresponsding datasetValue/event for each row in the file.
     //2. Delete corresponding document from DHIS
     //3. Delete corresponding 'upload' and 'document' from Datastore
     //* If it's a file from a GLASS module with property hasAsyncDeletion === true and the number of rows is greater than maxNumberOfRowsToSyncDeletion,
     // then it is only set to async deletion in Datastore key
+    // The data is deleted, then removing the upload failed. When its record is already deleted it has left the list,
+    // so its stored file and lists are handed to the deletion server, the only one that can still find them. The list
+    // is refreshed either way, so it shows what is really left.
+    const reportUploadNotRemoved = useCallback(
+        (upload: { id: Id; fileName: string }, error: string) => {
+            console.error(error);
+            const filesLeft = isUploadDeletedFilesLeft(error);
+            const finish = (queued: boolean) => {
+                snackbar.error(getUploadNotRemovedText({ fileName: upload.fileName, error, filesLeft, queued }));
+                refreshUploads({});
+                refreshAsyncUploads({});
+                setLoading(false);
+            };
+            if (!filesLeft) return finish(false);
+            compositionRoot.glassUploads.setToAsyncDeletions(upload.id).run(
+                () => finish(true),
+                queueError => {
+                    console.error(queueError);
+                    finish(false);
+                }
+            );
+        },
+        [compositionRoot, refreshAsyncUploads, refreshUploads, snackbar]
+    );
+
     const deleteDataset = useCallback(() => {
         if (!rowToDelete || asyncDeletionsState.kind !== "loaded" || currentModule.kind !== "loaded") return;
 
@@ -273,13 +346,29 @@ export const UploadsTableBody: React.FC<UploadsTableBodyProps> = ({
             rowToDelete?.rows &&
             rowToDelete?.rows > (currentModule.data.maxNumberOfRowsToSyncDeletion || 0)
         ) {
-            if (isAlreadyMarkedToBeDeleted(rowToDelete)) return;
+            if (isAlreadyMarkedToBeDeleted(rowToDelete)) {
+                setLoading(false);
+                hideDeleteConfirmationDialog();
+                return;
+            }
 
-            setToAsyncDeletions(rowToDelete.id);
-            refreshUploads({}); //Trigger re-render of parent
-            refreshAsyncUploads({});
-            setLoading(false);
-            hideDeleteConfirmationDialog();
+            // The screen stays busy until the queue entry is saved and read back; a failure takes the request off again.
+            setToAsyncDeletions(rowToDelete.id, {
+                onQueued: () => {
+                    refreshUploads({}); //Trigger re-render of parent
+                    refreshAsyncUploads({});
+                    setLoading(false);
+                    hideDeleteConfirmationDialog();
+                },
+                onFailed: () => {
+                    compositionRoot.glassUploads.withdrawDeletionRequest(getDeletionRequestIds(rowToDelete)).run(
+                        () => {},
+                        error => console.error(error)
+                    );
+                    setLoading(false);
+                    hideDeleteConfirmationDialog();
+                },
+            });
         } else {
             const { primaryFileToDelete, secondaryFileToDelete } = getPrimaryAndSecondaryFilesToDelete(
                 rowToDelete,
@@ -325,44 +414,52 @@ export const UploadsTableBody: React.FC<UploadsTableBodyProps> = ({
                                         deletePrimaryFileSummary?.status === "ERROR" ||
                                         deleteSecondaryFileSummary?.status === "ERROR"
                                     ) {
-                                        snackbar.error(deleteErrorMessage(deleteSecondaryFileSummary));
+                                        snackbar.error(
+                                            deleteErrorMessage(deleteSecondaryFileSummary, deletePrimaryFileSummary)
+                                        );
+                                        withdrawRequestIfNothingDeleted(
+                                            rowToDelete,
+                                            deletePrimaryFileSummary,
+                                            deleteSecondaryFileSummary
+                                        );
                                         setLoading(false);
                                         return;
                                     }
 
-                                    if (deletePrimaryFileSummary) {
-                                        if (
-                                            primaryFileToDelete?.status === "COMPLETED" &&
-                                            setIsDatasetMarkAsCompleted
-                                        ) {
-                                            setIsDatasetMarkAsCompleted && setIsDatasetMarkAsCompleted(false);
-                                        }
-
-                                        if (isInUploadedAsync(primaryFileToDelete)) {
-                                            snackbar.info("Upload cancelled");
-                                        } else {
-                                            const itemsDeleted =
-                                                currentModuleAccess.moduleName === "AMC" ? "products" : "rows";
-                                            let message = `${primaryFileToDelete?.rows} ${itemsDeleted} deleted for ${
-                                                moduleProperties.get(currentModuleAccess.moduleName)?.primaryFileType
-                                            } file`;
-                                            if (currentModuleAccess.moduleName === "AMC") {
-                                                message = `${primaryFileToDelete?.rows} ${itemsDeleted} deleted for ${
-                                                    moduleProperties.get(currentModuleAccess.moduleName)
-                                                        ?.primaryFileType
-                                                } file and its corresponding calculated substance consumption data if any`;
-                                            }
-                                            if (secondaryFileToDelete && deleteSecondaryFileSummary) {
-                                                message =
-                                                    message +
-                                                    ` and ${secondaryFileToDelete.rows} rows deleted for ${
-                                                        moduleProperties.get(currentModuleAccess.moduleName)
-                                                            ?.secondaryFileType
-                                                    } file.`;
-                                            }
-                                            snackbar.info(message);
-                                        }
+                                    if (
+                                        deletePrimaryFileSummary &&
+                                        primaryFileToDelete?.status === "COMPLETED" &&
+                                        setIsDatasetMarkAsCompleted
+                                    ) {
+                                        setIsDatasetMarkAsCompleted(false);
                                     }
+
+                                    // Shown once the upload itself is removed too, with the counts DHIS2 confirmed.
+                                    const { primaryFileType, secondaryFileType } =
+                                        moduleProperties.get(currentModuleAccess.moduleName) ?? {};
+                                    const deletedMessage = !deletePrimaryFileSummary
+                                        ? undefined
+                                        : isInUploadedAsync(primaryFileToDelete)
+                                        ? "Upload cancelled"
+                                        : _.compact([
+                                              getDeletedCountText(primaryFileType, deletePrimaryFileSummary),
+                                              currentModuleAccess.moduleName === "AMC"
+                                                  ? i18n.t(
+                                                        "Its calculated substance consumption data, if any, was deleted too."
+                                                    )
+                                                  : undefined,
+                                              secondaryFileToDelete && deleteSecondaryFileSummary
+                                                  ? getDeletedCountText(secondaryFileType, deleteSecondaryFileSummary)
+                                                  : undefined,
+                                          ]).join(" ");
+                                    const deletedAll = (...deleted: UploadDeleted[]) => {
+                                        refreshUploads({}); //Trigger re-render of parent
+                                        refreshAsyncUploads({});
+                                        setLoading(false);
+                                        hideDeleteConfirmationDialog();
+                                        if (deletedMessage) snackbar.info(deletedMessage);
+                                        warnIfStatusNotReset(...deleted);
+                                    };
 
                                     if (primaryFileToDelete) {
                                         compositionRoot.glassDocuments.deleteByUploadId(primaryFileToDelete.id).run(
@@ -371,34 +468,16 @@ export const UploadsTableBody: React.FC<UploadsTableBodyProps> = ({
                                                     compositionRoot.glassDocuments
                                                         .deleteByUploadId(secondaryFileToDelete.id)
                                                         .run(
-                                                            secondaryDeleted => {
-                                                                refreshUploads({}); //Trigger re-render of parent
-                                                                refreshAsyncUploads({});
-                                                                setLoading(false);
-                                                                hideDeleteConfirmationDialog();
-                                                                warnIfStatusNotReset(primaryDeleted, secondaryDeleted);
-                                                            },
-                                                            error => {
-                                                                snackbar.error(
-                                                                    `Error deleting file, error : ${error} `
-                                                                );
-                                                                console.error(error);
-                                                                setLoading(false);
-                                                            }
+                                                            secondaryDeleted =>
+                                                                deletedAll(primaryDeleted, secondaryDeleted),
+                                                            error =>
+                                                                reportUploadNotRemoved(secondaryFileToDelete, error)
                                                         );
                                                 } else {
-                                                    refreshUploads({}); //Trigger re-render of parent
-                                                    refreshAsyncUploads({});
-                                                    setLoading(false);
-                                                    hideDeleteConfirmationDialog();
-                                                    warnIfStatusNotReset(primaryDeleted);
+                                                    deletedAll(primaryDeleted);
                                                 }
                                             },
-                                            error => {
-                                                snackbar.error(`Error deleting file, error : ${error} `);
-                                                console.error(error);
-                                                setLoading(false);
-                                            }
+                                            error => reportUploadNotRemoved(primaryFileToDelete, error)
                                         );
                                     }
                                 },
@@ -440,6 +519,11 @@ export const UploadsTableBody: React.FC<UploadsTableBodyProps> = ({
                                     deleteSecondaryFileSummary => {
                                         if (deleteSecondaryFileSummary?.status === "ERROR") {
                                             snackbar.error(deleteErrorMessage(deleteSecondaryFileSummary));
+                                            withdrawRequestIfNothingDeleted(
+                                                rowToDelete,
+                                                undefined,
+                                                deleteSecondaryFileSummary
+                                            );
                                             setLoading(false);
                                             return;
                                         }
@@ -451,13 +535,10 @@ export const UploadsTableBody: React.FC<UploadsTableBodyProps> = ({
                                                 setIsDatasetMarkAsCompleted && setIsDatasetMarkAsCompleted(false);
                                             }
 
-                                            const itemsDeleted =
-                                                currentModuleAccess.moduleName === "AMC" ? "substances" : "rows";
-                                            const message = ` ${
-                                                secondaryFileToDelete.rows
-                                            } ${itemsDeleted} deleted for ${
-                                                moduleProperties.get(currentModuleAccess.moduleName)?.secondaryFileType
-                                            } file.`;
+                                            const message = getDeletedCountText(
+                                                moduleProperties.get(currentModuleAccess.moduleName)?.secondaryFileType,
+                                                deleteSecondaryFileSummary
+                                            );
                                             compositionRoot.glassDocuments
                                                 .deleteByUploadId(secondaryFileToDelete.id)
                                                 .run(
@@ -469,11 +550,7 @@ export const UploadsTableBody: React.FC<UploadsTableBodyProps> = ({
                                                         snackbar.info(message);
                                                         warnIfStatusNotReset(deleted);
                                                     },
-                                                    error => {
-                                                        snackbar.error(`Error deleting file, error : ${error} `);
-                                                        console.error(error);
-                                                        setLoading(false);
-                                                    }
+                                                    error => reportUploadNotRemoved(secondaryFileToDelete, error)
                                                 );
                                         }
                                     },
@@ -494,11 +571,7 @@ export const UploadsTableBody: React.FC<UploadsTableBodyProps> = ({
                                         snackbar.info("Upload deleted successfully");
                                         warnIfStatusNotReset(deleted);
                                     },
-                                    error => {
-                                        snackbar.error(`Error deleting file, error : ${error} `);
-                                        console.error(error);
-                                        setLoading(false);
-                                    }
+                                    error => reportUploadNotRemoved(secondaryFileToDelete, error)
                                 );
                             else {
                                 setLoading(false);
@@ -528,10 +601,13 @@ export const UploadsTableBody: React.FC<UploadsTableBodyProps> = ({
         compositionRoot,
         currentModule,
         currentModuleAccess.moduleName,
+        getDeletionRequestIds,
         isAlreadyMarkedToBeDeleted,
         refreshUploads,
         refreshAsyncUploads,
+        reportUploadNotRemoved,
         rowToDelete,
+        withdrawRequestIfNothingDeleted,
         rows,
         setIsDatasetMarkAsCompleted,
         setToAsyncDeletions,
@@ -549,15 +625,21 @@ export const UploadsTableBody: React.FC<UploadsTableBodyProps> = ({
         )
             return;
 
+        // Asked twice (two tabs, a slow screen): nothing is written, the first request stands.
+        if (isAlreadyMarkedToBeDeleted(rowToDelete)) {
+            snackbar.info(i18n.t("This upload is already waiting to be deleted. Nothing was changed."));
+            return;
+        }
+
         const isRowInAsyncUploads = isSetToBeUploadedAsync(rowToDelete);
-        const uploadIds = getPrimaryAndSecondaryUploadIdsByUploadDataItem(rowToDelete);
+        const uploadIds = getDeletionRequestIds(rowToDelete);
 
         // Busy from the first write: a second click must not start a second delete (review D3).
         setLoading(true);
         // Who asks for the deletion and why is written on the upload events before anything is deleted.
         compositionRoot.glassUploads
             .requestDeletion({
-                uploadIds: uploadIds.length > 0 ? uploadIds : [rowToDelete.id],
+                uploadIds,
                 requestedBy: currentUser.username,
                 reason: deleteReason,
             })
@@ -589,7 +671,8 @@ export const UploadsTableBody: React.FC<UploadsTableBodyProps> = ({
     }, [
         currentUser.username,
         deleteReason,
-        getPrimaryAndSecondaryUploadIdsByUploadDataItem,
+        getDeletionRequestIds,
+        isAlreadyMarkedToBeDeleted,
         asyncDeletionsState.kind,
         compositionRoot.glassUploads,
         currentModule.kind,

@@ -13,7 +13,7 @@ import { GlassDocumentsRepository } from "../../repositories/GlassDocumentsRepos
 import { GlassModuleRepository } from "../../repositories/GlassModuleRepository";
 import { GlassUploadsRepository } from "../../repositories/GlassUploadsRepository";
 import { InstanceRepository } from "../../repositories/InstanceRepository";
-import { DeleteDocumentInfoByUploadIdUseCase } from "../DeleteDocumentInfoByUploadIdUseCase";
+import { DeleteDocumentInfoByUploadIdUseCase, isUploadDeletedFilesLeft } from "../DeleteDocumentInfoByUploadIdUseCase";
 
 function upload(id: string, status: string, module = "amcModuleId"): GlassUploads {
     return { id, status, module, orgUnit: "ou1", period: "2024", fileId: `file-${id}` } as GlassUploads;
@@ -279,7 +279,9 @@ describe("DeleteDocumentInfoByUploadIdUseCase: retry after the record is deleted
     it("the first run fails on the document, the second finishes the documents without deleting the record again", async () => {
         const { run, deleteUpload, deleteDocumentApi } = retrySetup();
 
-        expect((await run()).error).toBe("network down");
+        const first = await run();
+        expect(first.error).toBe("UPLOAD DELETED, FILES LEFT: upload u1: network down");
+        expect(isUploadDeletedFilesLeft(first.error)).toBe(true);
 
         const second = await run();
 
@@ -287,5 +289,26 @@ describe("DeleteDocumentInfoByUploadIdUseCase: retry after the record is deleted
         expect(deleteUpload).toHaveBeenCalledTimes(1);
         expect(deleteDocumentApi).toHaveBeenCalledWith("file-u1");
         expect(deleteDocumentApi).toHaveBeenCalledWith("events-u1");
+    });
+
+    // Only a failure after the record is gone is tagged: the callers hand those documents to the deletion server.
+    it("a failure of the record delete itself is not tagged as files left: the upload is still in the list", async () => {
+        const { run, deleteUpload, deleteDocumentApi } = retrySetup();
+        deleteUpload.mockImplementationOnce(() => Future.error("HTTP 500"));
+
+        const result = await run();
+
+        expect(result.error).toBe("HTTP 500");
+        expect(isUploadDeletedFilesLeft(result.error)).toBe(false);
+        expect(deleteDocumentApi).not.toHaveBeenCalled();
+    });
+
+    it("a failed id-list document after the country file is gone is tagged too", async () => {
+        const { run, deleteDocumentApi } = retrySetup();
+        deleteDocumentApi.mockImplementation((id: string) =>
+            id === "events-u1" ? Future.error<string, void>("HTTP 503") : Future.success<void, string>(undefined)
+        );
+
+        expect(isUploadDeletedFilesLeft((await run()).error)).toBe(true);
     });
 });

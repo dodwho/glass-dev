@@ -160,6 +160,19 @@ export const UploadFiles: React.FC<UploadFilesProps> = ({
             setImportLoading(false);
             changeStep(2);
         };
+        // The data is in DHIS2 but the upload still says UPLOADED, so it cannot be completed: the page stays here
+        // instead of moving on to a clean summary, and says what to do.
+        const statusNotSaved = (error: unknown) => {
+            snackbar.error(
+                withUserReason(
+                    i18n.t(
+                        "The file was imported, but its upload could not be marked as imported, so it cannot be completed. Do not upload the file again. In the list of uploads, delete this upload and then upload the file again; if that fails, contact the GLASS team"
+                    ),
+                    error
+                )
+            );
+            setImportLoading(false);
+        };
 
         if (primaryFile) {
             setImportLoading(true);
@@ -236,10 +249,7 @@ export const UploadFiles: React.FC<UploadFilesProps> = ({
                                         id: primaryUploadId,
                                         status: moduleName === "AMC" ? "IMPORTED" : "VALIDATED",
                                     })
-                                    .run(goToChecks, error => {
-                                        snackbar.error(withUserReason(i18n.t("Failed to set upload status"), error));
-                                        goToChecks();
-                                    });
+                                    .run(goToChecks, statusNotSaved);
                             else goToChecks();
                         };
 
@@ -311,10 +321,7 @@ export const UploadFiles: React.FC<UploadFilesProps> = ({
                                         id: secondaryUploadId,
                                         status: moduleName === "AMC" ? "IMPORTED" : "VALIDATED",
                                     })
-                                    .run(goToChecks, error => {
-                                        snackbar.error(withUserReason(i18n.t("Failed to set upload status"), error));
-                                        goToChecks();
-                                    });
+                                    .run(goToChecks, statusNotSaved);
                         }
                         goToChecks();
                     },
@@ -370,7 +377,11 @@ export const UploadFiles: React.FC<UploadFilesProps> = ({
             setImportLoading(true);
             compositionRoot.glassUploads.setToAsyncUploads(primaryUploadId, secondaryUploadId).run(
                 () => {
-                    snackbar.info(`File marked to be uploaded asynchronously`);
+                    snackbar.info(
+                        i18n.t(
+                            "File marked to be uploaded asynchronously. It is not imported yet: the server imports it in the background. You can leave this page; the Status column shows how far it is."
+                        )
+                    );
                     setImportLoading(false);
                     setPrimaryUploadId(undefined);
                     setSecondaryUploadId(undefined);
