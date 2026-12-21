@@ -28,6 +28,7 @@ const PREPARE_KEY_CLI = [
  * directly, like the prepare-key command. Only the readiness readers read the old DataStore key (GET only).
  */
 const OPERATOR_TOOLS = [
+    "scripts/consistency_diagnostics.ts",
     "scripts/submissions_readiness.ts",
     "scripts/repair_submission_status.ts",
     "scripts/utils/repairSubmissionStatus.ts",
