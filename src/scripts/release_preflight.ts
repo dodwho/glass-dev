@@ -38,14 +38,17 @@ import {
 import { GlassModule } from "../domain/entities/GlassModule";
 import { EGASP_FIELDS, getEgaspReliedOptionCodes } from "../domain/usecases/data-entry/egasp/egaspChecks";
 import {
+    checkApproverMapping,
     collectReferenceIds,
     findMissing,
     findOptionDrift,
     NamedId,
     ProgramDataElement,
     REFERENCE_METADATA_TYPES,
+    StageSharing,
     submissionsProgramVerdict,
     submissionsStageReliance,
+    toStageSharing,
 } from "./utils/releasePreflightChecks";
 import { dataSubmissionsProgramIds } from "../data/repositories/utils/dataSubmissionsProgram";
 
@@ -145,19 +148,47 @@ async function checkSubmissionsProgram(api: D2Api): Promise<boolean> {
     const stageProblems =
         "error" in program
             ? [program.error]
-            : submissionsStageReliance().flatMap(({ stage, dataElements, codes }) => {
+            : submissionsStageReliance().flatMap(({ stage, name, dataElements, codes }) => {
                   const found = program.stages.programStages?.find(programStage => programStage.id === stage);
-                  if (!found) return [`stage ${names[stage]} (${stage}) is not in the program`];
+                  if (!found) return [`stage ${name} (${stage}) is not in the program`];
                   const elements = found.programStageDataElements.map(({ dataElement }) => dataElement);
                   return findOptionDrift(elements, dataElements, codes, names).map(
-                      problem => `stage ${names[stage]}: ${problem}`
+                      problem => `stage ${name}: ${problem}`
                   );
               });
 
+    const {
+        writers,
+        mapping: approverProblems,
+        info,
+    } = await checkApproverMapping(
+        () => api.dataStore("glass").get<GlassModule[]>("modules").getData(),
+        stage => readStageSharing(api, stage)
+    );
+    if (info) console.log(`INFO  ${info}`);
+    // Who can write a WHO decision is a security fact, not a readiness gap: it fails whatever the switch says, so a country
+    // group with write is never a WARN that a green preflight hides before the cutover.
+    writers.forEach(problem => console.log(`FAIL  WHO stage writers: ${problem}`));
+
     const general = await api.get<{ dataSubmissionsStore?: unknown }>("/dataStore/glass/general").getData();
-    const { ok, lines } = submissionsProgramVerdict(general?.dataSubmissionsStore, [...missingIds, ...stageProblems]);
+    const { ok, lines } = submissionsProgramVerdict(general?.dataSubmissionsStore, [
+        ...missingIds,
+        ...stageProblems,
+        ...approverProblems,
+    ]);
     lines.forEach(line => console.log(line));
-    return ok;
+    return ok && writers.length === 0;
+}
+
+/** The sharing of one stage as DHIS2 returns it, in either shape; an unreadable stage is `undefined`, which is reported. */
+async function readStageSharing(api: D2Api, stage: string): Promise<StageSharing | undefined> {
+    const raw = await api
+        .get<unknown>(`/programStages/${stage}`, {
+            fields: "publicAccess,userGroupAccesses[id,access],userAccesses[id,access],sharing",
+        })
+        .getData()
+        .catch(() => undefined);
+    return toStageSharing(raw);
 }
 
 async function main(): Promise<void> {

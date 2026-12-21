@@ -37,6 +37,34 @@ const programWith = (options: FakeOptions = {}, initial: GlassDataSubmission[] =
 const createdEntityIds = (program: ReturnType<typeof fakeProgram>) =>
     program.requests.posts.flatMap(({ request }) => (request.trackedEntities ?? []).map((e: any) => e.trackedEntity));
 
+describe("GlassDataSubmissionProgramRepository.createPrepared: a module with no WHO stage", () => {
+    it("answers a WHO change for it with an error value, posts nothing, and does not throw out of the Future mapper", async () => {
+        const program = programWith();
+        const withDecision = candidate({
+            module: "moduleWithoutStage",
+            status: "APPROVED",
+            statusHistory: [
+                { to: "PENDING_APPROVAL", changedAt: "2024-01-01T00:00:00.000Z" },
+                { from: "PENDING_APPROVAL", to: "APPROVED", changedAt: "2024-01-02T00:00:00.000Z" },
+            ],
+        });
+
+        const result = await prepare(program, withDecision);
+
+        expect(result.data).toBeUndefined();
+        expect(result.error).toMatch(/moduleWithoutStage has no WHO decision stage/);
+        expect(program.requests.posts).toHaveLength(0);
+    });
+
+    it("still creates it when its history holds no WHO decision (country changes only)", async () => {
+        const program = programWith();
+
+        const result = await prepare(program, candidate({ module: "moduleWithoutStage" }));
+
+        expect(result.data).toMatchObject({ result: "CREATED" });
+    });
+});
+
 describe("GlassDataSubmissionProgramRepository.createPrepared: create once under the derived tracked-entity uid", () => {
     it("creates the tracked entity under the uid derived from the key, not under the candidate's own id", async () => {
         const program = programWith();

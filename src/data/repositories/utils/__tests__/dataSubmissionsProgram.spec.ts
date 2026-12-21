@@ -4,7 +4,10 @@ import {
     dataSubmissionsProgramIds as ids,
     findDataSubmissionProblems,
     findHistoryDifference,
+    findWrongStageDecisions,
     historyFromEvents,
+    isWhoStage,
+    RESERVED_EAR_WHO_STAGE,
     nextChangedAt,
     problemInEvents,
     problemInKey,
@@ -13,6 +16,8 @@ import {
     stageOfStatusChange,
     toStageEvent,
     toTrackedEntity,
+    whoStageByModule,
+    whoStageOfModule,
 } from "../dataSubmissionsProgram";
 import { GlassDataSubmission, StatusHistoryType } from "../../../../domain/entities/GlassDataSubmission";
 
@@ -50,10 +55,15 @@ describe("stageOfStatusChange", () => {
         expect(stageOfStatusChange({ from: "PENDING_APPROVAL", to: "REJECTED" })).toBe("WHO");
         expect(stageOfStatusChange({ from: "PENDING_UPDATE_APPROVAL", to: "UPDATE_REQUEST_ACCEPTED" })).toBe("WHO");
         expect(stageOfStatusChange({ from: "PENDING_APPROVAL", to: "NOT_COMPLETED" })).toBe("WHO");
+        // Operator resets of a locked submission act for WHO (no country path makes them).
+        expect(stageOfStatusChange({ from: "APPROVED", to: "NOT_COMPLETED" })).toBe("WHO");
+        expect(stageOfStatusChange({ from: "PENDING_UPDATE_APPROVAL", to: "NOT_COMPLETED" })).toBe("WHO");
 
         expect(stageOfStatusChange({ to: "NOT_COMPLETED" })).toBe("COUNTRY");
         expect(stageOfStatusChange({ from: "COMPLETE", to: "NOT_COMPLETED" })).toBe("COUNTRY");
-        expect(stageOfStatusChange({ from: "APPROVED", to: "NOT_COMPLETED" })).toBe("COUNTRY");
+        expect(stageOfStatusChange({ from: "REJECTED", to: "NOT_COMPLETED" })).toBe("COUNTRY");
+        // No WHO code for COMPLETE: stays a country change, which the read then blocks (rule 6).
+        expect(stageOfStatusChange({ from: "APPROVED", to: "COMPLETE" })).toBe("COUNTRY");
         expect(stageOfStatusChange({ from: "COMPLETE", to: "PENDING_APPROVAL" })).toBe("COUNTRY");
         expect(stageOfStatusChange({ from: "APPROVED", to: "PENDING_UPDATE_APPROVAL" })).toBe("COUNTRY");
     });
@@ -87,7 +97,7 @@ describe("toTrackedEntity", () => {
 
     it("puts a decision on the WHO stage with the decided key and the previous status", () => {
         const approval = events[3];
-        expect(approval?.programStage).toBe(ids.whoStage);
+        expect(approval?.programStage).toBe(whoStageByModule.get(AMR));
         expect(approval?.dataValues).toEqual([
             { dataElement: ids.whoDecision, value: "APPROVED" },
             { dataElement: ids.decidedKey, value: `${AMR}|VPesUmegQpP|2022` },
@@ -105,7 +115,7 @@ describe("toTrackedEntity", () => {
     });
 
     it("reads back as the same history (the check the migration runs on every submission)", () => {
-        const stored = historyFromEvents(events);
+        const stored = historyFromEvents(events, AMR);
         expect(findHistoryDifference(submission().statusHistory, stored)).toBeUndefined();
         expect(stored[4]?.changedBy).toEqual({ id: "DFIVmLf8vNg", username: "burundi2" });
     });
@@ -113,7 +123,7 @@ describe("toTrackedEntity", () => {
 
 describe("findHistoryDifference", () => {
     const source = submission().statusHistory;
-    const stored = historyFromEvents(toTrackedEntity(submission()).enrollments[0]?.events ?? []);
+    const stored = historyFromEvents(toTrackedEntity(submission()).enrollments[0]?.events ?? [], AMR);
 
     it("reports a missing change, a changed status and a lost changed-by", () => {
         expect(findHistoryDifference(source, stored.slice(1))).toBe("7 changes expected, 6 stored");
@@ -131,6 +141,26 @@ describe("findHistoryDifference", () => {
 });
 
 describe("findDataSubmissionProblems", () => {
+    it("names a stored history that the program read would block: a country step back to edit mode after a lock", () => {
+        const history = submission().statusHistory.slice(0, 4);
+        const unlocked = submission({
+            status: "COMPLETE",
+            statusHistory: [...history, { from: "APPROVED", to: "COMPLETE", changedAt: "2024-01-01T00:00:00.000Z" }],
+        });
+        expect(findDataSubmissionProblems([unlocked], modules)).toEqual([
+            expect.stringMatching(/from APPROVED back to COMPLETE.*blocked once moved/),
+        ]);
+        const reset = submission({
+            status: "NOT_COMPLETED",
+            statusHistory: [
+                ...history,
+                { from: "APPROVED", to: "NOT_COMPLETED", changedAt: "2024-01-01T00:00:00.000Z" },
+            ],
+        });
+        expect(findDataSubmissionProblems([reset], modules)).toEqual([]);
+        expect(findDataSubmissionProblems([submission()], modules)).toEqual([]);
+    });
+
     it("finds nothing in a clean list", () => {
         expect(findDataSubmissionProblems([submission()], modules)).toEqual([]);
     });
@@ -199,7 +229,7 @@ describe("problemInEvents and historyFromEvents on events not written by the app
 
     it("does not count a scheduled event as a status change", () => {
         const scheduled = { ...written[0], status: "SCHEDULE" };
-        expect(historyFromEvents([...written, scheduled])).toEqual(historyFromEvents(written));
+        expect(historyFromEvents([...written, scheduled], AMR)).toEqual(historyFromEvents(written, AMR));
     });
 });
 
@@ -221,17 +251,17 @@ describe("events of a stage the app does not know", () => {
     it("D-g1: changes neither the problem, the status nor the history", () => {
         expect(problemInEvents([...events, futureEvent])).toBeUndefined();
         expect(problemInKey(key, written.orgUnit, [...events, futureEvent])).toBeUndefined();
-        expect(historyFromEvents([...events, futureEvent])).toEqual(historyFromEvents(events));
+        expect(historyFromEvents([...events, futureEvent], AMR)).toEqual(historyFromEvents(events, AMR));
     });
 
     it("D-g1b: is ignored even with no readable date, or as the earliest or the only event", () => {
         const noDate = { ...futureEvent, occurredAt: "" };
         const earliest = { ...futureEvent, occurredAt: "1990-01-01T00:00:00.000" };
         expect(problemInEvents([...events, noDate])).toBeUndefined();
-        expect(historyFromEvents([...events, noDate])).toEqual(historyFromEvents(events));
-        expect(historyFromEvents([earliest, ...events])).toEqual(historyFromEvents(events));
+        expect(historyFromEvents([...events, noDate], AMR)).toEqual(historyFromEvents(events, AMR));
+        expect(historyFromEvents([earliest, ...events], AMR)).toEqual(historyFromEvents(events, AMR));
         expect(problemInEvents([futureEvent])).toBeUndefined();
-        expect(historyFromEvents([futureEvent])).toEqual([]);
+        expect(historyFromEvents([futureEvent], AMR)).toEqual([]);
     });
 
     it("D-g2: an event with no stage is still a problem, beside an unknown-stage event", () => {
@@ -240,10 +270,10 @@ describe("events of a stage the app does not know", () => {
     });
 
     it("D-g4: the known events decide the same status and history, in any order", () => {
-        const expected = historyFromEvents(events);
-        expect(historyFromEvents([futureEvent, ...events])).toEqual(expected);
-        expect(historyFromEvents([...events.slice(0, 1), futureEvent, ...events.slice(1)])).toEqual(expected);
-        expect(_.last(historyFromEvents([...events, futureEvent]))?.to).not.toBe("REJECTED");
+        const expected = historyFromEvents(events, AMR);
+        expect(historyFromEvents([futureEvent, ...events], AMR)).toEqual(expected);
+        expect(historyFromEvents([...events.slice(0, 1), futureEvent, ...events.slice(1)], AMR)).toEqual(expected);
+        expect(_.last(historyFromEvents([...events, futureEvent], AMR))?.to).not.toBe("REJECTED");
     });
 
     it("D-g5: a known-stage key problem is still named beside an unknown-stage event", () => {
@@ -268,7 +298,7 @@ describe("problemInKey: a key a country can edit is checked against what it cann
     const written = toTrackedEntity(submission());
     const key = dataSubmissionKey(submission());
     const events = written.enrollments?.[0]?.events ?? [];
-    const whoEvent = events.find(event => event.programStage === ids.whoStage);
+    const whoEvent = events.find(event => event.programStage === whoStageByModule.get(AMR));
     const countryEvent = events.find(event => event.programStage === ids.countryStage);
     const withValue = (event: typeof countryEvent, dataElement: string, value?: string) => ({
         ...event,
@@ -351,90 +381,225 @@ describe("problemInStatusChain: deleted and conflicting status changes (MF-10)",
 
     it("finds nothing in a normal chain, with or without the times DHIS2 adds", () => {
         const events = toTrackedEntity(submission()).enrollments?.[0]?.events ?? [];
-        expect(problemInStatusChain(OU, events)).toBeUndefined();
-        expect(problemInStatusChain(OU, [e1, e2, e3, e4])).toBeUndefined();
-        expect(_.last(historyFromEvents([e1, e2, e3, e4]))?.to).toBe("APPROVED");
-        expect(problemInStatusChain(OU, [])).toBeUndefined();
+        expect(problemInStatusChain(AMR, OU, events)).toBeUndefined();
+        expect(problemInStatusChain(AMR, OU, [e1, e2, e3, e4])).toBeUndefined();
+        expect(_.last(historyFromEvents([e1, e2, e3, e4], AMR))?.to).toBe("APPROVED");
+        expect(problemInStatusChain(AMR, OU, [])).toBeUndefined();
     });
 
     it("blocks when the latest status was deleted, and names it by what DHIS2 recorded", () => {
         const events = [e1, e2, deleted(e3, 5, "country_b")];
-        const problem = problemInStatusChain(OU, events);
+        const problem = problemInStatusChain(AMR, OU, events);
         expect(problem).toContain("PENDING_APPROVAL");
         expect(problem).toContain(server(3));
         expect(problem).toContain(server(5));
         expect(problem).toContain("country_b");
         expect(problem).not.toMatch(/deletedAt|deleted at|deletion time/i);
-        expect(historyFromEvents(events).map(item => item.to)).toEqual(["NOT_COMPLETED", "COMPLETE"]);
+        expect(historyFromEvents(events, AMR).map(item => item.to)).toEqual(["NOT_COMPLETED", "COMPLETE"]);
     });
 
     it("blocks when the only status was deleted: no live status is left", () => {
         const events = [deleted(e1, 5)];
-        expect(problemInStatusChain(OU, events)).toMatch(/no status change is left/);
-        expect(historyFromEvents(events)).toEqual([]);
+        expect(problemInStatusChain(AMR, OU, events)).toMatch(/no status change is left/);
+        expect(historyFromEvents(events, AMR)).toEqual([]);
     });
 
     it("blocks when the first of several statuses was deleted, or an older one", () => {
-        expect(problemInStatusChain(OU, [deleted(e1, 5), e2, e3])).toMatch(/deleted/);
-        expect(problemInStatusChain(OU, [e1, deleted(e2, 5), e3])).toMatch(/deleted/);
+        expect(problemInStatusChain(AMR, OU, [deleted(e1, 5), e2, e3])).toMatch(/deleted/);
+        expect(problemInStatusChain(AMR, OU, [e1, deleted(e2, 5), e3])).toMatch(/deleted/);
     });
 
     it("blocks a rolled-back APPROVED: a later country change that was deleted", () => {
         const reopened = stored(change("NOT_COMPLETED", 40, "APPROVED"), 5);
-        expect(problemInStatusChain(OU, [e1, e2, e3, e4, deleted(reopened, 6)])).toMatch(/deleted/);
+        expect(problemInStatusChain(AMR, OU, [e1, e2, e3, e4, deleted(reopened, 6)])).toMatch(/deleted/);
     });
 
     it("trusts the history again once a status change was added after the deletion", () => {
         const repair = stored(change("COMPLETE", 50, "COMPLETE"), 7);
-        expect(problemInStatusChain(OU, [e1, e2, deleted(e3, 6), repair])).toBeUndefined();
-        const w1 = stored(change("COMPLETE", 50, "APPROVED"), 8);
+        expect(problemInStatusChain(AMR, OU, [e1, e2, deleted(e3, 6), repair])).toBeUndefined();
+        const updateRequest = stored(change("PENDING_UPDATE_APPROVAL", 50, "APPROVED"), 8);
         expect(
-            problemInStatusChain(OU, [
+            problemInStatusChain(AMR, OU, [
                 e1,
                 e2,
                 e3,
                 e4,
                 deleted(stored(change("NOT_COMPLETED", 40, "APPROVED"), 5), 6),
-                w1,
+                updateRequest,
             ])
         ).toBeUndefined();
     });
 
     it("counts a deleted event that was no longer COMPLETED as a deletion too", () => {
-        expect(problemInStatusChain(OU, [e1, e2, deleted({ ...e3, status: "ACTIVE" }, 5)])).toMatch(/deleted/);
+        expect(problemInStatusChain(AMR, OU, [e1, e2, deleted({ ...e3, status: "ACTIVE" }, 5)])).toMatch(/deleted/);
     });
 
     it("blocks a relevant event that is not COMPLETED", () => {
-        const problem = problemInStatusChain(OU, [e1, e2, { ...e3, status: "ACTIVE" }]);
+        const problem = problemInStatusChain(AMR, OU, [e1, e2, { ...e3, status: "ACTIVE" }]);
         expect(problem).toMatch(/ACTIVE/);
         expect(problem).toMatch(/not COMPLETED/);
     });
 
     it("blocks a latest change that does not follow on from the one before it", () => {
         const skipped = stored(change("PENDING_APPROVAL", 20, "NOT_COMPLETED"), 3);
-        expect(problemInStatusChain(OU, [e1, e2, skipped])).toMatch(/follows NOT_COMPLETED.*COMPLETE/);
+        expect(problemInStatusChain(AMR, OU, [e1, e2, skipped])).toMatch(/follows NOT_COMPLETED.*COMPLETE/);
         const noPrevious = stored(change("PENDING_APPROVAL", 20), 3);
-        expect(problemInStatusChain(OU, [e1, e2, noPrevious])).toMatch(/follows nothing.*COMPLETE/);
+        expect(problemInStatusChain(AMR, OU, [e1, e2, noPrevious])).toMatch(/follows nothing.*COMPLETE/);
         const rollback = stored(change("NOT_COMPLETED", 40, "PENDING_APPROVAL"), 5);
-        expect(problemInStatusChain(OU, [e1, e2, e3, e4, rollback])).toMatch(/follows PENDING_APPROVAL.*APPROVED/);
+        expect(problemInStatusChain(AMR, OU, [e1, e2, e3, e4, rollback])).toMatch(/follows PENDING_APPROVAL.*APPROVED/);
     });
 
-    it("leaves the first change free of a previous status, and a country change after APPROVED accepted (W1)", () => {
-        expect(problemInStatusChain(OU, [e1])).toBeUndefined();
-        const w1 = stored(change("COMPLETE", 40, "APPROVED"), 5);
-        expect(problemInStatusChain(OU, [e1, e2, e3, e4, w1])).toBeUndefined();
+    it("leaves the first change free of a previous status, and an update request after APPROVED accepted", () => {
+        expect(problemInStatusChain(AMR, OU, [e1])).toBeUndefined();
+        const updateRequest = stored(change("PENDING_UPDATE_APPROVAL", 40, "APPROVED"), 5);
+        expect(problemInStatusChain(AMR, OU, [e1, e2, e3, e4, updateRequest])).toBeUndefined();
+    });
+
+    /**
+     * Rule 6 (a country change back to edit mode after the submission was sent to WHO), on the six-stage base: "a WHO
+     * decision" is a decision in the submission's own module stage. THE CASE TABLE BELOW IS THE SAME TEXT AS IN d2-reports
+     * (`submissionsProgram.spec.ts`, "rule 6"): change both together. A step is [who wrote it, status, status before it];
+     * WHO_OTHER is a decision in another module's stage, WHO_OLD one in the closed first stage.
+     */
+    describe("rule 6: a country change back to edit mode after a lock", () => {
+        type Who = "COUNTRY" | "WHO" | "WHO_OTHER" | "WHO_OLD";
+        type Step = [Who, StatusHistoryType["to"], StatusHistoryType["from"]];
+        const sent: Step[] = [
+            ["COUNTRY", "NOT_COMPLETED", undefined],
+            ["COUNTRY", "COMPLETE", "NOT_COMPLETED"],
+            ["COUNTRY", "PENDING_APPROVAL", "COMPLETE"],
+        ];
+        const approved: Step = ["WHO", "APPROVED", "PENDING_APPROVAL"];
+        const allowed: [string, Step[]][] = [
+            ["WHO approves", [...sent, approved]],
+            [
+                "WHO rejects, the country resubmits",
+                [
+                    ...sent,
+                    ["WHO", "REJECTED", "PENDING_APPROVAL"],
+                    ["COUNTRY", "COMPLETE", "REJECTED"],
+                    ["COUNTRY", "PENDING_APPROVAL", "COMPLETE"],
+                ],
+            ],
+            [
+                "WHO reopens (PENDING_APPROVAL to NOT_COMPLETED), the country edits and resubmits",
+                [
+                    ...sent,
+                    ["WHO", "NOT_COMPLETED", "PENDING_APPROVAL"],
+                    ["COUNTRY", "COMPLETE", "NOT_COMPLETED"],
+                    ["COUNTRY", "PENDING_APPROVAL", "COMPLETE"],
+                ],
+            ],
+            [
+                "WHO reopens an APPROVED submission (operator reset), the country edits",
+                [...sent, approved, ["WHO", "NOT_COMPLETED", "APPROVED"], ["COUNTRY", "COMPLETE", "NOT_COMPLETED"]],
+            ],
+            [
+                "update request after APPROVED (locked to locked), accepted, edited, resubmitted, approved again",
+                [
+                    ...sent,
+                    approved,
+                    ["COUNTRY", "PENDING_UPDATE_APPROVAL", "APPROVED"],
+                    ["WHO", "UPDATE_REQUEST_ACCEPTED", "PENDING_UPDATE_APPROVAL"],
+                    ["COUNTRY", "COMPLETE", "UPDATE_REQUEST_ACCEPTED"],
+                    ["COUNTRY", "PENDING_APPROVAL", "COMPLETE"],
+                    ["WHO", "APPROVED", "PENDING_APPROVAL"],
+                ],
+            ],
+            [
+                "a WHO decision in the module's own stage after a country return clears it (the repair)",
+                [...sent, approved, ["COUNTRY", "COMPLETE", "APPROVED"], ["WHO", "APPROVED", "COMPLETE"]],
+            ],
+            [
+                "update request still pending after APPROVED",
+                [...sent, approved, ["COUNTRY", "PENDING_UPDATE_APPROVAL", "APPROVED"]],
+            ],
+        ];
+        const blocked: [string, Step[], RegExp][] = [
+            [
+                "country COMPLETE after APPROVED",
+                [...sent, approved, ["COUNTRY", "COMPLETE", "APPROVED"]],
+                /from APPROVED back to COMPLETE: only a WHO decision re-opens/,
+            ],
+            [
+                "country NOT_COMPLETED after APPROVED (forced onto the country stage)",
+                [...sent, approved, ["COUNTRY", "NOT_COMPLETED", "APPROVED"]],
+                /from APPROVED back to NOT_COMPLETED/,
+            ],
+            [
+                "country COMPLETE after PENDING_APPROVAL, with no WHO decision at all",
+                [...sent, ["COUNTRY", "COMPLETE", "PENDING_APPROVAL"]],
+                /from PENDING_APPROVAL back to COMPLETE/,
+            ],
+            [
+                "hidden under a later edit-mode change that follows on",
+                [...sent, approved, ["COUNTRY", "COMPLETE", "APPROVED"], ["COUNTRY", "NOT_COMPLETED", "COMPLETE"]],
+                /from APPROVED back to COMPLETE/,
+            ],
+            [
+                "a decision in ANOTHER module's stage does not clear it",
+                [...sent, approved, ["COUNTRY", "COMPLETE", "APPROVED"], ["WHO_OTHER", "APPROVED", "COMPLETE"]],
+                /from APPROVED back to COMPLETE/,
+            ],
+            [
+                "a decision in the closed FIRST stage does not clear it",
+                [...sent, approved, ["COUNTRY", "COMPLETE", "APPROVED"], ["WHO_OLD", "APPROVED", "COMPLETE"]],
+                /from APPROVED back to COMPLETE/,
+            ],
+            [
+                "decisions only in other stages: the submission was never decided by its own module's WHO",
+                [...sent, ["WHO_OTHER", "APPROVED", "PENDING_APPROVAL"], ["COUNTRY", "COMPLETE", "PENDING_APPROVAL"]],
+                /from PENDING_APPROVAL back to COMPLETE/,
+            ],
+        ];
+
+        /** Events as the program holds them. A decision in another stage is created FIRST, so only rule 6 can block it. */
+        const AMC_STAGE = whoStageOfModule("BVnik5xiXGJ") as string;
+        const build = (steps: Step[]): StoredStageEvent[] =>
+            steps.map(([who, to, from], index) => {
+                const item = change(to, 10 + index, from);
+                if (who === "WHO") return stored(item, 1 + index);
+                if (who === "COUNTRY")
+                    return stored(item, 1 + index, {
+                        programStage: ids.countryStage,
+                        dataValues: [
+                            { dataElement: ids.countryStatus, value: to },
+                            ...(from ? [{ dataElement: ids.previousStatus, value: from }] : []),
+                        ],
+                    });
+                return stored(item, 1, { programStage: who === "WHO_OLD" ? ids.legacyWhoStage : AMC_STAGE });
+            });
+
+        it.each(allowed)("keeps open: %s", (_name, steps) => {
+            expect(problemInStatusChain(AMR, OU, build(steps))).toBeUndefined();
+        });
+
+        it.each(blocked)("blocks: %s", (_name, steps, message) => {
+            expect(problemInStatusChain(AMR, OU, build(steps))).toMatch(message);
+        });
+
+        it("fails closed for a module with no WHO stage: no decision is its own, so any return from a lock blocks", () => {
+            const return_ = build([...sent, ["COUNTRY", "COMPLETE", "PENDING_APPROVAL"]]);
+            expect(problemInStatusChain("ModuleNoStage", OU, return_)).toMatch(
+                /from PENDING_APPROVAL back to COMPLETE/
+            );
+            // A decision in a real module's stage is not a decision of this one either: still blocked, never cleared.
+            const decided = build([...sent, approved, ["COUNTRY", "COMPLETE", "APPROVED"]]);
+            expect(problemInStatusChain("ModuleNoStage", OU, decided)).toBeDefined();
+            expect(problemInStatusChain(AMR, OU, decided)).toMatch(/from APPROVED back to COMPLETE/);
+        });
     });
 
     it("blocks two newest changes with the same time, whatever the order they come in", () => {
         const tie = stored({ ...change("COMPLETE", 10, "COMPLETE"), changedAt: e2.occurredAt + "Z" }, 3);
-        expect(problemInStatusChain(OU, [e1, e2, tie])).toMatch(/same time/);
-        expect(problemInStatusChain(OU, [tie, e2, e1])).toMatch(/same time/);
+        expect(problemInStatusChain(AMR, OU, [e1, e2, tie])).toMatch(/same time/);
+        expect(problemInStatusChain(AMR, OU, [tie, e2, e1])).toMatch(/same time/);
     });
 
     it("blocks an event that belongs to another org unit, live or deleted", () => {
         const foreign = { ...e3, orgUnit: "OtherOrgUnit" };
-        expect(problemInStatusChain(OU, [e1, e2, foreign])).toMatch(/OtherOrgUnit/);
-        expect(problemInStatusChain(OU, [e1, e2, e3, deleted({ ...e4, orgUnit: "OtherOrgUnit" }, 5)])).toMatch(
+        expect(problemInStatusChain(AMR, OU, [e1, e2, foreign])).toMatch(/OtherOrgUnit/);
+        expect(problemInStatusChain(AMR, OU, [e1, e2, e3, deleted({ ...e4, orgUnit: "OtherOrgUnit" }, 5)])).toMatch(
             /OtherOrgUnit/
         );
     });
@@ -451,17 +616,20 @@ describe("problemInStatusChain: deleted and conflicting status changes (MF-10)",
         });
 
         it("is ignored, even with another org unit, not COMPLETED and a later time", () => {
-            expect(problemInStatusChain(OU, [e1, e2, future()])).toBeUndefined();
-            expect(historyFromEvents([e1, e2, future()]).map(item => item.to)).toEqual(["NOT_COMPLETED", "COMPLETE"]);
+            expect(problemInStatusChain(AMR, OU, [e1, e2, future()])).toBeUndefined();
+            expect(historyFromEvents([e1, e2, future()], AMR).map(item => item.to)).toEqual([
+                "NOT_COMPLETED",
+                "COMPLETE",
+            ]);
         });
 
         it("does not quarantine when it was deleted after the latest status", () => {
-            expect(problemInStatusChain(OU, [e1, e2, deleted(future(), 9)])).toBeUndefined();
-            expect(problemInStatusChain(OU, [deleted(future(), 9)])).toBeUndefined();
+            expect(problemInStatusChain(AMR, OU, [e1, e2, deleted(future(), 9)])).toBeUndefined();
+            expect(problemInStatusChain(AMR, OU, [deleted(future(), 9)])).toBeUndefined();
         });
 
         it("still lets a deleted known-stage event block beside it", () => {
-            expect(problemInStatusChain(OU, [e1, e2, deleted(e3, 6), future()])).toMatch(/deleted/);
+            expect(problemInStatusChain(AMR, OU, [e1, e2, deleted(e3, 6), future()])).toMatch(/deleted/);
         });
     });
 
@@ -480,5 +648,205 @@ describe("problemInStatusChain: deleted and conflicting status changes (MF-10)",
         );
         expect(problemInKey(dataSubmissionKey(submission()), OU, [e1, e2, e3, otherKey])).toBeUndefined();
         expect(problemInEvents([e1, { ...e3, occurredAt: "not a date" }])).toMatch(/cannot be read/);
+    });
+});
+
+describe("one WHO decision stage per module", () => {
+    const AMC = "BVnik5xiXGJ";
+    const INDIVIDUAL = "IVnpk5xiXGG";
+    const FUNGAL = "FVnpk6xiXGG";
+    const decision = { from: "PENDING_APPROVAL", to: "APPROVED", changedAt: "2026-12-01T09:00:00.000Z" } as const;
+    const pending = (module: string): GlassDataSubmission =>
+        submission({
+            module,
+            status: "PENDING_APPROVAL",
+            statusHistory: [{ to: "PENDING_APPROVAL", changedAt: "2026-11-01T09:00:00.000Z" }],
+        });
+
+    it("pins the stage of each module: five modules, five different stages, none the closed first stage", () => {
+        expect([...whoStageByModule.entries()]).toEqual([
+            [AMC, "OHpvQmaluW3"],
+            [INDIVIDUAL, "eI4Y89NtWt0"],
+            [AMR, "lrkLriJmIow"],
+            [FUNGAL, "A00E708ppHQ"],
+            ["CVVp44xiXGJ", "GAXFLwDlJCc"],
+        ]);
+        const stages = [...whoStageByModule.values()];
+        expect(new Set(stages).size).toBe(stages.length);
+        expect(stages).not.toContain(ids.legacyWhoStage);
+    });
+
+    it("knows the stage reserved for EAR as a WHO stage though no module maps to it: a decision there is wrong-stage, not unknown", () => {
+        expect(isWhoStage(RESERVED_EAR_WHO_STAGE)).toBe(true);
+        expect([...whoStageByModule.values()]).not.toContain(RESERVED_EAR_WHO_STAGE);
+        const inEarStage = { event: "e1", programStage: RESERVED_EAR_WHO_STAGE };
+        expect(findWrongStageDecisions([inEarStage], AMC)).toEqual([inEarStage]);
+    });
+
+    it("lists the live decisions of a stage that is not the module's: the closed stage, another module's, never its own or a deleted one", () => {
+        const own = { event: "own", programStage: whoStageOfModule(AMC) };
+        const other = { event: "other", programStage: whoStageOfModule(INDIVIDUAL) };
+        const legacy = { event: "legacy", programStage: ids.legacyWhoStage };
+        const deleted = { event: "gone", programStage: ids.legacyWhoStage, deleted: true };
+        const country = { event: "country", programStage: ids.countryStage };
+
+        expect(findWrongStageDecisions([own, other, legacy, deleted, country], AMC).map(item => item.event)).toEqual([
+            "other",
+            "legacy",
+        ]);
+        // A module with no stage has none of its own: every WHO-stage decision is wrong for it.
+        expect(findWrongStageDecisions([own, legacy], "moduleWithoutStage").map(item => item.event)).toEqual([
+            "own",
+            "legacy",
+        ]);
+    });
+
+    it("has no stage for an unknown module, no module, or a name that is an object property", () => {
+        expect(whoStageOfModule("unknownModule")).toBeUndefined();
+        expect(whoStageOfModule(undefined)).toBeUndefined();
+        expect(whoStageOfModule("__proto__")).toBeUndefined();
+        expect(whoStageOfModule("constructor")).toBeUndefined();
+    });
+
+    it("writes a decision to the stage of the submission's module, by module and not by code path", () => {
+        expect(toStageEvent(pending(AMC), decision).programStage).toBe(whoStageOfModule(AMC));
+        expect(toStageEvent(pending(INDIVIDUAL), decision).programStage).toBe(whoStageOfModule(INDIVIDUAL));
+        expect(toStageEvent(pending(FUNGAL), decision).programStage).toBe(whoStageOfModule(FUNGAL));
+        expect(whoStageOfModule(INDIVIDUAL)).not.toBe(whoStageOfModule(FUNGAL));
+    });
+
+    it("keeps a country change on the country stage for every module, even one with no WHO stage", () => {
+        const country = { from: "COMPLETE", to: "PENDING_APPROVAL", changedAt: "2026-12-01T09:00:00.000Z" } as const;
+        for (const module of [AMC, INDIVIDUAL, "moduleWithoutStage"])
+            expect(toStageEvent(pending(module), country).programStage).toBe(ids.countryStage);
+    });
+
+    it("refuses to write a decision for a module with no stage, rather than choosing another module's", () => {
+        expect(() => toStageEvent(pending("moduleWithoutStage"), decision)).toThrow(/has no WHO decision stage/);
+    });
+
+    it("stops the migration on a stored decision for a module with no stage, and on nothing else", () => {
+        const decided = submission({ module: "moduleWithoutStage", status: "APPROVED" });
+        const problems = findDataSubmissionProblems([decided], new Set(["moduleWithoutStage"]));
+        expect(problems.some(problem => /WHO decision but its module has no WHO decision stage/.test(problem))).toBe(
+            true
+        );
+
+        const countryOnly = submission({
+            module: "moduleWithoutStage",
+            status: "PENDING_APPROVAL",
+            statusHistory: [
+                { to: "NOT_COMPLETED", changedAt: "2023-06-21T10:17:00.350Z" },
+                { from: "NOT_COMPLETED", to: "PENDING_APPROVAL", changedAt: "2023-10-25T13:00:16.522Z" },
+            ],
+        });
+        expect(findDataSubmissionProblems([countryOnly], new Set(["moduleWithoutStage"]))).toEqual([]);
+    });
+
+    it("maps each module's stored history to its own stage and reads it back the same (the migration check)", () => {
+        for (const module of [AMC, INDIVIDUAL, FUNGAL, AMR]) {
+            const source = submission({ module });
+            const events = toTrackedEntity(source).enrollments[0]?.events ?? [];
+            const whoEvents = events.filter(event => event.programStage !== ids.countryStage);
+            expect(whoEvents.length).toBeGreaterThan(0);
+            expect(whoEvents.every(event => event.programStage === whoStageOfModule(module))).toBe(true);
+            expect(findHistoryDifference(source.statusHistory, historyFromEvents(events, module))).toBeUndefined();
+        }
+    });
+
+    describe("a decision in a stage that is not the module's", () => {
+        const OU = "VPesUmegQpP";
+        const key = (module: string) => `${module}|${OU}|2022`;
+        const server = (minute: number) => `2026-12-01T10:${String(minute).padStart(2, "0")}:00.000`;
+        const stored = (module: string, to: StatusHistoryType["to"], from: StatusHistoryType["from"], minute: number) =>
+            ({
+                ...toStageEvent(submission({ module }), {
+                    from,
+                    to,
+                    changedAt: `2026-12-01T09:${String(minute).padStart(2, "0")}:00.000Z`,
+                }),
+                orgUnit: OU,
+                createdAt: server(minute),
+                updatedAt: server(minute),
+                deleted: false,
+            } as StoredStageEvent);
+        const submitted = (module: string) => stored(module, "PENDING_APPROVAL", "COMPLETE", 1);
+        const inStage = (event: StoredStageEvent, programStage: string): StoredStageEvent => ({
+            ...event,
+            programStage,
+        });
+
+        it("is not a status change: the history ignores it", () => {
+            const approved = stored(AMC, "APPROVED", "PENDING_APPROVAL", 2);
+            const events = [submitted(AMC), approved];
+            expect(historyFromEvents(events, AMC).map(item => item.to)).toEqual(["PENDING_APPROVAL", "APPROVED"]);
+
+            for (const wrong of [whoStageOfModule(INDIVIDUAL), ids.legacyWhoStage] as string[])
+                expect(historyFromEvents([submitted(AMC), inStage(approved, wrong)], AMC).map(item => item.to)).toEqual(
+                    ["PENDING_APPROVAL"]
+                );
+            // A module with no stage counts no decision at all, even in a real module's stage.
+            const noStage = [submitted("moduleWithoutStage"), inStage(approved, whoStageOfModule(AMC) as string)];
+            expect(historyFromEvents(noStage, "moduleWithoutStage").map(item => item.to)).toEqual(["PENDING_APPROVAL"]);
+        });
+
+        it("blocks the submission while it is the latest word, naming the stage", () => {
+            const approved = inStage(
+                stored(AMC, "APPROVED", "PENDING_APPROVAL", 2),
+                whoStageOfModule(INDIVIDUAL) as string
+            );
+            const problem = problemInStatusChain(AMC, OU, [submitted(AMC), approved]);
+            expect(problem).toMatch(/does not count/);
+            expect(problem).toContain(whoStageOfModule(INDIVIDUAL));
+            expect(problem).toMatch(/appended after it in the right stage/);
+        });
+
+        it("is blocked for the closed first stage, and when it is the only event", () => {
+            const approved = stored(AMC, "APPROVED", "PENDING_APPROVAL", 2);
+            expect(problemInStatusChain(AMC, OU, [submitted(AMC), inStage(approved, ids.legacyWhoStage)])).toMatch(
+                /does not count/
+            );
+            expect(problemInStatusChain(AMC, OU, [inStage(approved, ids.legacyWhoStage)])).toMatch(
+                /no status change is left.*does not count/
+            );
+        });
+
+        it("is cleared only by a change added after it on the server clock, and never counts", () => {
+            const wrong = inStage(stored(AMC, "APPROVED", "PENDING_APPROVAL", 2), ids.legacyWhoStage);
+            const later = stored(AMC, "REJECTED", "PENDING_APPROVAL", 3);
+            expect(problemInStatusChain(AMC, OU, [submitted(AMC), wrong, later])).toBeUndefined();
+            expect(historyFromEvents([submitted(AMC), wrong, later], AMC).map(item => item.to)).toEqual([
+                "PENDING_APPROVAL",
+                "REJECTED",
+            ]);
+            // Older on the server clock than the change that counts: nothing to clear.
+            const older = { ...wrong, createdAt: server(0), updatedAt: server(0) };
+            expect(problemInStatusChain(AMC, OU, [submitted(AMC), older])).toBeUndefined();
+            // A server time that is missing cannot be placed: blocked.
+            const unplaced = { ...wrong, createdAt: undefined };
+            expect(problemInStatusChain(AMC, OU, [submitted(AMC), unplaced])).toMatch(/does not count/);
+        });
+
+        it("is not a deleted change: deleting a wrong-stage decision changes nothing", () => {
+            const wrong = {
+                ...inStage(stored(AMC, "APPROVED", "PENDING_APPROVAL", 2), ids.legacyWhoStage),
+                deleted: true,
+            };
+            expect(problemInStatusChain(AMC, OU, [submitted(AMC), wrong])).toBeUndefined();
+        });
+
+        it("does not make the key suspect: only the decisions of the module's own stage are held to the key", () => {
+            const approved = stored(AMC, "APPROVED", "PENDING_APPROVAL", 2);
+            const elsewhere = {
+                ...inStage(approved, whoStageOfModule(INDIVIDUAL) as string),
+                dataValues: approved.dataValues?.map(value =>
+                    value.dataElement === ids.decidedKey ? { ...value, value: key(INDIVIDUAL) } : value
+                ),
+            };
+            expect(problemInKey(key(AMC), OU, [submitted(AMC), elsewhere])).toBeUndefined();
+            // The same mismatch in the module's own stage still makes the key suspect.
+            const own = { ...approved, dataValues: elsewhere.dataValues };
+            expect(problemInKey(key(AMC), OU, [submitted(AMC), own])).toMatch(/was made on/);
+        });
     });
 });

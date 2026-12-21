@@ -22,7 +22,8 @@ import { SaveDataSubmissionsUseCase } from "../../../domain/usecases/SaveDataSub
 import { SetDataSubmissionStatusUseCase } from "../../../domain/usecases/SetDataSubmissionStatusUseCase";
 import { getCurrentOpenYearlyPeriod } from "../../../utils/currentPeriodHelper";
 import { getGlassDataSubmissionRepository } from "../GlassDataSubmissionSelectedRepository";
-import { dataSubmissionsProgramIds as ids, toTrackedEntity } from "../utils/dataSubmissionsProgram";
+import { AMC_MODULE_ID, EGASP_MODULE_ID } from "../../../domain/entities/GlassMetadataReferences";
+import { dataSubmissionsProgramIds as ids, toTrackedEntity, whoStageOfModule } from "../utils/dataSubmissionsProgram";
 import { fakeStore, FakeGeneral } from "./fakeSubmissionsDataStore";
 import { FakeEntity, fakeProgram } from "./fakeSubmissionsProgram";
 import { changedBy, submission } from "./glassDataSubmissionsContract";
@@ -36,8 +37,8 @@ const STORES = ["program", "datastore"] as const;
 type Store = typeof STORES[number];
 
 const MODULES: Pick<GlassModule, "id" | "name">[] = [
-    { id: "amcModuleId", name: "AMC" },
-    { id: "egaspModuleId", name: "EGASP" },
+    { id: AMC_MODULE_ID, name: "AMC" },
+    { id: EGASP_MODULE_ID, name: "EGASP" },
 ];
 
 const SUBMIT: StatusChange = { from: ["COMPLETE", "UPDATE_REQUEST_ACCEPTED"], to: "PENDING_APPROVAL" };
@@ -75,7 +76,7 @@ function inStatus(status: DataSubmissionStatusTypes, overrides: Partial<GlassDat
         to,
         changedAt: new Date(Date.UTC(2024, 1 + index, 1)).toISOString(),
     }));
-    return submission("ds1", { module: "amcModuleId", status, statusHistory, ...overrides });
+    return submission("ds1", { module: AMC_MODULE_ID, status, statusHistory, ...overrides });
 }
 
 function setup(store: Store, initial: GlassDataSubmission[], general: FakeGeneral = { dataSubmissionsStore: store }) {
@@ -168,7 +169,7 @@ describe.each(STORES)("submissions with the switch on %s", store => {
         const open = (
             repository: ReturnType<typeof setup>["repository"],
             moduleName = "AMC",
-            moduleId = "amcModuleId"
+            moduleId = AMC_MODULE_ID
         ) =>
             new GetSpecificDataSubmissionUseCase(repository)
                 .execute(moduleId, moduleName, "ou1", "2024", false)
@@ -193,7 +194,7 @@ describe.each(STORES)("submissions with the switch on %s", store => {
                 const second = await open(repository);
 
                 expect(first.data).toMatchObject({
-                    module: "amcModuleId",
+                    module: AMC_MODULE_ID,
                     orgUnit: "ou1",
                     period: "2024",
                     status: "NOT_COMPLETED",
@@ -229,7 +230,7 @@ describe.each(STORES)("submissions with the switch on %s", store => {
                 const { repository, active, otherUntouched } = setup(store, [inStatus("COMPLETE")]);
                 const save = () =>
                     new SaveDataSubmissionsUseCase(repository)
-                        .execute("amcModuleId", "ou1", ["2022", "2023", "2024"])
+                        .execute(AMC_MODULE_ID, "ou1", ["2022", "2023", "2024"])
                         .runAsync();
 
                 expect((await save()).error).toBeUndefined();
@@ -249,7 +250,7 @@ describe.each(STORES)("submissions with the switch on %s", store => {
             async () => {
                 const { repository, program, dataStore } = setup(store, [inStatus("COMPLETE")]);
                 const save = (periods: string[]) =>
-                    new SaveDataSubmissionsUseCase(repository).execute("amcModuleId", "ou1", periods).runAsync();
+                    new SaveDataSubmissionsUseCase(repository).execute(AMC_MODULE_ID, "ou1", periods).runAsync();
 
                 expect((await save(["2024"])).error).toBeUndefined();
                 expect((await save(["2022", "2023", "2024"])).error).toBe(submissionNotPreparedMessage());
@@ -264,15 +265,15 @@ describe.each(STORES)("submissions with the switch on %s", store => {
 
         it("lists the submissions of one module in one org unit, each once, when there are more than 1,200", async () => {
             const many = _.range(1201).map(index =>
-                submission(`id${String(index).padStart(5, "0")}`, { module: "amcModuleId", period: `${1000 + index}` })
+                submission(`id${String(index).padStart(5, "0")}`, { module: AMC_MODULE_ID, period: `${1000 + index}` })
             );
             const { repository } = setup(store, [
                 ...many,
-                inStatus("COMPLETE", { id: "other", module: "egaspModuleId" }),
+                inStatus("COMPLETE", { id: "other", module: EGASP_MODULE_ID }),
             ]);
 
             const { data, error } = await new GetDataSubmissionsByModuleAndOUUseCase(repository)
-                .execute("amcModuleId", "ou1")
+                .execute(AMC_MODULE_ID, "ou1")
                 .runAsync();
 
             expect(error).toBeUndefined();
@@ -285,7 +286,7 @@ describe.each(STORES)("submissions with the switch on %s", store => {
             const period = getCurrentOpenYearlyPeriod();
             const { repository } = setup(store, [
                 inStatus("NOT_COMPLETED", { id: "amc1", period }),
-                inStatus("NOT_COMPLETED", { id: "egasp1", period, module: "egaspModuleId" }),
+                inStatus("NOT_COMPLETED", { id: "egasp1", period, module: EGASP_MODULE_ID }),
             ]);
 
             const { data } = await new GetOpenDataSubmissionsByOUUseCase(repository).execute("ou1").runAsync();
@@ -300,7 +301,7 @@ describe.each(STORES)("submissions with the switch on %s", store => {
             const upload = {
                 id: "u1",
                 status: "COMPLETED",
-                module: "amcModuleId",
+                module: AMC_MODULE_ID,
                 orgUnit: "ou1",
                 period: "2024",
                 fileId: "file1",
@@ -314,7 +315,7 @@ describe.each(STORES)("submissions with the switch on %s", store => {
                 deleteDocumentApi: () => Future.success(undefined),
             } as unknown as GlassDocumentsRepository;
             const moduleRepository = {
-                getById: () => Future.success({ id: "amcModuleId", name: "AMC" }),
+                getById: () => Future.success({ id: AMC_MODULE_ID, name: "AMC" }),
             } as unknown as GlassModuleRepository;
             const instanceRepository = {
                 getCurrentUser: () => Future.success({ id: "user1", username: "country.user" }),
@@ -414,20 +415,22 @@ describe("the submissions program only", () => {
 
         expect((await setStatus("ds1", { from: [from], to })).error).toBeUndefined();
 
-        expect(stageOf(program)).toBe(stage === "who" ? ids.whoStage : ids.countryStage);
+        expect(stageOf(program)).toBe(stage === "who" ? whoStageOfModule(AMC_MODULE_ID) : ids.countryStage);
     });
 
     it("a WHO status on the country stage is a named error, on read and on page open, and nothing is created", async () => {
         const { repository, program, stores } = setup("program", [inStatus("APPROVED")]);
-        const event = program.entity("ds1")?.enrollments[0]?.events.find(item => item.programStage === ids.whoStage);
+        const event = program
+            .entity("ds1")
+            ?.enrollments[0]?.events.find(item => item.programStage === whoStageOfModule(AMC_MODULE_ID));
         event.programStage = ids.countryStage;
         event.dataValues = event.dataValues.map((value: any) =>
             value.dataElement === ids.whoDecision ? { ...value, dataElement: ids.countryStatus } : value
         );
 
-        const read = await repository.getSpecificDataSubmission("amcModuleId", "ou1", "2024").runAsync();
+        const read = await repository.getSpecificDataSubmission(AMC_MODULE_ID, "ou1", "2024").runAsync();
         const open = await new GetSpecificDataSubmissionUseCase(repository)
-            .execute("amcModuleId", "AMC", "ou1", "2024", false)
+            .execute(AMC_MODULE_ID, "AMC", "ou1", "2024", false)
             .runAsync();
 
         expect(read.error).toContain("sets APPROVED, which is not a country status");
@@ -438,10 +441,10 @@ describe("the submissions program only", () => {
     it("a key that names another org unit is a named error in the lists, and nothing is written", async () => {
         const { repository, program, stores } = setup("program", [inStatus("COMPLETE")]);
         const attribute = program.entity("ds1")?.attributes.find(item => item.attribute === ids.keyAttribute);
-        if (attribute) attribute.value = "amcModuleId|ou2|2024";
+        if (attribute) attribute.value = `${AMC_MODULE_ID}|ou2|2024`;
 
         const byModule = await new GetDataSubmissionsByModuleAndOUUseCase(repository)
-            .execute("amcModuleId", "ou1")
+            .execute(AMC_MODULE_ID, "ou1")
             .runAsync();
 
         expect(byModule.error).toContain("names org unit ou2 but it is registered in ou1");
@@ -455,10 +458,10 @@ describe("the submissions program only", () => {
         program.add({ ...squat, orgUnit: "ou1" });
 
         const open = await new GetSpecificDataSubmissionUseCase(repository)
-            .execute("amcModuleId", "AMC", "ou2", "2024", false)
+            .execute(AMC_MODULE_ID, "AMC", "ou2", "2024", false)
             .runAsync();
         const ou1List = await new GetDataSubmissionsByModuleAndOUUseCase(repository)
-            .execute("amcModuleId", "ou1")
+            .execute(AMC_MODULE_ID, "ou1")
             .runAsync();
 
         // Nothing is stored under ou2's own key, so the page says "not prepared"; it no longer tries a create.

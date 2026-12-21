@@ -182,7 +182,7 @@ describe("GlassDataSubmissionProgramRepository.changeStatus: ambiguous answers a
                 event.dataValues.find((v: any) => v.dataElement === ids.countryStatus).value = "APPROVED";
             },
             "another stage": event => {
-                event.programStage = ids.whoStage;
+                event.programStage = ids.legacyWhoStage;
             },
             "another organisation unit": event => {
                 event.orgUnit = "ouElsewhere";

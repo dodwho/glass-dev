@@ -30,7 +30,16 @@ export const submissionsProgram = {
     id: "tYrldPT7GdM",
     keyAttribute: "BnPCDGNd65z",
     countryStage: "cwfWfm0n6I3",
-    whoStage: "jxQ1ORphos5",
+    /** The closed single WHO stage: nothing may be written to it any more. */
+    legacyWhoStage: "jxQ1ORphos5",
+    /** One WHO decision stage per module; the AMC one is where these tests decide. */
+    whoStages: {
+        AMC: "OHpvQmaluW3",
+        AMR_INDIVIDUAL: "eI4Y89NtWt0",
+        AMR: "lrkLriJmIow",
+        AMR_FUNGAL: "A00E708ppHQ",
+        EGASP: "GAXFLwDlJCc",
+    },
     countryStatus: "VBr63uPhVGs",
     whoDecision: "YFEuB08kqGD",
 } as const;

@@ -27,14 +27,17 @@ import {
     dataSubmissionKey,
     dataSubmissionsProgramIds,
     historyFromEvents,
+    isWhoStage,
     nextChangedAt,
     problemInEvents,
     problemInKey,
     problemInStatusChain,
     parseDataSubmissionKey,
+    stageOfStatusChange,
     StoredStageEvent,
     toStageEvent,
     toTrackedEntity,
+    whoStageOfModule,
 } from "./utils/dataSubmissionsProgram";
 import { submissionEntityId } from "./utils/submissionId";
 import {
@@ -47,8 +50,12 @@ import {
 } from "./utils/submissionReconciliation";
 import { WriteQueue } from "./utils/WriteQueue";
 import { TRACKED_ENTITIES_PAGING_ORDER } from "./utils/pagingOrder";
+import { readWholeProgram, WholeProgramScope } from "./utils/wholeProgramRead";
 
 const ids = dataSubmissionsProgramIds;
+
+const noWhoStageMessage = (moduleId: string) =>
+    `Module ${moduleId} has no WHO decision stage, so no WHO decision can be written for it. Nothing was changed.`;
 
 /** Above the answer of every query below; a full page still makes the read ask for the next one (DHIS2 stops silently). */
 const PAGE_SIZE = 500;
@@ -87,8 +94,8 @@ type Query =
     | { orgUnit: string; filter?: string }
     // A status change knows only the submission id, so it asks for that entity among those the user can reach.
     | { trackedEntity: string }
-    // The readiness reader (read only): every entity of the program.
-    | { all: true };
+    // The readiness reader (read only): every entity of the program (`readWholeProgram`).
+    | { whole: WholeProgramScope };
 
 type StoredEntity = {
     trackedEntity?: string;
@@ -126,7 +133,8 @@ function parseEntity(entity: StoredEntity): ParsedEntity {
         (key && keyParts ? problemInKey(key, entity.orgUnit, enrollment?.events ?? []) : undefined);
     if (eventProblem) return { problem: `Data submission ${entity.trackedEntity ?? "(no id)"}: ${eventProblem}` };
     // Only after the key passed: a deleted or conflicting status blocks this submission, not the org unit's others.
-    const historyProblem = key && keyParts ? problemInStatusChain(entity.orgUnit, enrollment?.events ?? []) : undefined;
+    const historyProblem =
+        key && keyParts ? problemInStatusChain(keyParts.module, entity.orgUnit, enrollment?.events ?? []) : undefined;
     if (historyProblem) {
         const problem = `Data submission ${entity.trackedEntity ?? "(no id)"}: ${historyProblem}`;
         // An entity with no id cannot be shown or quoted: it keeps the wider scope (the read of the org unit fails).
@@ -134,7 +142,7 @@ function parseEntity(entity: StoredEntity): ParsedEntity {
             ? { problem, blocked: { id: entity.trackedEntity, ...keyParts, diagnostic: problem } }
             : { problem };
     }
-    const statusHistory = historyFromEvents(enrollment?.events ?? []);
+    const statusHistory = historyFromEvents(enrollment?.events ?? [], keyParts?.module);
     const status = _.last(statusHistory)?.to;
 
     if (!entity.trackedEntity || !keyParts || !status || !DATA_SUBMISSION_STATUSES.includes(status))
@@ -346,7 +354,7 @@ export class GlassDataSubmissionProgramRepository implements GlassDataSubmission
      * app's own parser. A page that fails fails the whole read: there is no partial answer.
      */
     readSnapshot(): FutureData<ProgramSnapshot> {
-        return this.readPages({ all: true }).map((raw): ProgramSnapshot => {
+        return readWholeProgram(this.api, whole => this.readPages({ whole })).map((raw): ProgramSnapshot => {
             const stamps = _.compact(
                 raw.flatMap(entity =>
                     (entity.enrollments ?? []).flatMap(enrollment =>
@@ -371,7 +379,7 @@ export class GlassDataSubmissionProgramRepository implements GlassDataSubmission
                         event =>
                             event.programStage &&
                             event.programStage !== ids.countryStage &&
-                            event.programStage !== ids.whoStage
+                            !isWhoStage(event.programStage)
                     ).length,
                     // A blocked entity has both texts: it is reported as blocked only.
                     ...(problem && !blocked ? { problem } : {}),
@@ -390,22 +398,25 @@ export class GlassDataSubmissionProgramRepository implements GlassDataSubmission
             if (!entity) return { kind: "ABSENT" };
             const { problem, blocked } = parseEntity(entity);
             const enrollment = entity.enrollments?.find(item => item.program === ids.program);
+            const key = entity.attributes?.find(attribute => attribute.attribute === ids.keyAttribute)?.value;
+            // The repair follows on from the newest event that counts: a decision in a wrong stage is never the tail.
+            const whoStage = whoStageOfModule(key ? parseDataSubmissionKey(key)?.module : undefined);
             const live = (enrollment?.events ?? []).filter(
                 event =>
-                    !event.deleted && (event.programStage === ids.countryStage || event.programStage === ids.whoStage)
+                    !event.deleted &&
+                    (event.programStage === ids.countryStage || (!!whoStage && event.programStage === whoStage))
             );
             const timeOf = (event: StoredStageEvent) => Date.parse((event.occurredAt ?? "").slice(0, 23) + "Z");
             const newest = _.max(live.map(timeOf));
             const statusOf = (event: StoredStageEvent) =>
                 event.dataValues?.find(
                     value =>
-                        value.dataElement ===
-                        (event.programStage === ids.whoStage ? ids.whoDecision : ids.countryStatus)
+                        value.dataElement === (isWhoStage(event.programStage) ? ids.whoDecision : ids.countryStatus)
                 )?.value as DataSubmissionStatusTypes | undefined;
             return {
                 kind: "FOUND",
                 id,
-                key: entity.attributes?.find(attribute => attribute.attribute === ids.keyAttribute)?.value,
+                key,
                 orgUnit: entity.orgUnit,
                 enrollment: enrollment?.enrollment,
                 problem: problem ?? blocked?.diagnostic,
@@ -443,7 +454,7 @@ export class GlassDataSubmissionProgramRepository implements GlassDataSubmission
                 const enrollment = entity?.enrollments?.find(item => item.enrollment === repair.enrollment);
                 if (!entity || !enrollment) return Future.error("Data Submission or its enrolment does not exist");
                 const events = enrollment.events ?? [];
-                const history = historyFromEvents(events);
+                const history = historyFromEvents(events, keyParts.module);
                 const submission: GlassDataSubmission = {
                     id: repair.id,
                     ...keyParts,
@@ -456,6 +467,8 @@ export class GlassDataSubmissionProgramRepository implements GlassDataSubmission
                     changedAt: nextChangedAt(history),
                     changedBy: repair.changedBy,
                 };
+                if (stageOfStatusChange(statusChange) === "WHO" && !whoStageOfModule(keyParts.module))
+                    return Future.error(noWhoStageMessage(keyParts.module));
                 const event = {
                     ...toStageEvent(submission, statusChange),
                     enrollment: repair.enrollment,
@@ -490,6 +503,11 @@ export class GlassDataSubmissionProgramRepository implements GlassDataSubmission
                     changedAt: nextChangedAt(submission.statusHistory),
                     changedBy,
                 };
+                // A decision goes to the WHO stage of the submission's module, and only that module's admin group can write
+                // it (server sharing: a country group or another module's admin is refused and nothing is stored). A module
+                // with no stage cannot be decided at all.
+                if (stageOfStatusChange(statusChange) === "WHO" && !whoStageOfModule(submission.module))
+                    return Future.error(noWhoStageMessage(submission.module));
                 const event = { ...toStageEvent(submission, statusChange), enrollment, trackedEntity: id };
                 const eventsBefore = new Set(
                     _.compact(
@@ -583,6 +601,13 @@ export class GlassDataSubmissionProgramRepository implements GlassDataSubmission
     private createOnce(candidate: GlassDataSubmission): FutureData<PreparedCreate> {
         const key = dataSubmissionKey(candidate);
         const id = submissionEntityId(key);
+        // `toTrackedEntity` throws on a WHO change of a module with no WHO stage, and this runs inside a Future mapper
+        // (a throw there kills the cron server): answer with an error value first.
+        if (
+            candidate.statusHistory.some(change => stageOfStatusChange(change) === "WHO") &&
+            !whoStageOfModule(candidate.module)
+        )
+            return Future.error(noWhoStageMessage(candidate.module));
         const request = { trackedEntities: [toTrackedEntity({ ...candidate, id })] };
 
         return this.tryPost(request)
@@ -754,8 +779,8 @@ export class GlassDataSubmissionProgramRepository implements GlassDataSubmission
      */
     private readPages(query: Query, page = 1, read: StoredEntity[] = []): FutureData<StoredEntity[]> {
         const where =
-            "all" in query
-                ? { ouMode: "ALL" as const }
+            "whole" in query
+                ? query.whole
                 : "trackedEntity" in query
                 ? { ouMode: "ACCESSIBLE" as const, trackedEntity: query.trackedEntity }
                 : {

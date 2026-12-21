@@ -7,6 +7,7 @@ import {
     DATA_SUBMISSION_STATUSES,
     parseDataSubmissionKey,
     stageOfStatusChange,
+    whoStageOfModule,
 } from "../../data/repositories/utils/dataSubmissionsProgram";
 import {
     buildOperatorPlan,
@@ -52,15 +53,18 @@ export type RepairUser = {
 export type OrgUnitPath = { id: string; path: string };
 
 /**
- * The sharing of the WHO decision stage (`dataSubmissionsProgramIds.whoStage`), as DHIS2 returns it. Its user groups
- * with data write ARE the WHO operator groups: owner decision of 6 Nov 2026, "the WHO decision stage is writable (data)
- * by the six module admin groups; no new approver group" (verified on the PREPROD snapshot of 7 Dec 2026: exactly
- * those six groups write it, public access none, no user writes it).
+ * The sharing of the WHO decision stage of the key's module (`whoStageOfModule`), as DHIS2 returns it. Its user groups
+ * with data write ARE that module's WHO operator groups: owner direction of 9 Dec 2026, one WHO decision stage per
+ * module, writable (data) by that module's admin group only, public access none, no user. (Before it, one stage was
+ * writable by all six admin groups: owner decision of 6 Nov 2026.)
  */
 export type WhoStageSharing = {
     publicAccess?: unknown;
     userGroupAccesses?: unknown;
 };
+
+/** The WHO decision stage whose sharing decides who may repair this key: its module's own, or none (EAR, unknown, no key). */
+export const whoStageOfKey = (key: string): string | undefined => whoStageOfModule(parseDataSubmissionKey(key)?.module);
 
 export interface RepairRun {
     request: OperatorRunRequest;
@@ -104,11 +108,11 @@ export type RepairPlan = {
 
 const REFUSED = (text: string) => ({ refusal: text } as const);
 
-const hasIds = (list: unknown): list is { id: string }[] =>
+export const hasIds = (list: unknown): list is { id: string }[] =>
     Array.isArray(list) && list.every(item => typeof item?.id === "string" && item.id !== "");
 
 /** `rwrw----`: characters 3-4 are data access; the fourth is data write. */
-const writesData = (access: unknown): boolean | undefined =>
+export const writesData = (access: unknown): boolean | undefined =>
     typeof access === "string" && /^[r-][w-][r-][w-]/.test(access) ? access[3] === "w" : undefined;
 
 /**

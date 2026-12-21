@@ -36,21 +36,19 @@ import { DataStoreKeys } from "../data/data-store/DataStoreKeys";
 import { waitForJob } from "../data/repositories/utils/waitForJob";
 import {
     dataSubmissionKey,
-    dataSubmissionsProgramIds,
     findDataSubmissionProblems,
     findHistoryDifference,
     historyFromEvents,
-    problemInEvents,
     stageOfStatusChange,
-    StoredStageEvent,
     toTrackedEntity,
+    whoStageOfModule,
 } from "../data/repositories/utils/dataSubmissionsProgram";
-import { GlassDataSubmission, StatusHistoryType } from "../domain/entities/GlassDataSubmission";
+import { GlassDataSubmission } from "../domain/entities/GlassDataSubmission";
 import { D2Api } from "../types/d2-api";
 import { getD2APiFromInstance } from "../utils/d2-api";
 import { GlassGeneralInfo } from "../domain/entities/GlassGeneralInfo";
-import { TRACKED_ENTITIES_PAGING_ORDER } from "../data/repositories/utils/pagingOrder";
-import { submissionsMigrationWriteRefusal } from "./utils/submissionsMigrationGuard";
+import { earSubmissionsSummary, submissionsMigrationWriteRefusal } from "./utils/submissionsMigrationGuard";
+import { readProgram } from "./utils/readSubmissionsProgram";
 
 const TARGETS = {
     dev: { url: "https://extranet.who.int/dhis2-dev" },
@@ -61,7 +59,6 @@ type Target = keyof typeof TARGETS;
 
 /** Submissions per tracker request (about three events each); a failed request is retried one submission at a time. */
 const CHUNK_SIZE = 25;
-const READ_PAGE_SIZE = 200;
 
 function getTargetInstance(target: Target): Instance {
     const url = TARGETS[target].url;
@@ -83,56 +80,6 @@ async function confirmProdWrite(): Promise<void> {
     );
     prompt.close();
     if (answer.trim() !== "prod") throw new Error("Not confirmed: nothing written");
-}
-
-type StoredSubmission = { trackedEntity: string; history: StatusHistoryType[] };
-
-/**
- * Every submission already in the program, by key, with its history read back from the events, and the keys stored
- * under more than one tracked entity (two simultaneous creates can do that; only one of them is kept in the map).
- */
-async function readProgram(api: D2Api): Promise<{ stored: Map<string, StoredSubmission>; seenTwice: string[] }> {
-    const ids = dataSubmissionsProgramIds;
-    const stored = new Map<string, StoredSubmission>();
-    const seenTwice: string[] = [];
-    for (let page = 1; ; page++) {
-        const response = await api.tracker.trackedEntities
-            .get({
-                program: ids.program,
-                ouMode: "ALL",
-                fields: {
-                    trackedEntity: true,
-                    attributes: { attribute: true, value: true },
-                    enrollments: {
-                        program: true,
-                        events: {
-                            programStage: true,
-                            occurredAt: true,
-                            status: true,
-                            dataValues: { dataElement: true, value: true },
-                        },
-                    },
-                },
-                page,
-                pageSize: READ_PAGE_SIZE,
-                order: TRACKED_ENTITIES_PAGING_ORDER,
-            })
-            .getData();
-        const instances = response.instances ?? [];
-        instances.forEach(instance => {
-            const key = instance.attributes?.find(attribute => attribute.attribute === ids.keyAttribute)?.value;
-            const events = (instance.enrollments ?? [])
-                .filter(enrollment => enrollment.program === ids.program)
-                .flatMap(enrollment => (enrollment.events ?? []) as StoredStageEvent[]);
-            if (!key || !instance.trackedEntity) return;
-            const problem = problemInEvents(events);
-            if (problem) throw new Error(`Submission ${instance.trackedEntity} (${key}) in the program: ${problem}`);
-            if (stored.has(String(key))) seenTwice.push(String(key));
-            else stored.set(String(key), { trackedEntity: instance.trackedEntity, history: historyFromEvents(events) });
-        });
-        if (instances.length < READ_PAGE_SIZE) break;
-    }
-    return { stored, seenTwice };
 }
 
 type PostResult = { errors: string[]; created: number };
@@ -277,6 +224,7 @@ async function main() {
             const moduleNames = new Map(modules.map(module => [module.id, module.name]));
 
             summarise(submissions, moduleNames).forEach(note);
+            note(earSubmissionsSummary(submissions, modules, moduleId => !!whoStageOfModule(moduleId)));
             const sourceChecksum = checksum(submissions.map(s => [dataSubmissionKey(s), s.status]));
             note(`source checksum (key, status): ${sourceChecksum}`);
 
@@ -292,7 +240,10 @@ async function main() {
             // The mapping must read back to the same history for every submission before anything is sent.
             const mappingDifferences = submissions.flatMap(submission => {
                 const events = toTrackedEntity(submission).enrollments.flatMap(enrollment => enrollment.events);
-                const difference = findHistoryDifference(submission.statusHistory, historyFromEvents(events));
+                const difference = findHistoryDifference(
+                    submission.statusHistory,
+                    historyFromEvents(events, submission.module)
+                );
                 return difference ? [`${dataSubmissionKey(submission)}: ${difference}`] : [];
             });
             note(`mapping read-back: ${submissions.length - mappingDifferences.length} of ${submissions.length} same`);
@@ -302,7 +253,7 @@ async function main() {
             }
             writeCsv(
                 file("plan.csv"),
-                ["key", "submission", "module", "status", "changes", "country events", "WHO events"],
+                ["key", "submission", "module", "status", "changes", "country events", "WHO events", "WHO stage"],
                 submissions.map(s => {
                     const stages = _.countBy(s.statusHistory, stageOfStatusChange);
                     return [
@@ -313,12 +264,27 @@ async function main() {
                         s.statusHistory.length,
                         stages.COUNTRY ?? 0,
                         stages.WHO ?? 0,
+                        whoStageOfModule(s.module) ?? "none",
                     ];
                 })
             );
             if (!api) return finish(0);
 
-            const { stored: before, seenTwice: twiceBefore } = await readProgram(api);
+            const { stored: before, seenTwice: twiceBefore, strays: straysBefore } = await readProgram(api, note);
+            if (straysBefore.length) {
+                // Nothing is sent while a decision sits in a stage that is not its module's: someone decides first (copy it to
+                // the right stage and then delete it, or leave it), and the list below says exactly where each one is.
+                writeCsv(
+                    file("wrong_stage_decisions.csv"),
+                    ["key", "tracked entity", "event", "stage"],
+                    straysBefore.map(stray => [stray.key, stray.trackedEntity, stray.event, stray.stage])
+                );
+                note(
+                    `STOP: ${straysBefore.length} WHO decision(s) in a stage that is not their module's, nothing written. First 20:`
+                );
+                straysBefore.slice(0, 20).forEach(stray => note(`  ${stray.key} ${stray.event} in ${stray.stage}`));
+                return finish(1);
+            }
             if (twiceBefore.length)
                 note(
                     `keys stored twice in the program before: ${twiceBefore.length} (${twiceBefore
@@ -351,10 +317,16 @@ async function main() {
             if (!args.commit) return finish(sent.failed.length ? 1 : 0);
 
             // Check back: every source submission, change by change, against what the program now holds.
-            const { stored: after, seenTwice: twiceAfter } = await readProgram(api);
+            const { stored: after, seenTwice: twiceAfter, strays: straysAfter } = await readProgram(api, note);
             const twice = twiceAfter.map(key => [key, "", "stored under more than one tracked entity"]);
+            const strayRows = straysAfter.map(stray => [
+                stray.key,
+                stray.trackedEntity,
+                `a WHO decision (event ${stray.event}) is in stage ${stray.stage}, not its module's`,
+            ]);
             const differences = [
                 ...twice,
+                ...strayRows,
                 ...submissions.flatMap(submission => {
                     const stored = after.get(dataSubmissionKey(submission));
                     const difference = !stored

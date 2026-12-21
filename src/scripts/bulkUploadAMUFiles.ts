@@ -17,7 +17,7 @@ import { GlassModuleRepository } from "../domain/repositories/GlassModuleReposit
 
 import { Semaphore } from "../domain/usecases/data-entry/utils/Semaphore";
 import { GetSpecificDataSubmissionUseCase } from "../domain/usecases/GetSpecificDataSubmissionUseCase";
-import { StatusChangedBy } from "../domain/entities/GlassDataSubmission";
+import { isEditModeStatus, StatusChangedBy } from "../domain/entities/GlassDataSubmission";
 import { SetDataSubmissionStatusUseCase } from "../domain/usecases/SetDataSubmissionStatusUseCase";
 import { SetUploadStatusUseCase } from "../domain/usecases/SetUploadStatusUseCase";
 
@@ -1460,7 +1460,9 @@ async function applySubmissionTransitions(
             log(`Submission ${submissionId} is already ${target}; skipping redundant transition`, LogLevel.WARN);
             continue;
         }
-        if (target === "COMPLETE" && (current.status === "PENDING_APPROVAL" || current.status === "APPROVED")) {
+        // Sent to WHO (PENDING_UPDATE_APPROVAL too): only a WHO decision re-opens it, and the program read blocks a
+        // country change back to edit mode.
+        if (target === "COMPLETE" && !isEditModeStatus(current.status)) {
             log(`Submission ${submissionId} is ${current.status}; not downgrading it to COMPLETE`, LogLevel.WARN);
             continue;
         }

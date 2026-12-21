@@ -5,6 +5,7 @@ import { D2Api } from "../../../types/d2-api";
 import {
     dataSubmissionsProgramIds as ids,
     historyFromEvents,
+    isWhoStage,
     parseDataSubmissionKey,
     toTrackedEntity,
 } from "../utils/dataSubmissionsProgram";
@@ -38,7 +39,14 @@ export type FakeOptions = {
     ambiguousPost?: { mode: "http-500" | "lose-response"; persisted: boolean; times?: number };
     /** Makes a read fail with no response, for the searches this returns true for. */
     searchFails?: (params: Record<string, any>) => boolean;
+    /**
+     * DHIS2's attribute rule (409, DEV 10 Nov and 10 Dec): ouMode=ALL with no filter is refused. `roots` are the level-1
+     * org units; DESCENDANTS of them is answered whole when `descendantsAllowed`, refused with the same 409 otherwise.
+     */
+    attributeRule?: { roots: string[]; descendantsAllowed: boolean };
 };
+
+const ATTRIBUTE_RULE = "At least 1 attributes should be mentioned in the search criteria.";
 
 const keyOf = (entity: FakeEntity) =>
     entity.attributes.find(attribute => attribute.attribute === ids.keyAttribute)?.value;
@@ -109,6 +117,14 @@ export function fakeProgram(initial: GlassDataSubmission[], options: FakeOptions
             !options.searchableOrgUnits.includes(params.orgUnit)
         )
             throw httpError(403, { message: "Organisation unit is not part of the search scope" });
+
+        const rule = options.attributeRule;
+        if (rule && !params.filter && params.ouMode === "ALL") throw httpError(409, { message: ATTRIBUTE_RULE });
+        if (rule && params.ouMode === "DESCENDANTS") {
+            if (params.orgUnit !== rule.roots.join(";"))
+                throw httpError(403, { message: "Organisation unit is not part of the search scope" });
+            if (!rule.descendantsAllowed) throw httpError(409, { message: ATTRIBUTE_RULE });
+        }
 
         let found = entities;
         if (params.ouMode === "SELECTED") found = found.filter(entity => entity.orgUnit === params.orgUnit);
@@ -183,10 +199,10 @@ export function fakeProgram(initial: GlassDataSubmission[], options: FakeOptions
             entities.push(copy(entity));
         }
         for (const event of (request.events ?? []) as any[]) {
-            if (event.programStage === ids.whoStage && options.noWhoStageAccess)
+            if (isWhoStage(event.programStage) && options.noWhoStageAccess)
                 throw importRefusal(
                     "E1095",
-                    `E1095: User: \`user1\`, has no data write access to ProgramStage: \`${ids.whoStage}\`.`
+                    `E1095: User: \`user1\`, has no data write access to ProgramStage: \`${event.programStage}\`.`
                 );
             const enrollment = entities
                 .find(entity => entity.trackedEntity === event.trackedEntity)
@@ -221,11 +237,23 @@ export function fakeProgram(initial: GlassDataSubmission[], options: FakeOptions
             trackedEntities: { get: (params: Record<string, any>) => respond(() => search(params)) },
             post: (params: any, request: any) => respond(() => post(params, request)),
         },
+        models: {
+            organisationUnits: {
+                get: (params: Record<string, any>) =>
+                    respond(() => {
+                        requests.searches.push({ organisationUnits: params });
+                        return { objects: (options.attributeRule?.roots ?? []).map(id => ({ id })) };
+                    }),
+            },
+        },
     } as unknown as D2Api;
 
     const stored = (): GlassDataSubmission[] =>
         entities.map(entity => {
-            const statusHistory = historyFromEvents(entity.enrollments[0]?.events ?? []);
+            const statusHistory = historyFromEvents(
+                entity.enrollments[0]?.events ?? [],
+                parseDataSubmissionKey(keyOf(entity) ?? "")?.module
+            );
             return {
                 id: entity.trackedEntity,
                 ...(parseDataSubmissionKey(keyOf(entity) ?? "") as Pick<

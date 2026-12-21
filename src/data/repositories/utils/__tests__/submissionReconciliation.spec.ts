@@ -124,7 +124,7 @@ describe("verifyStoredStatusEvent", () => {
 
     it.each([
         ["another status", { dataValues: [{ dataElement: ids.countryStatus, value: "APPROVED" }] }],
-        ["another stage", { programStage: ids.whoStage }],
+        ["another stage", { programStage: ids.legacyWhoStage }],
         ["another org unit", { orgUnit: "ou2" }],
         ["another date", { occurredAt: "2024-02-02T10:00:00.000" }],
         ["not completed", { status: "ACTIVE" }],
@@ -145,7 +145,7 @@ describe("deleted events are not stored events (MF-10: the reads now return them
     it("verifyStoredEntity looks for the first country event among the live ones only", () => {
         // own copy: an earlier case in this file edits the shared countryEvent in place
         const live: StoredStageEvent = { ...countryEvent, programStage: ids.countryStage };
-        const earlierWhoEvent = { ...live, programStage: ids.whoStage, occurredAt: "2023-01-01T00:00:00.000" };
+        const earlierWhoEvent = { ...live, programStage: ids.legacyWhoStage, occurredAt: "2023-01-01T00:00:00.000" };
         const withEvents = (events: StoredStageEvent[]) => {
             const entity = goodEntity();
             return { ...entity, enrollments: entity.enrollments.map(enrollment => ({ ...enrollment, events })) };

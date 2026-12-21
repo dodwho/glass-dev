@@ -1336,7 +1336,9 @@ describe("the real readers over the fake tracker API: GET only, so not one POST"
     });
 
     it("the enrolment reader: only ACTIVE enrolments, one pair each; an unknown module code is an error, not a skipped pair", async () => {
-        const get = (instances: unknown[]) => ({ get: () => ({ getData: async () => ({ instances }) }) });
+        const get = (instances: unknown[]) => ({
+            get: () => ({ getData: async () => ({ instances }), cancel: () => {} }),
+        });
         const entity = (code: string, status: string, orgUnit = OU) => ({
             trackedEntity: `te${code}${status}${orgUnit}`.slice(0, 11),
             orgUnit,

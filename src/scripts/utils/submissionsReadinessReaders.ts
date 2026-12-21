@@ -11,6 +11,8 @@ import {
 } from "../../domain/entities/CountryInformation";
 import { GlassDataSubmissionProgramRepository } from "../../data/repositories/GlassDataSubmissionProgramRepository";
 import { TRACKED_ENTITIES_PAGING_ORDER } from "../../data/repositories/utils/pagingOrder";
+import { readAllPages, readWholeProgram } from "../../data/repositories/utils/wholeProgramRead";
+import { apiToFuture } from "../../utils/futures";
 import { ReadinessReaders } from "./submissionsReadinessRun";
 import { LegacyRecord, legacyKeyAbsent } from "./submissionsReadiness";
 
@@ -66,45 +68,45 @@ export function buildReadinessReaders(
                     return code ? [[code, item.id] as const] : [];
                 })
             );
+            const instances = await readWholeProgram(api, scope =>
+                readAllPages(
+                    page =>
+                        apiToFuture(
+                            api.tracker.trackedEntities.get({
+                                program: ENROLMENT_PROGRAM_ID,
+                                ...scope,
+                                fields: {
+                                    trackedEntity: true,
+                                    orgUnit: true,
+                                    attributes: { attribute: true, value: true },
+                                    enrollments: { status: true, program: true, deleted: true },
+                                },
+                                order: TRACKED_ENTITIES_PAGING_ORDER,
+                                page,
+                                pageSize: PAGE_SIZE,
+                            })
+                        ).map(response => response.instances ?? []),
+                    PAGE_SIZE
+                )
+            ).toPromise();
             const pairs: { orgUnit: string; module: string }[] = [];
-            for (let page = 1; ; page++) {
-                const response = await api.tracker.trackedEntities
-                    .get({
-                        program: ENROLMENT_PROGRAM_ID,
-                        ouMode: "ALL",
-                        fields: {
-                            trackedEntity: true,
-                            orgUnit: true,
-                            attributes: { attribute: true, value: true },
-                            enrollments: { status: true, program: true, deleted: true },
-                        },
-                        order: TRACKED_ENTITIES_PAGING_ORDER,
-                        page,
-                        pageSize: PAGE_SIZE,
-                    })
-                    .getData();
-                const instances = response.instances ?? [];
-                for (const instance of instances) {
-                    const active = (instance.enrollments ?? []).some(
-                        enrollment =>
-                            enrollment.program === ENROLMENT_PROGRAM_ID &&
-                            enrollment.status === "ACTIVE" &&
-                            !enrollment.deleted
+            for (const instance of instances) {
+                const active = (instance.enrollments ?? []).some(
+                    enrollment =>
+                        enrollment.program === ENROLMENT_PROGRAM_ID &&
+                        enrollment.status === "ACTIVE" &&
+                        !enrollment.deleted
+                );
+                if (!active) continue;
+                const code = instance.attributes?.find(item => item.attribute === ENROLMENT_MODULE_ATTRIBUTE_ID)?.value;
+                const module = code ? byEnrolmentCode.get(code) : undefined;
+                if (!instance.orgUnit || !module)
+                    throw new Error(
+                        `The active enrolment ${
+                            instance.trackedEntity ?? "(no id)"
+                        } has no org unit or a module code ("${code ?? ""}") that glass/modules does not have`
                     );
-                    if (!active) continue;
-                    const code = instance.attributes?.find(
-                        item => item.attribute === ENROLMENT_MODULE_ATTRIBUTE_ID
-                    )?.value;
-                    const module = code ? byEnrolmentCode.get(code) : undefined;
-                    if (!instance.orgUnit || !module)
-                        throw new Error(
-                            `The active enrolment ${
-                                instance.trackedEntity ?? "(no id)"
-                            } has no org unit or a module code ("${code ?? ""}") that glass/modules does not have`
-                        );
-                    pairs.push({ orgUnit: instance.orgUnit, module });
-                }
-                if (instances.length < PAGE_SIZE) break;
+                pairs.push({ orgUnit: instance.orgUnit, module });
             }
             return _.uniqBy(pairs, pair => `${pair.module}|${pair.orgUnit}`);
         },

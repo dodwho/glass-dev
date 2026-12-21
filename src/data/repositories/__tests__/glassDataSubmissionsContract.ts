@@ -3,6 +3,7 @@ import {
     StatusChange,
     submissionNotPreparedMessage,
 } from "../../../domain/entities/GlassDataSubmission";
+import { AMC_MODULE_ID } from "../../../domain/entities/GlassMetadataReferences";
 import { GlassModule } from "../../../domain/entities/GlassModule";
 import { GlassDataSubmissionsRepository } from "../../../domain/repositories/GlassDataSubmissionRepository";
 
@@ -11,7 +12,7 @@ export const changedBy = { id: "userId12345", username: "some.user" };
 export function submission(id: string, overrides: Partial<GlassDataSubmission> = {}): GlassDataSubmission {
     return {
         id,
-        module: "AMC",
+        module: AMC_MODULE_ID,
         orgUnit: "ou1",
         period: "2024",
         status: "NOT_COMPLETED",
@@ -64,7 +65,7 @@ export function describeDataSubmissionsContract(
                 submission("c", { orgUnit: "ou2" }),
             ]);
 
-            const found = await repository.getSpecificDataSubmission("AMC", "ou1", "2024").toPromise();
+            const found = await repository.getSpecificDataSubmission(AMC_MODULE_ID, "ou1", "2024").toPromise();
 
             expect(found.map(ds => ds.id)).toEqual(["a"]);
         });
@@ -81,7 +82,7 @@ export function describeDataSubmissionsContract(
             ];
             const { repository } = makeHarness([submission("a", { status: "COMPLETE", statusHistory: history })]);
 
-            const [found] = await repository.getSpecificDataSubmission("AMC", "ou1", "2024").toPromise();
+            const [found] = await repository.getSpecificDataSubmission(AMC_MODULE_ID, "ou1", "2024").toPromise();
 
             expect(found?.status).toBe("COMPLETE");
             expect(found?.statusHistory).toEqual(history);
@@ -90,7 +91,7 @@ export function describeDataSubmissionsContract(
         it("finds nothing for a key that is not stored", async () => {
             const { repository } = makeHarness([submission("a")]);
 
-            expect(await repository.getSpecificDataSubmission("AMC", "ou1", "2020").toPromise()).toEqual([]);
+            expect(await repository.getSpecificDataSubmission(AMC_MODULE_ID, "ou1", "2020").toPromise()).toEqual([]);
         });
 
         it("lists the submissions of one module in one org unit", async () => {
@@ -101,7 +102,7 @@ export function describeDataSubmissionsContract(
                 submission("d", { orgUnit: "ou2" }),
             ]);
 
-            const found = await repository.getDataSubmissionsByModuleAndOU("AMC", "ou1").toPromise();
+            const found = await repository.getDataSubmissionsByModuleAndOU(AMC_MODULE_ID, "ou1").toPromise();
 
             expect(found.submissions.map(ds => ds.id).sort()).toEqual(["a", "b"]);
             expect(found.blocked).toEqual([]);
@@ -116,7 +117,7 @@ export function describeDataSubmissionsContract(
                     submission("d", { orgUnit: "ou2" }),
                 ],
                 [
-                    { id: "AMC", name: "AMC" },
+                    { id: AMC_MODULE_ID, name: "AMC" },
                     { id: "EGASP-ID", name: "EGASP" },
                 ]
             );

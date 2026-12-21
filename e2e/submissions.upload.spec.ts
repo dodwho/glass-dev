@@ -22,6 +22,7 @@ import {
     otherCountry,
     port,
     reportsPort,
+    submissionsProgram,
     testYear,
 } from "./support/config";
 import { get, getUploads, isTestUpload, takeSnapshot } from "./support/dhis2";
@@ -187,8 +188,16 @@ test.describe.serial("Data submissions in the program (France, AMC)", () => {
         };
         const countryStage = await validate(event("cwfWfm0n6I3", "VBr63uPhVGs", "COMPLETE"));
         expect(countryStage.report.status, "country stage, as the country").toBe("OK");
-        const whoStage = await validate(event("jxQ1ORphos5", "YFEuB08kqGD", "APPROVED"));
-        expect(whoStage.report.status, "WHO stage, as the country").toBe("ERROR");
+        for (const [moduleName, stage] of Object.entries({
+            LEGACY: submissionsProgram.legacyWhoStage,
+            ...submissionsProgram.whoStages,
+        })) {
+            // A stage that does not exist is refused too, which would pass this test for the wrong reason: it must be there.
+            const stageRead = await get<{ id: string }>(`programStages/${stage}?fields=id`);
+            expect(stageRead.id, `WHO stage ${moduleName} exists on this instance`).toBe(stage);
+            const whoStage = await validate(event(stage, "YFEuB08kqGD", "APPROVED"));
+            expect(whoStage.report.status, `WHO stage ${moduleName}, as the country`).toBe("ERROR");
+        }
         expect((await theSubmission()).history, "validation stored nothing").toEqual(firstSubmission);
     });
 

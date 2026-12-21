@@ -167,6 +167,8 @@ export async function submissionEntities(country: Country, base = dhis2Url, incl
     return response.trackedEntities ?? [];
 }
 
+const whoStageIds = [submissionsProgram.legacyWhoStage, ...Object.values(submissionsProgram.whoStages)];
+
 export type HistoryItem = { stage: "COUNTRY" | "WHO"; status: string };
 
 /** The stored status changes in time order: the country stage holds GLASS's, the WHO stage the report's decisions. */
@@ -175,7 +177,7 @@ export function history(entity: SubmissionEntity): HistoryItem[] {
     return [...events]
         .sort((a, b) => a.occurredAt.localeCompare(b.occurredAt))
         .map(event => {
-            const isWho = event.programStage === submissionsProgram.whoStage;
+            const isWho = (whoStageIds as readonly string[]).includes(event.programStage);
             const element = isWho ? submissionsProgram.whoDecision : submissionsProgram.countryStatus;
             const value = event.dataValues.find(dv => dv.dataElement === element)?.value ?? "(none)";
             return { stage: isWho ? "WHO" : "COUNTRY", status: value };

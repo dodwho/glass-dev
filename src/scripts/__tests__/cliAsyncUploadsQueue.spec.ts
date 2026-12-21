@@ -369,6 +369,37 @@ describe("upload server run with queue entries that name uploads in different st
             expect(queue.entries).toEqual([{ ...entry(WAITING), attempts: 1 }]);
         });
 
+        it("a key that stays blocked cannot retry forever: attempt by attempt, then marked as failed and removed", async () => {
+            submissions.readFails = true;
+            queue.entries = [entry(WAITING)];
+
+            for (let run = 1; run < MAX_ATTEMPTS; run++) {
+                await runServerOnce();
+                expect(queue.entries).toEqual([{ ...entry(WAITING), attempts: run }]);
+                expect(dhis2.writes).toEqual([]);
+            }
+            await runServerOnce();
+
+            expect(queued()).toEqual([]);
+            expect(dhis2.writes).toEqual([
+                ["status", WAITING, "UPLOADED"],
+                ["flag", WAITING],
+            ]);
+            expect(dhis2.downloads).toEqual([]);
+        });
+
+        it("a read that fails once, then works, imports on the next run (an outage is not a block)", async () => {
+            submissions.readFails = true;
+            queue.entries = [entry(WAITING)];
+            await runServerOnce();
+            expect(queue.entries).toEqual([{ ...entry(WAITING), attempts: 1 }]);
+
+            submissions.readFails = false;
+            await runServerOnce();
+
+            expect(dhis2.downloads).toEqual([`file-${WAITING}`]);
+        });
+
         it("refuses a SAMPLE file that had not started importing", async () => {
             submissions.status = "APPROVED";
             queue.entries = [entry(SAMPLE, 0, "secondary")];

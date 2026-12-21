@@ -6,9 +6,8 @@ import { DataStoreClient, dataStoreNamespace } from "../data/data-store/DataStor
 import { DataStoreKeys } from "../data/data-store/DataStoreKeys";
 import { GlassModule } from "../domain/entities/GlassModule";
 import { GlassDataSubmissionProgramRepository } from "../data/repositories/GlassDataSubmissionProgramRepository";
-import { dataSubmissionsProgramIds } from "../data/repositories/utils/dataSubmissionsProgram";
 import { exitCodeFor, operatorGuardArgs, OperatorGuardError, terminalConfirmation } from "./utils/operatorGuard";
-import { OrgUnitPath, runRepair, WhoStageSharing } from "./utils/repairSubmissionStatus";
+import { OrgUnitPath, runRepair, whoStageOfKey, WhoStageSharing } from "./utils/repairSubmissionStatus";
 
 dotenv.config();
 
@@ -23,8 +22,8 @@ SAFETY
 - One submission per run. GET only unless --execute (dry run by default): it prints the events, why the submission is blocked, and the
   newest live status event, whose uid you must give back with --expected-tail-event.
 - WHO operators who approve the key's module only: the account must be in ONE user group that is both
-  A. a WHO operator group: data write on the WHO decision stage (owner decision 6 Nov 2026: the six module admin
-     groups; read from the stage's sharing at every run), and
+  A. a WHO operator group: data write on the WHO decision stage of the key's module (one stage per module; read
+     from the stage's sharing at every run), and
   B. an approval group of that module (glass/modules, userGroups.approveAccess, the rule the WHO apps use).
   A country account is refused even where a module's approval list names its capture group (AMC), and so is the admin
   of another module. The DHIS2 ALL authority does not count: a superuser outside those groups is refused. If the
@@ -125,12 +124,16 @@ function main() {
                     if (!Array.isArray(modules)) throw new Error("glass/modules is absent or not a list");
                     return modules;
                 },
-                readWhoStageSharing: () =>
-                    api
-                        .get<WhoStageSharing>(`/programStages/${dataSubmissionsProgramIds.whoStage}`, {
+                // The WHO decision stage of the key's own module: its data-write groups are that module's WHO operators.
+                readWhoStageSharing: async () => {
+                    const stage = whoStageOfKey(args.key);
+                    if (!stage) throw new Error(`the module in --key "${args.key}" has no WHO decision stage`);
+                    return api
+                        .get<WhoStageSharing>(`/programStages/${stage}`, {
                             fields: "publicAccess,userGroupAccesses[id,access]",
                         })
-                        .getData(),
+                        .getData();
+                },
                 beforeReads: () => warmUpSession(api),
                 confirm: terminalConfirmation,
                 secrets,

@@ -1,3 +1,4 @@
+import { AMC_MODULE_ID } from "../../../domain/entities/GlassMetadataReferences";
 import _ from "lodash";
 import { vi } from "vitest";
 import { Future } from "../../../domain/entities/Future";
@@ -54,13 +55,13 @@ describe("GlassDataSubmissionProgramRepository", () => {
         const program = fakeProgram([submission("a")]);
         const repository = repositoryFor(program);
 
-        await repository.getSpecificDataSubmission("AMC", "ou1", "2024").toPromise();
-        await repository.getDataSubmissionsByModuleAndOU("AMC", "ou1").toPromise();
+        await repository.getSpecificDataSubmission(AMC_MODULE_ID, "ou1", "2024").toPromise();
+        await repository.getDataSubmissionsByModuleAndOU(AMC_MODULE_ID, "ou1").toPromise();
         await repository.getOpenDataSubmissionsByOU("ou1", "2024").toPromise();
 
         expect(program.requests.searches.map(({ ouMode, orgUnit, filter }) => ({ ouMode, orgUnit, filter }))).toEqual([
-            { ouMode: "SELECTED", orgUnit: "ou1", filter: `${ids.keyAttribute}:eq:AMC|ou1|2024` },
-            { ouMode: "SELECTED", orgUnit: "ou1", filter: `${ids.keyAttribute}:sw:AMC|` },
+            { ouMode: "SELECTED", orgUnit: "ou1", filter: `${ids.keyAttribute}:eq:${AMC_MODULE_ID}|ou1|2024` },
+            { ouMode: "SELECTED", orgUnit: "ou1", filter: `${ids.keyAttribute}:sw:${AMC_MODULE_ID}|` },
             { ouMode: "SELECTED", orgUnit: "ou1", filter: `${ids.keyAttribute}:ew:|2024` },
         ]);
     });
@@ -69,7 +70,7 @@ describe("GlassDataSubmissionProgramRepository", () => {
         const many = _.range(0, 501).map(index => submission(`id${index}`, { period: `${2000 + index}` }));
         const repository = repositoryFor(fakeProgram(many));
 
-        const found = await repository.getDataSubmissionsByModuleAndOU("AMC", "ou1").toPromise();
+        const found = await repository.getDataSubmissionsByModuleAndOU(AMC_MODULE_ID, "ou1").toPromise();
 
         expect(found.submissions).toHaveLength(501);
         expect(found.blocked).toEqual([]);
@@ -79,7 +80,7 @@ describe("GlassDataSubmissionProgramRepository", () => {
         const program = fakeProgram([], { searchableOrgUnits: ["ou1"] });
         const repository = repositoryFor(program);
 
-        const read = await repository.getSpecificDataSubmission("AMC", "ou9", "2024").runAsync();
+        const read = await repository.getSpecificDataSubmission(AMC_MODULE_ID, "ou9", "2024").runAsync();
         const create = await repository.getOrCreate(submission("new", { orgUnit: "ou9" })).runAsync();
 
         expect(read.error).toBe("Organisation unit is not part of the search scope");
@@ -169,15 +170,15 @@ describe("GlassDataSubmissionProgramRepository", () => {
             }),
         ]);
         const attribute = program.entity("approved123")?.attributes[0];
-        if (attribute) attribute.value = "AMC|ou1|2023"; // the edit DHIS2 accepts from a country account
+        if (attribute) attribute.value = `${AMC_MODULE_ID}|ou1|2023`; // the edit DHIS2 accepts from a country account
         const repository = repositoryFor(program);
 
-        const read = await repository.getSpecificDataSubmission("AMC", "ou1", "2023").runAsync();
+        const read = await repository.getSpecificDataSubmission(AMC_MODULE_ID, "ou1", "2023").runAsync();
         const change = await repository
             .changeStatus("approved123", { from: ["APPROVED"], to: "PENDING_UPDATE_APPROVAL" }, changedBy)
             .runAsync();
 
-        expect(read.error).toMatch(/approved123: .*WHO decision .* was made on AMC\|ou1\|2022/);
+        expect(read.error).toMatch(/approved123: .*WHO decision .* was made on BVnik5xiXGJ\|ou1\|2022/);
         expect(change.error).toMatch(/approved123/);
         expect(program.writes()).toBe(0);
     });
@@ -186,15 +187,17 @@ describe("GlassDataSubmissionProgramRepository", () => {
         const program = fakeProgram([submission("own12345678")]);
         program.add({ ...(toTrackedEntity(submission("squat123456", { orgUnit: "ou2" })) as any), orgUnit: "ou1" });
 
-        const result = await repositoryFor(program).getDataSubmissionsByModuleAndOU("AMC", "ou1").runAsync();
+        const result = await repositoryFor(program).getDataSubmissionsByModuleAndOU(AMC_MODULE_ID, "ou1").runAsync();
 
-        expect(result.error).toMatch(/squat123456: its key AMC\|ou2\|2024 names org unit ou2.*registered in ou1/);
+        expect(result.error).toMatch(
+            /squat123456: its key BVnik5xiXGJ\|ou2\|2024 names org unit ou2.*registered in ou1/
+        );
     });
 
     it("asks DHIS2 for the org unit each submission is registered in", async () => {
         const program = fakeProgram([submission("a")]);
 
-        await repositoryFor(program).getDataSubmissionsByModuleAndOU("AMC", "ou1").toPromise();
+        await repositoryFor(program).getDataSubmissionsByModuleAndOU(AMC_MODULE_ID, "ou1").toPromise();
 
         expect(program.requests.searches[0]?.fields).toEqual(expect.objectContaining({ orgUnit: true }));
     });
@@ -224,7 +227,7 @@ describe("GlassDataSubmissionProgramRepository", () => {
                     dataValues: [{ dataElement: ids.countryStatus, value: "REJECTED" }],
                 });
             program.add(entity);
-            return repositoryFor(program).getDataSubmissionsByModuleAndOU("AMC", "ou1").runAsync();
+            return repositoryFor(program).getDataSubmissionsByModuleAndOU(AMC_MODULE_ID, "ou1").runAsync();
         };
 
         const without = await read(false);
@@ -243,10 +246,10 @@ describe("GlassDataSubmissionProgramRepository", () => {
             attributes: [{ attribute: ids.keyAttribute, value: key }],
             enrollments: [{ enrollment: `enrol${trackedEntity}`, program: ids.program, events }],
         });
-        program.add(entity("badKey12345", "AMC|ou1", [])); // key lacks the period
-        program.add(entity("noEvents123", "AMC|ou1|2023", [])); // no status change at all
+        program.add(entity("badKey12345", `${AMC_MODULE_ID}|ou1`, [])); // key lacks the period
+        program.add(entity("noEvents123", `${AMC_MODULE_ID}|ou1|2023`, [])); // no status change at all
 
-        const result = await repositoryFor(program).getDataSubmissionsByModuleAndOU("AMC", "ou1").runAsync();
+        const result = await repositoryFor(program).getDataSubmissionsByModuleAndOU(AMC_MODULE_ID, "ou1").runAsync();
 
         expect(result.error).toContain("badKey12345");
         expect(result.error).toContain("noEvents123");
@@ -267,11 +270,13 @@ describe("GlassDataSubmissionProgramRepository: opening a page beside an edited 
 
     it("A: refuses to create, names the entity and writes nothing when the country keyed its entity to another country", async () => {
         const program = fakeProgram([submission("edited12345", { status: "COMPLETE" })]);
-        editKey(program, "edited12345", "AMC|ou2|2024");
+        editKey(program, "edited12345", `${AMC_MODULE_ID}|ou2|2024`);
 
         const result = await repositoryFor(program).getOrCreate(submission("new12345678")).runAsync();
 
-        expect(result.error).toMatch(/edited12345: its key AMC\|ou2\|2024 names org unit ou2.*registered in ou1/);
+        expect(result.error).toMatch(
+            /edited12345: its key BVnik5xiXGJ\|ou2\|2024 names org unit ou2.*registered in ou1/
+        );
         expect(program.writes()).toBe(0);
         expect(program.stored().map(ds => ds.id)).toEqual(["edited12345"]);
     });
@@ -287,19 +292,19 @@ describe("GlassDataSubmissionProgramRepository: opening a page beside an edited 
                 ],
             }),
         ]);
-        editKey(program, "approved123", "AMC|ou1|2023");
+        editKey(program, "approved123", `${AMC_MODULE_ID}|ou1|2023`);
 
         const result = await repositoryFor(program)
             .getOrCreate(submission("new12345678", { period: "2022" }))
             .runAsync();
 
-        expect(result.error).toMatch(/approved123: .*WHO decision .* was made on AMC\|ou1\|2022/);
+        expect(result.error).toMatch(/approved123: .*WHO decision .* was made on BVnik5xiXGJ\|ou1\|2022/);
         expect(program.writes()).toBe(0);
     });
 
     it("C (known limit): an edit inside the org unit with no WHO decision cannot be told from a real record, so the operator create still goes ahead", async () => {
         const program = fakeProgram([submission("moved123456", { period: "2022", status: "COMPLETE" })]);
-        editKey(program, "moved123456", "AMC|ou1|2023");
+        editKey(program, "moved123456", `${AMC_MODULE_ID}|ou1|2023`);
 
         const created = await repositoryFor(program)
             .createPrepared(submission("new12345678", { period: "2022" }))
@@ -332,7 +337,7 @@ describe("GlassDataSubmissionProgramRepository: opening a page beside an edited 
 
     it("is not blocked by an untrusted entity of another org unit", async () => {
         const program = fakeProgram([submission("edited12345", { orgUnit: "ou2" })]);
-        editKey(program, "edited12345", "AMC|ou3|2024");
+        editKey(program, "edited12345", `${AMC_MODULE_ID}|ou3|2024`);
 
         const created = await repositoryFor(program).createPrepared(submission("new12345678")).toPromise();
 
@@ -364,8 +369,8 @@ describe("GlassDataSubmissionProgramRepository: deleted status events (MF-10)", 
         const program = fakeProgram([pending("a")]);
         const repository = repositoryFor(program);
 
-        await repository.getSpecificDataSubmission("AMC", "ou1", "2024").toPromise();
-        await repository.getDataSubmissionsByModuleAndOU("AMC", "ou1").toPromise();
+        await repository.getSpecificDataSubmission(AMC_MODULE_ID, "ou1", "2024").toPromise();
+        await repository.getDataSubmissionsByModuleAndOU(AMC_MODULE_ID, "ou1").toPromise();
         await repository.getOpenDataSubmissionsByOU("ou1", "2024").toPromise();
         await repository
             .changeStatus("a", { from: ["PENDING_APPROVAL"], to: "PENDING_UPDATE_APPROVAL" }, changedBy)
@@ -399,8 +404,8 @@ describe("GlassDataSubmissionProgramRepository: deleted status events (MF-10)", 
 
         const repository = repositoryFor(program);
 
-        const result = await repository.getSpecificDataSubmission("AMC", "ou1", "2024").runAsync();
-        const list = await repository.getDataSubmissionsByModuleAndOU("AMC", "ou1").runAsync();
+        const result = await repository.getSpecificDataSubmission(AMC_MODULE_ID, "ou1", "2024").runAsync();
+        const list = await repository.getDataSubmissionsByModuleAndOU(AMC_MODULE_ID, "ou1").runAsync();
 
         expect(result.data).toBeUndefined();
         expect(result.error).toContain(COUNTRY_TEXT);
@@ -440,7 +445,7 @@ describe("GlassDataSubmissionProgramRepository: deleted status events (MF-10)", 
         const program = fakeProgram([pending("a")]);
         program.add({ ...JSON.parse(JSON.stringify(toTrackedEntity(pending("gone")))), deleted: true });
 
-        const result = await repositoryFor(program).getSpecificDataSubmission("AMC", "ou1", "2024").runAsync();
+        const result = await repositoryFor(program).getSpecificDataSubmission(AMC_MODULE_ID, "ou1", "2024").runAsync();
 
         expect(result.error).toBeUndefined();
         expect(result.data?.map(item => item.id)).toEqual(["a"]);
@@ -453,7 +458,7 @@ describe("GlassDataSubmissionProgramRepository: deleted status events (MF-10)", 
         second.enrollments[0].deleted = true;
         program.entity("a")?.enrollments.unshift(second.enrollments[0]);
 
-        const result = await repositoryFor(program).getSpecificDataSubmission("AMC", "ou1", "2024").runAsync();
+        const result = await repositoryFor(program).getSpecificDataSubmission(AMC_MODULE_ID, "ou1", "2024").runAsync();
 
         expect(result.error).toBeUndefined();
         expect(result.data?.[0]?.status).toBe("PENDING_APPROVAL");
@@ -463,7 +468,7 @@ describe("GlassDataSubmissionProgramRepository: deleted status events (MF-10)", 
         const program = fakeProgram([submission("a")]);
         program.deleteEvent(eventOf(program, "a", 0));
 
-        const result = await repositoryFor(program).getDataSubmissionsByModuleAndOU("AMC", "ou1").runAsync();
+        const result = await repositoryFor(program).getDataSubmissionsByModuleAndOU(AMC_MODULE_ID, "ou1").runAsync();
 
         expect(result.data?.blocked[0]?.diagnostic).toMatch(/Data submission a: .*no status change is left/);
     });
@@ -472,7 +477,7 @@ describe("GlassDataSubmissionProgramRepository: deleted status events (MF-10)", 
         const program = fakeProgram([pending("a")]);
         program.deleteEvent(eventOf(program, "a", 1));
 
-        const result = await repositoryFor(program).getDataSubmissionsByModuleAndOU("AMC", "ou1").runAsync();
+        const result = await repositoryFor(program).getDataSubmissionsByModuleAndOU(AMC_MODULE_ID, "ou1").runAsync();
 
         expect(result.data?.blocked[0]?.diagnostic).toMatch(/deleted/);
     });
@@ -482,12 +487,12 @@ describe("GlassDataSubmissionProgramRepository: deleted status events (MF-10)", 
         program.deleteEvent(eventOf(program, "bad", 2));
         const repository = repositoryFor(program);
 
-        const good = await repository.getSpecificDataSubmission("AMC", "ou1", "2023").runAsync();
+        const good = await repository.getSpecificDataSubmission(AMC_MODULE_ID, "ou1", "2023").runAsync();
         const change = await repository
             .changeStatus("good", { from: ["PENDING_APPROVAL"], to: "PENDING_UPDATE_APPROVAL" }, changedBy)
             .runAsync();
         const created = await repository.createPrepared(submission("new12345678", { period: "2022" })).runAsync();
-        const bad = await repository.getSpecificDataSubmission("AMC", "ou1", "2024").runAsync();
+        const bad = await repository.getSpecificDataSubmission(AMC_MODULE_ID, "ou1", "2024").runAsync();
 
         expect(good.error).toBeUndefined();
         expect(good.data?.[0]?.status).toBe("PENDING_APPROVAL");
@@ -502,8 +507,8 @@ describe("GlassDataSubmissionProgramRepository: deleted status events (MF-10)", 
         program.deleteEvent(eventOf(program, "bad", 2));
         const repository = repositoryFor(program);
 
-        const other = await repository.getDataSubmissionsByModuleAndOU("AMC", "ou2").runAsync();
-        const blocked = await repository.getDataSubmissionsByModuleAndOU("AMC", "ou1").runAsync();
+        const other = await repository.getDataSubmissionsByModuleAndOU(AMC_MODULE_ID, "ou2").runAsync();
+        const blocked = await repository.getDataSubmissionsByModuleAndOU(AMC_MODULE_ID, "ou1").runAsync();
 
         expect(other.error).toBeUndefined();
         expect(other.data?.submissions.map(item => item.id)).toEqual(["other"]);
@@ -514,7 +519,7 @@ describe("GlassDataSubmissionProgramRepository: deleted status events (MF-10)", 
     it("R8: a submission whose key an edit made untrusted still blocks creation beside it, as before", async () => {
         const program = fakeProgram([pending("edited12345")]);
         const attribute = program.entity("edited12345")?.attributes[0];
-        if (attribute) attribute.value = "AMC|ou2|2024";
+        if (attribute) attribute.value = `${AMC_MODULE_ID}|ou2|2024`;
 
         const result = await repositoryFor(program).getOrCreate(submission("new12345678")).runAsync();
 
@@ -534,7 +539,7 @@ describe("GlassDataSubmissionProgramRepository: deleted status events (MF-10)", 
         };
         events.push(future, { ...future, event: "futureEvt02", deleted: true, updatedAt: "2030-01-01T00:00:00.000" });
 
-        const result = await repositoryFor(program).getSpecificDataSubmission("AMC", "ou1", "2024").runAsync();
+        const result = await repositoryFor(program).getSpecificDataSubmission(AMC_MODULE_ID, "ou1", "2024").runAsync();
 
         expect(result.error).toBeUndefined();
         expect(result.data?.[0]?.status).toBe("PENDING_APPROVAL");
@@ -544,7 +549,9 @@ describe("GlassDataSubmissionProgramRepository: deleted status events (MF-10)", 
         const program = fakeProgram([pending("a")]);
         program.deleteEvent(eventOf(program, "a", 2));
         const repository = repositoryFor(program);
-        expect((await repository.getSpecificDataSubmission("AMC", "ou1", "2024").runAsync()).error).toBeDefined();
+        expect(
+            (await repository.getSpecificDataSubmission(AMC_MODULE_ID, "ou1", "2024").runAsync()).error
+        ).toBeDefined();
 
         // the repair (a later package) is one appended status that follows on from the live one (COMPLETE); the app's
         // own change is refused while blocked (R2b), so it is posted straight to the tracker API here
@@ -560,7 +567,7 @@ describe("GlassDataSubmissionProgramRepository: deleted status events (MF-10)", 
                 ],
             } as any)
             .getData();
-        const repaired = await repository.getSpecificDataSubmission("AMC", "ou1", "2024").runAsync();
+        const repaired = await repository.getSpecificDataSubmission(AMC_MODULE_ID, "ou1", "2024").runAsync();
 
         expect(repaired.error).toBeUndefined();
         expect(repaired.data?.[0]?.status).toBe("NOT_COMPLETED");
@@ -587,14 +594,14 @@ describe("GlassDataSubmissionProgramRepository: one blocked submission does not 
         const program = fakeProgram([pending("good", { period: "2023" }), pending("bad")]);
         breakTail(program, "bad");
 
-        const result = await repositoryFor(program).getDataSubmissionsByModuleAndOU("AMC", "ou1").runAsync();
+        const result = await repositoryFor(program).getDataSubmissionsByModuleAndOU(AMC_MODULE_ID, "ou1").runAsync();
 
         expect(result.error).toBeUndefined();
         expect(result.data?.submissions.map(item => item.id)).toEqual(["good"]);
         expect(result.data?.blocked).toEqual([
             {
                 id: "bad",
-                module: "AMC",
+                module: AMC_MODULE_ID,
                 orgUnit: "ou1",
                 period: "2024",
                 diagnostic: expect.stringContaining("deleted"),
@@ -616,8 +623,8 @@ describe("GlassDataSubmissionProgramRepository: one blocked submission does not 
             pending("g3", { period: "2023" }),
         ]);
 
-        const result = await repositoryFor(program).getDataSubmissionsByModuleAndOU("AMC", "ou1").runAsync();
-        const expected = await repositoryFor(plain).getDataSubmissionsByModuleAndOU("AMC", "ou1").runAsync();
+        const result = await repositoryFor(program).getDataSubmissionsByModuleAndOU(AMC_MODULE_ID, "ou1").runAsync();
+        const expected = await repositoryFor(plain).getDataSubmissionsByModuleAndOU(AMC_MODULE_ID, "ou1").runAsync();
 
         expect(result.data?.submissions).toEqual(expected.data?.submissions);
         expect(result.data?.submissions).toHaveLength(3);
@@ -629,8 +636,8 @@ describe("GlassDataSubmissionProgramRepository: one blocked submission does not 
         breakTail(program, "bad");
         const repository = repositoryFor(program);
 
-        const ouA = await repository.getDataSubmissionsByModuleAndOU("AMC", "ou1").runAsync();
-        const ouB = await repository.getDataSubmissionsByModuleAndOU("AMC", "ou2").runAsync();
+        const ouA = await repository.getDataSubmissionsByModuleAndOU(AMC_MODULE_ID, "ou1").runAsync();
+        const ouB = await repository.getDataSubmissionsByModuleAndOU(AMC_MODULE_ID, "ou2").runAsync();
 
         expect(ouA.error).toBeUndefined();
         expect(ouA.data?.submissions.map(item => item.id)).toEqual(["a"]);
@@ -642,14 +649,14 @@ describe("GlassDataSubmissionProgramRepository: one blocked submission does not 
     it("G-3b: an entity whose key a country edited (untrusted key) keeps the wider R-27 scope: the org unit's list still fails and names it", async () => {
         const program = fakeProgram([pending("good", { period: "2023" }), pending("edited12345")]);
         const attribute = program.entity("edited12345")?.attributes[0];
-        if (attribute) attribute.value = "AMC|ou2|2024";
+        if (attribute) attribute.value = `${AMC_MODULE_ID}|ou2|2024`;
         const repository = repositoryFor(program);
 
-        const list = await repository.getDataSubmissionsByModuleAndOU("AMC", "ou1").runAsync();
+        const list = await repository.getDataSubmissionsByModuleAndOU(AMC_MODULE_ID, "ou1").runAsync();
         const open = await repository.getOpenDataSubmissionsByOU("ou1", "2024").runAsync();
 
         expect(list.data).toBeUndefined();
-        expect(list.error).toMatch(/edited12345: its key AMC\|ou2\|2024 names org unit ou2/);
+        expect(list.error).toMatch(/edited12345: its key BVnik5xiXGJ\|ou2\|2024 names org unit ou2/);
         expect(open.error).toMatch(/edited12345/);
     });
 
@@ -698,7 +705,7 @@ describe("GlassDataSubmissionProgramRepository: one blocked submission does not 
                     batchId: "DS1",
                     fileType: "RIS",
                     dataSubmission: "bad",
-                    moduleId: "AMC",
+                    moduleId: AMC_MODULE_ID,
                     moduleName: "AMC",
                     period: "2024",
                     orgUnitId: "ou1",
@@ -720,7 +727,7 @@ describe("GlassDataSubmissionProgramRepository: one blocked submission does not 
 
         const result = await ensureEditMode(
             repositoryFor(program),
-            [{ module: "AMC", orgUnit: "ou1", period: "2023" }],
+            [{ module: AMC_MODULE_ID, orgUnit: "ou1", period: "2023" }],
             "Upload"
         ).runAsync();
 
@@ -751,8 +758,8 @@ describe("GlassDataSubmissionProgramRepository: one blocked submission does not 
         breakTail(program, "dupbad");
         const repository = repositoryFor(program);
 
-        const list = await repository.getDataSubmissionsByModuleAndOU("AMC", "ou1").runAsync();
-        const specific = await repository.getSpecificDataSubmission("AMC", "ou1", "2024").runAsync();
+        const list = await repository.getDataSubmissionsByModuleAndOU(AMC_MODULE_ID, "ou1").runAsync();
+        const specific = await repository.getSpecificDataSubmission(AMC_MODULE_ID, "ou1", "2024").runAsync();
 
         expect(list.data?.submissions).toEqual([]);
         expect(list.data?.blocked.map(item => item.id)).toEqual(["dupbad"]);
@@ -764,8 +771,8 @@ describe("GlassDataSubmissionProgramRepository: one blocked submission does not 
         breakTail(program, "bad");
         const repository = repositoryFor(program);
 
-        const blocked = await repository.getSpecificDataSubmission("AMC", "ou1", "2024").runAsync();
-        const good = await repository.getSpecificDataSubmission("AMC", "ou1", "2023").runAsync();
+        const blocked = await repository.getSpecificDataSubmission(AMC_MODULE_ID, "ou1", "2024").runAsync();
+        const good = await repository.getSpecificDataSubmission(AMC_MODULE_ID, "ou1", "2023").runAsync();
 
         expect(blocked.data).toBeUndefined();
         expect(blocked.error).toContain(COUNTRY_TEXT);
@@ -778,7 +785,7 @@ describe("GlassDataSubmissionProgramRepository: one blocked submission does not 
         const repository = repositoryFor(program);
 
         const errors = [
-            (await repository.getSpecificDataSubmission("AMC", "ou1", "2024").runAsync()).error,
+            (await repository.getSpecificDataSubmission(AMC_MODULE_ID, "ou1", "2024").runAsync()).error,
             (await repository.changeStatus("bad", { from: ["COMPLETE"], to: "PENDING_APPROVAL" }, changedBy).runAsync())
                 .error,
             (await repository.getOrCreate(submission("new12345678")).runAsync()).error,
@@ -794,7 +801,7 @@ describe("GlassDataSubmissionProgramRepository: one blocked submission does not 
         const program = fakeProgram([pending("bad")]);
         breakTail(program, "bad");
 
-        const result = await repositoryFor(program).getDataSubmissionsByModuleAndOU("AMC", "ou1").runAsync();
+        const result = await repositoryFor(program).getDataSubmissionsByModuleAndOU(AMC_MODULE_ID, "ou1").runAsync();
 
         const [blocked] = result.data?.blocked ?? [];
         expect(blocked?.id).toBe("bad");
@@ -806,10 +813,10 @@ describe("GlassDataSubmissionProgramRepository: one blocked submission does not 
         const program = fakeProgram([submission(originalId, { period: "2022", status: "COMPLETE" })]);
         program.deleteEvent(eventOf(program, originalId, 0), "country_user_x");
         const attribute = program.entity(originalId)?.attributes[0];
-        if (attribute) attribute.value = "AMC|ou1|2023";
+        if (attribute) attribute.value = `${AMC_MODULE_ID}|ou1|2023`;
         const repository = repositoryFor(program);
 
-        const listed = await repository.getDataSubmissionsByModuleAndOU("AMC", "ou1").runAsync();
+        const listed = await repository.getDataSubmissionsByModuleAndOU(AMC_MODULE_ID, "ou1").runAsync();
         const result = await repository.getOrCreate(submission("new12345678", { period: "2022" })).runAsync();
 
         expect(listed.data?.blocked.map(item => item.id)).toEqual([originalId]);
@@ -844,7 +851,7 @@ describe("GlassDataSubmissionProgramRepository: one blocked submission does not 
             status: "ACTIVE",
         });
 
-        const result = await repositoryFor(program).getDataSubmissionsByModuleAndOU("AMC", "ou1").runAsync();
+        const result = await repositoryFor(program).getDataSubmissionsByModuleAndOU(AMC_MODULE_ID, "ou1").runAsync();
 
         expect(result.data?.submissions.map(item => item.id)).toEqual(["a"]);
         expect(result.data?.blocked).toEqual([]);

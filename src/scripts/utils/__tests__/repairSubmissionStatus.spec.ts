@@ -4,9 +4,15 @@ import path from "node:path";
 import { vi } from "vitest";
 import { GlassDataSubmission } from "../../../domain/entities/GlassDataSubmission";
 import { GlassDataSubmissionProgramRepository } from "../../../data/repositories/GlassDataSubmissionProgramRepository";
-import { dataSubmissionKey } from "../../../data/repositories/utils/dataSubmissionsProgram";
+import {
+    dataSubmissionKey,
+    dataSubmissionsProgramIds,
+    RESERVED_EAR_WHO_STAGE,
+    whoStageOfModule,
+} from "../../../data/repositories/utils/dataSubmissionsProgram";
 import { FakeOptions, fakeProgram } from "../../../data/repositories/__tests__/fakeSubmissionsProgram";
 import { submission } from "../../../data/repositories/__tests__/glassDataSubmissionsContract";
+import { AMC_MODULE_ID, EGASP_MODULE_ID } from "../../../domain/entities/GlassMetadataReferences";
 import { GlassModule } from "../../../domain/entities/GlassModule";
 import {
     authorizeRegion,
@@ -18,6 +24,7 @@ import {
     RepairUser,
     runRepair,
     whoOperatorGroups,
+    whoStageOfKey,
     WhoStageSharing,
 } from "../repairSubmissionStatus";
 
@@ -26,7 +33,7 @@ const PREPROD_HOST = "portal-uat.who.int/dhis2-indiv";
 const PROD_URL = "https://extranet.who.int/dhis2-indiv";
 const PROD_HOST = "extranet.who.int/dhis2-indiv";
 const ID = "subm0000001";
-const KEY = dataSubmissionKey({ module: "AMC", orgUnit: "ou1", period: "2024" });
+const KEY = dataSubmissionKey({ module: AMC_MODULE_ID, orgUnit: "ou1", period: "2024" });
 
 /**
  * glass/modules as the WHO apps read it. AMC's approval list holds the module admin group AND the country group
@@ -34,7 +41,7 @@ const KEY = dataSubmissionKey({ module: "AMC", orgUnit: "ou1", period: "2024" })
  */
 const MODULES = [
     {
-        id: "AMC",
+        id: AMC_MODULE_ID,
         name: "AMC",
         userGroups: {
             approveAccess: [{ id: "amcApprove1" }, { id: "amcCapture1" }],
@@ -42,19 +49,28 @@ const MODULES = [
         },
     },
     {
-        id: "EGASP",
+        id: EGASP_MODULE_ID,
         name: "EGASP",
         userGroups: { approveAccess: [{ id: "egaspApprov" }], captureAccess: [{ id: "egaspCaptur" }] },
     },
 ] as unknown as GlassModule[];
 
-/** The WHO decision stage as in the PREPROD snapshot: the module admin groups write data, public none, no country group. */
+/** The AMC WHO decision stage (one stage per module): only the AMC admin group writes data, public none, no country group. */
 const STAGE: WhoStageSharing = {
     publicAccess: "--------",
     userGroupAccesses: [
         { id: "amcApprove1", access: "rwrw----" },
-        { id: "egaspApprov", access: "rwrw----" },
+        { id: "egaspApprov", access: "r-r-----" },
         { id: "amcCapture1", access: "r-r-----" },
+    ],
+};
+
+/** The EGASP WHO decision stage: only the EGASP admin group writes data. */
+const EGASP_STAGE: WhoStageSharing = {
+    publicAccess: "--------",
+    userGroupAccesses: [
+        { id: "egaspApprov", access: "rwrw----" },
+        { id: "amcApprove1", access: "r-r-----" },
     ],
 };
 
@@ -162,7 +178,7 @@ describe("repair: the plan is decided on what was read", () => {
     it.each([
         ["no reason", WHO, WHO, { reason: " " }, /--reason/],
         ["another entity id", WHO, WHO, { id: "other000001" }, /not other000001|The entity read/],
-        ["another key", WHO, WHO, { key: "AMC|ou1|2023" }, /holds the key/],
+        ["another key", WHO, WHO, { key: `${AMC_MODULE_ID}|ou1|2023` }, /holds the key/],
         ["a stale newest event", WHO, WHO, { tail: "someoldevent" }, /changed since the dry run/],
         ["a status that does not exist", WHO, WHO, { to: "DONE" }, /not a submission status/],
         ["a key that is not a key", WHO, WHO, { key: "nope" }, /not a submission key/],
@@ -213,9 +229,9 @@ describe("repair: only a WHO operator group that approves the key's module may r
     });
 
     it("D. the module is the key's: an EGASP admin may repair an EGASP key, not an AMC one", () => {
-        const egaspKey = dataSubmissionKey({ module: "EGASP", orgUnit: "ou1", period: "2024" });
-        expect(authorizeRepair(OTHER_MODULE, MODULES, STAGE, egaspKey)).toEqual({});
-        expect(authorizeRepair(WHO, MODULES, STAGE, egaspKey).refusal).toMatch(/module EGASP/);
+        const egaspKey = dataSubmissionKey({ module: EGASP_MODULE_ID, orgUnit: "ou1", period: "2024" });
+        expect(authorizeRepair(OTHER_MODULE, MODULES, EGASP_STAGE, egaspKey)).toEqual({});
+        expect(authorizeRepair(WHO, MODULES, EGASP_STAGE, egaspKey).refusal).toMatch(/module EGASP/);
     });
 
     it("C. a user with the ALL authority is refused on the groups alone: the authorities are never read", () => {
@@ -253,7 +269,7 @@ describe("repair: only a WHO operator group that approves the key's module may r
     });
 
     it("lists exactly the groups with data write as the WHO operator groups", () => {
-        expect(whoOperatorGroups(STAGE)).toEqual({ groups: ["amcApprove1", "egaspApprov"] });
+        expect(whoOperatorGroups(STAGE)).toEqual({ groups: ["amcApprove1"] });
     });
 
     it("G1. split membership is refused: an AMC approval-only group plus another module's WHO-stage writer group", async () => {
@@ -300,7 +316,7 @@ describe("repair: only a WHO operator group that approves the key's module may r
         ["E. the account's groups were not read", { ...WHO, userGroups: undefined as never }, MODULES],
         ["E. a group without an id", { ...WHO, userGroups: [{}] as never }, MODULES],
         ["glass/modules was not read", WHO, undefined as never],
-        ["the key's module is not in glass/modules", WHO, MODULES.filter(item => item.id !== "AMC")],
+        ["the key's module is not in glass/modules", WHO, MODULES.filter(item => item.id !== AMC_MODULE_ID)],
         ["the module is there twice", WHO, [...MODULES, MODULES[0]] as GlassModule[]],
         [
             "the module has no approval groups",
@@ -373,7 +389,7 @@ describe("repair: a regional account repairs only in its region (capture org uni
 
     it("global admin: capture at the root reaches every country under it, and nothing outside it", () => {
         expect(authorizeRegion(WHO, ORG_UNITS.ou1, KEY)).toEqual({});
-        const ou2Key = dataSubmissionKey({ module: "AMC", orgUnit: "ou2", period: "2024" });
+        const ou2Key = dataSubmissionKey({ module: AMC_MODULE_ID, orgUnit: "ou2", period: "2024" });
         expect(authorizeRegion(WHO, ORG_UNITS.ou2, ou2Key)).toEqual({});
         // "Global" only where explicitly authorized: a capture root of another hierarchy does not reach this one.
         const otherTree = { ...WHO, organisationUnits: [{ id: "otherRoot", path: "/otherRoot" }] };
@@ -383,7 +399,7 @@ describe("repair: a regional account repairs only in its region (capture org uni
     it("capture at a country does not reach its region or a sibling: deeper scope never widens", () => {
         const countryScope = { ...WHO, organisationUnits: [ORG_UNITS.ou2 as OrgUnitPath] };
         expect(authorizeRegion(countryScope, ORG_UNITS.ou1, KEY).refusal).toMatch(OUTSIDE);
-        const regionKey = dataSubmissionKey({ module: "AMC", orgUnit: "regionA", period: "2024" });
+        const regionKey = dataSubmissionKey({ module: AMC_MODULE_ID, orgUnit: "regionA", period: "2024" });
         const onlyOu1 = { ...WHO, organisationUnits: [ORG_UNITS.ou1 as OrgUnitPath] };
         expect(authorizeRegion(onlyOu1, { id: "regionA", path: "/root/regionA" }, regionKey).refusal).toMatch(OUTSIDE);
     });
@@ -420,7 +436,7 @@ describe("repair: a regional account repairs only in its region (capture org uni
         const readOrgUnit = vi.fn(async (id: string) => ORG_UNITS[id] as OrgUnitPath);
         const { run, program } = await setup({ user: REGIONAL_A });
 
-        const result = await run(true, { readOrgUnit }, { key: "AMC|..%2Fme|2024" });
+        const result = await run(true, { readOrgUnit }, { key: `${AMC_MODULE_ID}|..%2Fme|2024` });
 
         expect(result).toMatchObject({ outcome: "REFUSED", exitCode: 2 });
         expect(readOrgUnit).not.toHaveBeenCalled();
@@ -561,7 +577,7 @@ describe("repair: --execute is one write attempt", () => {
         const { run, program } = await setup();
 
         expect((await run(true, {}, { id: "other000001" })).exitCode).toBe(2);
-        expect((await run(true, {}, { key: "AMC|ou2|2024" })).exitCode).toBe(2);
+        expect((await run(true, {}, { key: `${AMC_MODULE_ID}|ou2|2024` })).exitCode).toBe(2);
         expect(program.requests.posts).toHaveLength(0);
     });
 
@@ -613,5 +629,134 @@ describe("repair: --execute is one write attempt", () => {
             run(true, { request: { target: "prod", expectedHost: PROD_HOST, execute: true } })
         ).rejects.toThrow(/configured for/);
         expect(program.requests.searches).toHaveLength(0);
+    });
+});
+
+/**
+ * A submission blocked not by a deleted event but by a WHO decision stored in a stage that is not its module's (a superuser,
+ * an older import or a stage with wrong sharing can put one there). It never counts; it blocks that submission until a change
+ * is appended after it, in the right stage, and the repair tool is the one way to do that.
+ */
+describe("repair: clearing a submission blocked by a decision in the wrong stage", () => {
+    const strayDecision = (programStage: string, createdAt: string | undefined) => ({
+        event: "strayEvent01",
+        orgUnit: "ou1",
+        programStage,
+        occurredAt: "2026-10-04T00:00:00.000",
+        status: "COMPLETED",
+        deleted: false,
+        ...(createdAt ? { createdAt, updatedAt: createdAt } : {}),
+        updatedBy: { username: "other_admin" },
+        dataValues: [
+            { dataElement: dataSubmissionsProgramIds.whoDecision, value: "APPROVED" },
+            { dataElement: dataSubmissionsProgramIds.decidedKey, value: KEY },
+            { dataElement: dataSubmissionsProgramIds.previousStatus, value: "PENDING_APPROVAL" },
+        ],
+    });
+
+    /** The country events of `history`, then one stray decision newer than all of them. */
+    function strayProgram(stage: string, createdAt: string | undefined = "2026-11-15T00:00:00.000") {
+        const program = fakeProgram([submission(ID, { status: "PENDING_APPROVAL", statusHistory: history })]);
+        program.entity(ID)?.enrollments[0]?.events.push(strayDecision(stage, createdAt));
+        const countryTail = (program.entity(ID)?.enrollments[0]?.events ?? [])
+            .filter((event: { event: string }) => event.event !== "strayEvent01")
+            .sort((a: { occurredAt: string }, b: { occurredAt: string }) => a.occurredAt.localeCompare(b.occurredAt))
+            .at(-1) as { event: string };
+        const repository = new GlassDataSubmissionProgramRepository(program.api, {} as never, [0, 0]);
+        return { program, repository, tail: countryTail.event };
+    }
+
+    const runWith = (
+        { program, repository, tail }: ReturnType<typeof strayProgram>,
+        execute: boolean,
+        changes: Partial<RepairInput> = {}
+    ) =>
+        runRepair({
+            request: { target: "preprod", expectedHost: PREPROD_HOST, execute },
+            actualUrl: PREPROD_URL,
+            input: input(tail, { to: "PENDING_APPROVAL", ...changes }),
+            repository,
+            readUser: async () => WHO,
+            readModules: async () => MODULES,
+            readWhoStageSharing: async () => STAGE,
+            readOrgUnit: async id => ORG_UNITS[id] as OrgUnitPath,
+            confirm: async () => undefined,
+            secrets: [],
+            auditDir: fs.mkdtempSync(path.join(os.tmpdir(), "repair-")),
+            log: vi.fn(),
+        }).then(result => ({ result, program }));
+
+    it.each([
+        ["the closed first stage", dataSubmissionsProgramIds.legacyWhoStage],
+        ["another module's stage", whoStageOfModule(EGASP_MODULE_ID) as string],
+        ["the stage reserved for EAR", RESERVED_EAR_WHO_STAGE],
+    ])(
+        "a decision in %s blocks the submission and the repair follows the newest event that counts",
+        async (_name, stage) => {
+            const { repository, tail } = strayProgram(stage);
+
+            const read = await repository.readForRepair(ID).toPromise();
+
+            // The stray decision is the newest event by date, but it never counts: the tail is the last country change.
+            expect(read).toMatchObject({
+                kind: "FOUND",
+                blocked: true,
+                problem: expect.stringMatching(/does not count/),
+            });
+            expect(read.kind === "FOUND" && read.tails.map(item => item.event)).toEqual([tail]);
+            expect(planRepair(read, WHO, input(tail, { to: "PENDING_APPROVAL" }))).toMatchObject({
+                plan: { from: "PENDING_APPROVAL", to: "PENDING_APPROVAL", stage: "COUNTRY" },
+            });
+        }
+    );
+
+    it("--execute appends one event and the block is gone; the stray decision is still stored and still not counted", async () => {
+        const setUp = strayProgram(dataSubmissionsProgramIds.legacyWhoStage);
+
+        const { result, program } = await runWith(setUp, true);
+
+        expect(result).toMatchObject({ outcome: "SAVED", exitCode: 0 });
+        expect(program.requests.posts).toHaveLength(1);
+        const after = await setUp.repository.readForRepair(ID).toPromise();
+        expect(after).toMatchObject({ kind: "FOUND", blocked: false });
+        expect(eventsOf(program).some((event: { event: string }) => event.event === "strayEvent01")).toBe(true);
+        expect(program.stored()[0]?.status).toBe("PENDING_APPROVAL");
+    });
+
+    it("refuses a repair that names the stray decision as the newest event: it is not the tail", async () => {
+        const setUp = strayProgram(dataSubmissionsProgramIds.legacyWhoStage);
+
+        const { result, program } = await runWith(setUp, true, { tail: "strayEvent01" });
+
+        expect(result).toMatchObject({ outcome: "REFUSED", exitCode: 2 });
+        expect(program.requests.posts).toHaveLength(0);
+    });
+
+    it("a stray decision whose server time is missing stays blocking: it cannot be shown to be older", async () => {
+        const setUp = strayProgram(dataSubmissionsProgramIds.legacyWhoStage, undefined);
+
+        const read = await setUp.repository.readForRepair(ID).toPromise();
+
+        expect(read).toMatchObject({ kind: "FOUND", blocked: true });
+    });
+
+    it("a repair of an EAR key is refused while EAR has no stage: nothing can be appended for it", async () => {
+        const setUp = strayProgram(RESERVED_EAR_WHO_STAGE);
+        const earKey = "earModule01|ou1|2024";
+
+        const { result, program } = await runWith(setUp, true, { key: earKey, to: "APPROVED" });
+
+        expect(result).toMatchObject({ outcome: "REFUSED", exitCode: 2 });
+        expect(program.requests.posts).toHaveLength(0);
+    });
+
+    it("the sharing that authorises a repair is that of the key's own module stage, never another's", () => {
+        const egaspKey = dataSubmissionKey({ module: EGASP_MODULE_ID, orgUnit: "ou1", period: "2024" });
+
+        expect(whoStageOfKey(KEY)).toBe(whoStageOfModule(AMC_MODULE_ID));
+        expect(whoStageOfKey(egaspKey)).toBe(whoStageOfModule(EGASP_MODULE_ID));
+        expect(whoStageOfKey(KEY)).not.toBe(whoStageOfKey(egaspKey));
+        expect(whoStageOfKey("earModule01|ou1|2024")).toBeUndefined();
+        expect(whoStageOfKey("not a key")).toBeUndefined();
     });
 });

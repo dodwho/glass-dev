@@ -4,9 +4,17 @@ import { D2TrackerEventToPost } from "../../../types/d2-api";
 import {
     DataSubmissionStatusTypes,
     GlassDataSubmission,
+    isEditModeStatus,
     StatusChangedBy,
     StatusHistoryType,
 } from "../../../domain/entities/GlassDataSubmission";
+import {
+    AMC_MODULE_ID,
+    AMR_FUNGAL_MODULE_ID,
+    AMR_INDIVIDUAL_MODULE_ID,
+    AMR_MODULE_ID,
+    EGASP_MODULE_ID,
+} from "../../../domain/entities/GlassMetadataReferences";
 import { generateUid } from "../../../utils/uid";
 
 /**
@@ -20,13 +28,58 @@ export const dataSubmissionsProgramIds = {
     trackedEntityType: "Z9UxMI2luNS",
     keyAttribute: "BnPCDGNd65z",
     countryStage: "cwfWfm0n6I3",
-    whoStage: "jxQ1ORphos5",
+    /**
+     * The one WHO decision stage of the first design. Six admin groups can write it, so the server cannot tell the admin of
+     * one module from another: it is closed (no group writes it) and no decision in it ever counts. See `whoStageByModule`.
+     */
+    legacyWhoStage: "jxQ1ORphos5",
     countryStatus: "VBr63uPhVGs",
     whoDecision: "YFEuB08kqGD",
     previousStatus: "SbqldKig1uJ",
     decidedKey: "ZCEMoKm6IKD",
     originalChangedBy: "MtsLg6HDKCg",
 } as const;
+
+/**
+ * The WHO decision stage of each module (owner direction of 9 Dec 2026: six stages, one per module). Each stage is
+ * writable (data) by that module's admin group only, so the server refuses the admin of another module and every
+ * country group. The ids come from the metadata package in GLASS-170-SIX-STAGE-AUTHORIZATION-IMPLEMENTATION: the stages
+ * do not exist on any instance until it is imported, and the d2-reports copy (`submissionsProgram.ts`) must hold the same
+ * ids (its spec pins them). EAR has a stage in the package but no entry here: its module id is not in this repository and
+ * was not read from `glass/modules`, so an EAR decision cannot be written or counted until it is added (fail closed).
+ * Add a module here only together with its stage and sharing.
+ */
+export const whoStageByModule: ReadonlyMap<string, string> = new Map([
+    [AMC_MODULE_ID, "OHpvQmaluW3"],
+    [AMR_INDIVIDUAL_MODULE_ID, "eI4Y89NtWt0"],
+    [AMR_MODULE_ID, "lrkLriJmIow"],
+    [AMR_FUNGAL_MODULE_ID, "A00E708ppHQ"],
+    [EGASP_MODULE_ID, "GAXFLwDlJCc"],
+]);
+
+/** The WHO decision stage of a module, or undefined when the module has none: then no decision can be made or counted. */
+export function whoStageOfModule(moduleId: string | undefined): string | undefined {
+    return moduleId === undefined ? undefined : whoStageByModule.get(moduleId);
+}
+
+/**
+ * The WHO decision stage reserved for EAR in the metadata package. No module maps to it (EAR's module id is unverified),
+ * but it is a WHO stage all the same: a decision found there is a wrong-stage decision that blocks its submission, never an
+ * event of an unknown stage that is silently ignored. Not in `dataSubmissionsProgramIds`: the preflight requires every id
+ * there to exist, and the stage exists only once EAR is mapped.
+ */
+export const RESERVED_EAR_WHO_STAGE = "qNkt0xd7Rf3";
+
+const WHO_STAGE_IDS = new Set<string>([
+    ...whoStageByModule.values(),
+    dataSubmissionsProgramIds.legacyWhoStage,
+    RESERVED_EAR_WHO_STAGE,
+]);
+
+/** Whether a stage is a WHO decision stage of any module (EAR's reserved one included), or the closed first one. */
+export function isWhoStage(stage: string | undefined): boolean {
+    return stage !== undefined && WHO_STAGE_IDS.has(stage);
+}
 
 export const DATA_SUBMISSION_STATUSES: DataSubmissionStatusTypes[] = [
     "NOT_COMPLETED",
@@ -56,11 +109,6 @@ export function parseDataSubmissionKey(
 }
 
 /**
- * WHO decides approve, reject, accept an update request, and Reopen: PENDING_APPROVAL -> NOT_COMPLETED, the only
- * status d2-reports offers Reopen on (decision 9 Nov 2026, applied to past history too). Everything else is a country
- * change.
- */
-/**
  * The time of a new status change. The program orders changes by time only, so a browser clock behind the last
  * change's (another user's machine, or DHIS2's) would put the new status before the current one: never earlier than
  * 1 ms after the latest stored change.
@@ -70,9 +118,47 @@ export function nextChangedAt(history: Pick<StatusHistoryType, "changedAt">[], n
     return new Date(Math.max(now.getTime(), (latest ?? -Infinity) + 1)).toISOString();
 }
 
+/** The statuses of a submission sent to WHO: the country cannot edit it. */
+const LOCKED_STATUSES = DATA_SUBMISSION_STATUSES.filter(status => !isEditModeStatus(status));
+
+/**
+ * WHO decides approve, reject, accept an update request, and Reopen: a locked status -> NOT_COMPLETED. d2-reports
+ * offers Reopen on PENDING_APPROVAL only (decision 9 Nov 2026); the operator tools that reset an APPROVED or
+ * PENDING_UPDATE_APPROVAL submission act for WHO too, and past history is written the same way. Everything else is a
+ * country change. A country change from a locked status back to edit mode (to COMPLETE: the WHO stage has no such code)
+ * is refused on read (`problemInStatusChain`, rule 6).
+ */
 export function stageOfStatusChange(change: Pick<StatusHistoryType, "from" | "to">): DataSubmissionStage {
-    const isReopen = change.from === "PENDING_APPROVAL" && change.to === "NOT_COMPLETED";
+    const isReopen = !!change.from && LOCKED_STATUSES.includes(change.from) && change.to === "NOT_COMPLETED";
     return WHO_ONLY_STATUSES.includes(change.to) || isReopen ? "WHO" : "COUNTRY";
+}
+
+/**
+ * The first country change, from the newest WHO decision on, that takes the submission from a locked status back to
+ * edit mode, or undefined. `steps` are the changes oldest first; `from` is the status each one really follows (the one
+ * before it), not the one it names, and an unknown one counts as locked. Only a WHO decision re-opens a submission
+ * sent to WHO, and the WHO stage is the one thing a country account cannot write (stage sharing, DHIS2). Changes
+ * before the newest WHO decision are not judged: that decision was taken on them.
+ */
+export function countryReturnFromLock<T>(
+    steps: T[],
+    describe: (step: T) => { stage: DataSubmissionStage; to: string | undefined }
+): { step: T; from: string | undefined; to: string } | undefined {
+    const described = steps.map(describe);
+    const lastWho = _.findLastIndex(described, step => step.stage === "WHO");
+    for (let index = Math.max(1, lastWho + 1); index < steps.length; index++) {
+        const from = described[index - 1]?.to;
+        const { stage, to } = described[index] ?? {};
+        if (stage === "COUNTRY" && to && isEditModeStatus(to) && !isEditModeStatus(from ?? ""))
+            return { step: steps[index] as T, from, to };
+    }
+    return undefined;
+}
+
+function countryReturnMessage(when: string | undefined, from: string | undefined, to: string): string {
+    return `the country-stage change of ${when ?? "(no date)"} takes it from ${
+        from ?? "an unknown status"
+    } back to ${to}: only a WHO decision re-opens a submission sent to WHO`;
 }
 
 /**
@@ -100,7 +186,8 @@ function parseChangedBy(value: string): StatusChangedBy | undefined {
  * Reasons a stored submission cannot be moved as it is. They stop the migration and are listed for a decision, never
  * guessed: two entries for one key, an empty history, an unknown status or module, two changes at the same time (the
  * program orders by time only), a history whose last change differs from the stored status (the program's current
- * status is its latest event).
+ * status is its latest event), a country change back to edit mode after the newest WHO decision (the program read
+ * would block it).
  */
 export function findDataSubmissionProblems(submissions: GlassDataSubmission[], moduleIds: Set<string>): string[] {
     const problems: string[] = [];
@@ -123,6 +210,8 @@ export function findDataSubmissionProblems(submissions: GlassDataSubmission[], m
             problems.push(`${name}: id, module, orgUnit or period missing`);
         else if (!DHIS2_UID.test(submission.id)) problems.push(`${name}: id is not a valid DHIS2 uid`);
         if (!moduleIds.has(submission.module)) problems.push(`${name}: unknown module`);
+        else if (!whoStageOfModule(submission.module) && history.some(item => stageOfStatusChange(item) === "WHO"))
+            problems.push(`${name}: it holds a WHO decision but its module has no WHO decision stage`);
         if (!DATA_SUBMISSION_STATUSES.includes(submission.status))
             problems.push(`${name}: unknown status ${submission.status}`);
         if (history.length === 0) problems.push(`${name}: empty status history`);
@@ -139,6 +228,17 @@ export function findDataSubmissionProblems(submissions: GlassDataSubmission[], m
         });
         const times = history.map(item => item.changedAt);
         if (_.uniq(times).length !== times.length) problems.push(`${name}: two changes at the same time`);
+
+        const inOrder = _.sortBy(history, item => Date.parse(item.changedAt));
+        const returned = countryReturnFromLock(inOrder, item => ({ stage: stageOfStatusChange(item), to: item.to }));
+        if (returned)
+            problems.push(
+                `${name}: ${countryReturnMessage(
+                    returned.step.changedAt,
+                    returned.from,
+                    returned.to
+                )}, so it would be ` + `blocked once moved`
+            );
     });
     return problems;
 }
@@ -147,6 +247,10 @@ export function findDataSubmissionProblems(submissions: GlassDataSubmission[], m
 export function toStageEvent(submission: GlassDataSubmission, change: StatusHistoryType): D2TrackerEventToPost {
     const ids = dataSubmissionsProgramIds;
     const stage = stageOfStatusChange(change);
+    const whoStage = stage === "WHO" ? whoStageOfModule(submission.module) : undefined;
+    // Callers check `whoStageOfModule` first and answer with an error: this is the last guard, never a user message.
+    if (stage === "WHO" && !whoStage)
+        throw new Error(`Module ${submission.module} has no WHO decision stage: no decision can be written for it`);
     const dataValues = _.compact([
         stage === "WHO"
             ? { dataElement: ids.whoDecision, value: change.to }
@@ -159,7 +263,7 @@ export function toStageEvent(submission: GlassDataSubmission, change: StatusHist
     return {
         event: generateUid(),
         program: ids.program,
-        programStage: stage === "WHO" ? ids.whoStage : ids.countryStage,
+        programStage: whoStage ?? ids.countryStage,
         orgUnit: submission.orgUnit,
         occurredAt: toOccurredAt(change.changedAt),
         status: "COMPLETED",
@@ -212,15 +316,38 @@ export type StoredStageEvent = {
 };
 
 /**
- * The events that can say anything about a status: those of the country stage, the WHO stage, or no stage (the last
- * is kept so that `problemInEvents` still names it). An event of any other stage comes from a later program version
+ * The events that can say anything about a status: those of the country stage, any WHO decision stage, or no stage (the
+ * last is kept so that `problemInEvents` still names it). An event of any other stage comes from a later program version
  * this app does not know: it is ignored, never read as a country or WHO change.
  */
 function knownStageEvents(events: StoredStageEvent[]): StoredStageEvent[] {
     const ids = dataSubmissionsProgramIds;
     return events.filter(
-        event => !event.programStage || event.programStage === ids.countryStage || event.programStage === ids.whoStage
+        event => !event.programStage || event.programStage === ids.countryStage || isWhoStage(event.programStage)
     );
+}
+
+/**
+ * A decision stored in a WHO stage that is not the WHO stage of the submission's module: the closed first stage, the stage
+ * of another module, or any WHO stage for a module that has none. The server stops a group writing a stage it does not
+ * own, but a superuser, an older import or a stage with wrong sharing can still put one there. It is never a status
+ * change (`decidingEvents`) and `problemInStatusChain` blocks the submission while it is the latest word.
+ */
+function isWrongStageDecision(event: StoredStageEvent, moduleId: string | undefined): boolean {
+    return isWhoStage(event.programStage) && event.programStage !== whoStageOfModule(moduleId);
+}
+
+/**
+ * The live decisions of `events` that sit in a WHO stage that is not the module's own (see `isWrongStageDecision`). For the
+ * tools that must list them all (the migration), never move them and never count them.
+ */
+export function findWrongStageDecisions(events: StoredStageEvent[], moduleId: string | undefined): StoredStageEvent[] {
+    return events.filter(event => !event.deleted && isWrongStageDecision(event, moduleId));
+}
+
+/** The live events that decide a status of this module's submission: country events and its own WHO stage's. */
+function decidingEvents(events: StoredStageEvent[], moduleId: string | undefined): StoredStageEvent[] {
+    return liveEvents(events).filter(event => !isWrongStageDecision(event, moduleId));
 }
 
 /** The known-stage events that still exist: a deleted event is no status change (`problemInStatusChain` judges it). */
@@ -254,14 +381,16 @@ export const COUNTRY_STATUSES = DATA_SUBMISSION_STATUSES.filter(status => !WHO_O
  */
 export function problemInKey(key: string, orgUnit: string | undefined, events: StoredStageEvent[]): string | undefined {
     const ids = dataSubmissionsProgramIds;
-    const keyOrgUnit = parseDataSubmissionKey(key)?.orgUnit;
+    const keyParts = parseDataSubmissionKey(key);
+    const keyOrgUnit = keyParts?.orgUnit;
     if (keyOrgUnit !== orgUnit)
         return `its key ${key} names org unit ${keyOrgUnit ?? "(none)"} but it is registered in ${orgUnit ?? "(none)"}`;
 
-    for (const event of liveEvents(events).filter(event => event.status === "COMPLETED")) {
+    // A decision in a stage that is not this module's is judged by `problemInStatusChain`, for this submission only.
+    for (const event of decidingEvents(events, keyParts?.module).filter(event => event.status === "COMPLETED")) {
         const value = (dataElement: string) =>
             event.dataValues?.find(dataValue => dataValue.dataElement === dataElement)?.value;
-        if (event.programStage === ids.whoStage && value(ids.decidedKey) !== key)
+        if (isWhoStage(event.programStage) && value(ids.decidedKey) !== key)
             return `the WHO decision of ${event.occurredAt} was made on ${
                 value(ids.decidedKey) ?? "no key"
             }, not on its key ${key}`;
@@ -285,18 +414,28 @@ const timeOf = (time: string | undefined) => Date.parse((time ?? "").slice(0, 23
  * 2. a live event of the country or WHO stage is not COMPLETED;
  * 3. the newest change does not follow on from the one before it (its previous status is not that one's status);
  * 4. the two newest changes have the same time, so their order is unknown;
- * 5. an event belongs to another org unit than the entity.
+ * 5. an event belongs to another org unit than the entity;
+ * 6. from the newest WHO decision of THIS module on, a country-stage change takes it from a locked status back to edit
+ *    mode (`countryReturnFromLock`). A country may post such an event (DHIS2 checks no transition, and the date is the
+ *    client's), so the lock rests on the module's own WHO stage, which its sharing keeps from country accounts and from
+ *    the admin of another module. A decision in another module's stage or the closed first stage is not in `history`, so
+ *    it can neither be the newest WHO decision nor clear the block; a module with no stage has no WHO decision at all, so
+ *    any such return blocks (fail closed). A WHO decision added later in the module's own stage clears it (the repair).
  * Events of an unknown stage are never judged (`knownStageEvents`), and neither are events with no stage
- * (`problemInEvents` names a live one). W1 stays accepted: a country change after APPROVED that follows on is a visible
- * change. The older history is not checked, only the change that decides the current status.
+ * (`problemInEvents` names a live one). A country change after APPROVED that stays locked (an update request) is
+ * accepted. Rules 3 and 4 judge only the change that decides the current status.
  */
-export function problemInStatusChain(orgUnit: string | undefined, events: StoredStageEvent[]): string | undefined {
+export function problemInStatusChain(
+    moduleId: string | undefined,
+    orgUnit: string | undefined,
+    events: StoredStageEvent[]
+): string | undefined {
     const ids = dataSubmissionsProgramIds;
     const relevant = knownStageEvents(events).filter(event => event.programStage);
     const valueOf = (event: StoredStageEvent, dataElement: string) =>
         event.dataValues?.find(dataValue => dataValue.dataElement === dataElement)?.value;
     const statusOf = (event: StoredStageEvent) =>
-        valueOf(event, event.programStage === ids.whoStage ? ids.whoDecision : ids.countryStatus);
+        valueOf(event, isWhoStage(event.programStage) ? ids.whoDecision : ids.countryStatus);
 
     const foreign = relevant.find(event => event.orgUnit !== orgUnit);
     if (foreign)
@@ -309,16 +448,37 @@ export function problemInStatusChain(orgUnit: string | undefined, events: Stored
     if (notCompleted)
         return `the status change of ${notCompleted.occurredAt} is ${notCompleted.status ?? "(none)"}, not COMPLETED`;
 
-    const deleted = relevant.filter(event => event.deleted);
+    // A deleted decision of a wrong stage never counted, so its deletion changes nothing.
+    const deleted = relevant.filter(event => event.deleted && !isWrongStageDecision(event, moduleId));
     const describeDeleted = (event: StoredStageEvent) =>
         `${statusOf(event) ?? "a status"} (dated ${event.occurredAt}, created ${
             event.createdAt ?? "(unknown)"
         }) was deleted: ` +
         `DHIS2 last changed it at ${event.updatedAt ?? "(unknown)"} by ${event.updatedBy?.username ?? "(unknown)"}`;
 
-    const history = _.sortBy(live, event => timeOf(event.occurredAt));
+    const wrongStage = live.filter(event => isWrongStageDecision(event, moduleId));
+    const describeWrongStage = (event: StoredStageEvent) =>
+        `a WHO decision ${statusOf(event) ?? "(no status)"} (dated ${event.occurredAt}) is stored in stage ${
+            event.programStage
+        }, not in the WHO decision stage of module ${moduleId ?? "(none)"}, so it does not count`;
+
+    const history = _.sortBy(
+        live.filter(event => !isWrongStageDecision(event, moduleId)),
+        event => timeOf(event.occurredAt)
+    );
     const tail = _.last(history);
-    if (!tail) return deleted[0] ? `no status change is left: ${describeDeleted(deleted[0])}` : undefined;
+    if (!tail) {
+        if (wrongStage[0]) return `no status change is left: ${describeWrongStage(wrongStage[0])}`;
+        return deleted[0] ? `no status change is left: ${describeDeleted(deleted[0])}` : undefined;
+    }
+    // Server times only, as for a deleted change: a decision of a wrong stage is cleared only by a change added after it.
+    const wrongStageNewer = wrongStage.find(event => {
+        const at = timeOf(event.createdAt);
+        const tailCreated = timeOf(tail.createdAt);
+        return Number.isNaN(at) || Number.isNaN(tailCreated) || at >= tailCreated;
+    });
+    if (wrongStageNewer)
+        return `${describeWrongStage(wrongStageNewer)}; a status change has to be appended after it in the right stage`;
 
     const previous = history[history.length - 2];
     if (previous && timeOf(previous.occurredAt) === timeOf(tail.occurredAt))
@@ -338,6 +498,14 @@ export function problemInStatusChain(orgUnit: string | undefined, events: Stored
         return `the current status ${statusOf(tail)} follows ${from ?? "nothing"}, but the status before it is ${
             expectedFrom ?? "unknown"
         }`;
+
+    const returned = countryReturnFromLock(history, event => ({
+        // The module's own stage, compared explicitly: `history` holds no other WHO stage today, and this stays true if
+        // that filter ever changes.
+        stage: event.programStage === whoStageOfModule(moduleId) ? "WHO" : "COUNTRY",
+        to: statusOf(event),
+    }));
+    if (returned) return countryReturnMessage(returned.step.occurredAt, returned.from, returned.to);
     return undefined;
 }
 
@@ -345,14 +513,14 @@ export function problemInStatusChain(orgUnit: string | undefined, events: Stored
  * The status history stored in a submission's events, oldest first (DHIS2 keeps no other order). Only COMPLETED
  * events are changes: the adapter writes every change COMPLETED, so a scheduled or open event is not one.
  */
-export function historyFromEvents(events: StoredStageEvent[]): StatusHistoryType[] {
+export function historyFromEvents(events: StoredStageEvent[], moduleId: string | undefined): StatusHistoryType[] {
     const ids = dataSubmissionsProgramIds;
-    return _(liveEvents(events))
+    return _(decidingEvents(events, moduleId))
         .filter(event => event.status === "COMPLETED")
         .map(event => {
             const value = (dataElement: string) =>
                 event.dataValues?.find(dataValue => dataValue.dataElement === dataElement)?.value;
-            const to = value(event.programStage === ids.whoStage ? ids.whoDecision : ids.countryStatus);
+            const to = value(isWhoStage(event.programStage) ? ids.whoDecision : ids.countryStatus);
             const from = value(ids.previousStatus);
             const changedBy = value(ids.originalChangedBy);
             const item: StatusHistoryType = {
