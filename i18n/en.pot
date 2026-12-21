@@ -5,8 +5,8 @@ msgstr ""
 "Content-Type: text/plain; charset=utf-8\n"
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=2; plural=(n != 1)\n"
-"POT-Creation-Date: 2026-11-18T12:33:48.926Z\n"
-"PO-Revision-Date: 2026-11-18T12:33:48.930Z\n"
+"POT-Creation-Date: 2026-12-21T22:37:37.580Z\n"
+"PO-Revision-Date: 2026-12-21T22:37:37.581Z\n"
 
 msgid "TEI Instances tab — rows with a blank \"TEIid\""
 msgstr ""
@@ -159,6 +159,14 @@ msgstr ""
 msgid "Invalid strata values selected. TOT / GLOB values must not overlap"
 msgstr ""
 
+msgid "This submission has not been prepared yet. Please contact the GLASS team."
+msgstr ""
+
+msgid ""
+"Some submissions aren’t ready yet. Contact the GLASS team if you need to "
+"upload for one of those periods."
+msgstr ""
+
 msgid "The AST results provided are not valid (they are all empty)"
 msgstr ""
 
@@ -166,6 +174,11 @@ msgid ""
 "These rows have a different number of values than the header row. A comma "
 "inside a value that is not in quotes shifts the columns. Put the value in "
 "quotes or remove the comma, then upload the file again."
+msgstr ""
+
+msgid ""
+"{{column}} is required and is blank or missing. Enter a whole number 0 or "
+"higher (0 if none)"
 msgstr ""
 
 msgid "{{column}} must be a whole number 0 or higher, such as 0, 25 or 1,234"
@@ -520,35 +533,6 @@ msgstr ""
 msgid "Status"
 msgstr ""
 
-msgid ""
-"UPLOADED - The file has been uploaded, but data has not been imported as "
-"upload was discarded in Step 1, due to errors in Step 2 or errors in async "
-"uploads."
-msgstr ""
-
-msgid ""
-"MARKED TO BE UPLOADED - The file has been uploaded, but data has not been "
-"imported as data is waiting to be uploaded asynchronously."
-msgstr ""
-
-msgid ""
-"UPLOADING ASYNC IN PROGRESS - The file has been uploaded, but the data has "
-"not been imported because it is being uploaded asynchronously."
-msgstr ""
-
-msgid ""
-"IMPORTED - The data has been imported, but validations(if applicable) were "
-"not run successfully in Step 2 or in async uploads."
-msgstr ""
-
-msgid ""
-"VALIDATED - The data has been imported and automatically validated, but the "
-"data was not reviewed by user in Step 3 or has been imported asynchronously."
-msgstr ""
-
-msgid "COMPLETED - The data has been imported, validated and reviewed successfully."
-msgstr ""
-
 msgid "Download File"
 msgstr ""
 
@@ -556,6 +540,23 @@ msgid "Delete"
 msgstr ""
 
 msgid "Complete"
+msgstr ""
+
+msgid ""
+"GLASS did not delete this upload because the data currently stored in GLASS "
+"differ from the uploaded file. Nothing was deleted. Please contact the "
+"GLASS team so the differences can be reviewed safely."
+msgstr ""
+
+msgid ""
+"GLASS did not delete this upload because it could not check the data "
+"currently stored in GLASS. Nothing was deleted. Please try again later; if "
+"this keeps happening, please contact the GLASS team."
+msgstr ""
+
+msgid ""
+"An Error occured deleting the data, exiting. Please try again or contact "
+"your administrator."
 msgstr ""
 
 msgid "Error downloading file"
@@ -582,12 +583,6 @@ msgstr ""
 msgid "Reason for deleting (required)"
 msgstr ""
 
-msgid "MARKED TO BE UPLOADED"
-msgstr ""
-
-msgid "UPLOADING ASYNC IN PROGRESS"
-msgstr ""
-
 msgid "Marked to be deleted"
 msgstr ""
 
@@ -595,6 +590,98 @@ msgid "There was an error deleting this file. Admin needs to check."
 msgstr ""
 
 msgid "Deletion requested by {{user}} on {{date}}"
+msgstr ""
+
+msgid "UPLOADED"
+msgstr ""
+
+msgid "MARKED TO BE UPLOADED"
+msgstr ""
+
+msgid ""
+"MARKED TO BE UPLOADED - The file has been uploaded, but data has not been "
+"imported as data is waiting to be uploaded asynchronously."
+msgstr ""
+
+msgid "UPLOADING ASYNC IN PROGRESS"
+msgstr ""
+
+msgid ""
+"UPLOADING ASYNC IN PROGRESS - The file has been uploaded, but the data has "
+"not been imported because it is being uploaded asynchronously."
+msgstr ""
+
+msgid "IMPORT NOT CONFIRMED"
+msgstr ""
+
+msgid ""
+"IMPORT NOT CONFIRMED - An import of this file was started but its result "
+"was not recorded, so some of its data may be in GLASS. Do not upload the "
+"file again yet. If that import showed its result, delete this upload; if "
+"you were told its outcome could not be confirmed, contact the GLASS team."
+msgstr ""
+
+msgid "IMPORTED"
+msgstr ""
+
+msgid ""
+"IMPORTED - The data has been imported, but validations(if applicable) were "
+"not run successfully in Step 2 or in async uploads."
+msgstr ""
+
+msgid "IMPORTED - DATA MAY BE IN GLASS"
+msgstr ""
+
+msgid "IMPORTED WITH ERRORS - DATA MAY BE IN GLASS"
+msgstr ""
+
+msgid ""
+"IMPORTED WITH ERRORS - DATA MAY BE IN GLASS - DHIS2 saved the data of this "
+"file with errors. Some of it may already be in GLASS, so the same file "
+"cannot be uploaded again until this upload is deleted. Open the row to see "
+"the errors, then delete this upload and upload a corrected file."
+msgstr ""
+
+msgid "VALIDATED"
+msgstr ""
+
+msgid ""
+"VALIDATED - The data has been imported and automatically validated, but the "
+"data was not reviewed by user in Step 3 or has been imported asynchronously."
+msgstr ""
+
+msgid "COMPLETED"
+msgstr ""
+
+msgid "COMPLETED - The data has been imported, validated and reviewed successfully."
+msgstr ""
+
+msgid "DELETE QUEUED"
+msgstr ""
+
+msgid ""
+"DELETE QUEUED - The deletion of this upload is waiting its turn. Its data "
+"stays in GLASS until the deletion has finished."
+msgstr ""
+
+msgid "DELETING"
+msgstr ""
+
+msgid "DELETING - The data of this upload is being deleted."
+msgstr ""
+
+msgid "DELETE FAILED - CONTACT GLASS TEAM"
+msgstr ""
+
+msgid ""
+"DELETE FAILED - CONTACT GLASS TEAM - The data of this upload could not be "
+"fully deleted. Nothing was marked as deleted, and deleting is switched off "
+"for this upload. Contact the GLASS team."
+msgstr ""
+
+msgid ""
+"Some data from this file may already be in GLASS. Delete this upload before "
+"uploading the file again."
 msgstr ""
 
 msgid "Overview"
@@ -712,6 +799,9 @@ msgid "Your Notifications"
 msgstr ""
 
 msgid "Are you sure you want to delete this notification?"
+msgstr ""
+
+msgid "Please contact the GLASS team and quote reference"
 msgstr ""
 
 msgid "This page could not be loaded"
@@ -930,6 +1020,14 @@ msgstr ""
 msgid "Fix upload data"
 msgstr ""
 
+msgid ""
+"The import could not be completed. Check the list of uploads before trying "
+"again, and contact the GLASS team if the problem continues."
+msgstr ""
+
+msgid "Error setting file to be uploaded asynchronously"
+msgstr ""
+
 msgid "Choose file type"
 msgstr ""
 
@@ -975,6 +1073,13 @@ msgid ""
 "Only one file can be uploaded per country and year for {{moduleName}}, and "
 "a file was already uploaded for {{period}} on {{date}} (\"{{fileName}}\", "
 "{{rows}} rows). To upload a different file, delete the earlier upload first."
+msgstr ""
+
+msgid ""
+"This file was already uploaded for {{period}} on {{date}} "
+"(\"{{fileName}}\", {{rows}} rows) and was imported with errors, so some of "
+"its data may already be in GLASS. Uploading it again would count the same "
+"data twice. To replace it, delete the earlier upload first."
 msgstr ""
 
 msgid ""
@@ -1071,6 +1176,12 @@ msgstr ""
 msgid "The user groups of this module could not be loaded"
 msgstr ""
 
+msgid "The download buttons could not be loaded"
+msgstr ""
+
+msgid "Download failed, no file was saved"
+msgstr ""
+
 msgid "The import summary of this upload is empty"
 msgstr ""
 
@@ -1102,6 +1213,9 @@ msgid "List of Data Submissions"
 msgstr ""
 
 msgid "All Data Submissions"
+msgstr ""
+
+msgid "This module has no data submissions history."
 msgstr ""
 
 msgid "New Signal"
