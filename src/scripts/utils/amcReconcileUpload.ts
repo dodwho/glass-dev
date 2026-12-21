@@ -36,7 +36,12 @@ const CORE_PROGRAM_IDS: Id[] = [
 ];
 
 /** The lists of the upload that are saved and not yet marked as deleted. */
-export function getUnresolvedFlags(upload: GlassUploads): UploadFlag[] {
+export function getUnresolvedFlags(
+    upload: Pick<
+        GlassUploads,
+        "eventListFileId" | "eventListDataDeleted" | "calculatedEventListFileId" | "calculatedEventListDataDeleted"
+    >
+): UploadFlag[] {
     const flags: UploadFlag[] = [];
     if (upload.eventListFileId && !upload.eventListDataDeleted) flags.push("eventListDataDeleted");
     if (upload.calculatedEventListFileId && !upload.calculatedEventListDataDeleted) {
