@@ -66,6 +66,9 @@ import { SetAsyncUploadStatusUseCase } from "../domain/usecases/SetAsyncUploadSt
 import consoleLogger from "../utils/consoleLogger";
 import { JobTimer, withJobTiming } from "../domain/utils/jobTiming";
 import { moduleProperties } from "../domain/utils/ModuleProperties";
+import { getGlassDataSubmissionRepository } from "../data/repositories/GlassDataSubmissionSelectedRepository";
+import { GlassDataSubmissionsRepository } from "../domain/repositories/GlassDataSubmissionRepository";
+import { decideQueuedImport, readEditModeForQueuedWork } from "../domain/usecases/queuedWorkLock";
 import { getUploadsFormDataBuilder } from "../utils/getUploadsFormDataBuilder";
 
 const DEFAULT_MAX_ATTEMPS_FOR_ASYNC_UPLOADS = 3;
@@ -108,6 +111,7 @@ async function main() {
                 const asyncUploadProgressRepository = new AsyncUploadProgressDataStoreRepository(api);
                 const metadataRepository = new MetadataDefaultRepository(instance);
                 const dataValuesRepository = new DataValuesDefaultRepository(instance);
+                const glassDataSubmissionRepository = getGlassDataSubmissionRepository(api, dataStoreClient);
 
                 consoleLogger.debug(`Running asynchronous upload for URL ${envVars.url}`);
                 return getMaxAttemptsForAsyncUploadsFromDatastore(glassGeneralInfoRepository).run(
@@ -197,6 +201,7 @@ async function main() {
                                                                                 metadataRepository,
                                                                                 dataValuesRepository,
                                                                                 glassAsyncUploadsRepository,
+                                                                                glassDataSubmissionRepository,
                                                                             },
                                                                             maxAttemptsForAsyncUploads,
                                                                             uploadsToContinueAsyncUpload,
@@ -782,6 +787,7 @@ function uploadDatasets(
         sampleDataRepository: SampleDataRepository;
         dataValuesRepository: DataValuesRepository;
         glassAsyncUploadsRepository: GlassAsyncUploadsRepository;
+        glassDataSubmissionRepository: GlassDataSubmissionsRepository;
     },
     maxAttemptsForAsyncUploads: number,
     uploadsToAsyncUpload: GlassAsyncUpload[],
@@ -854,57 +860,94 @@ function uploadDatasets(
                                                             asyncUpload.uploadId
                                                         ).map(() => REFUSED_ENTRY);
                                                     }
-                                                    if (primaryUpload) {
-                                                        consoleLogger.debug(`Found primary upload ${primaryUpload.id}`);
-                                                        const currentModule = glassModules.find(
-                                                            module => module.id === primaryUpload.module
-                                                        );
-
-                                                        if (currentModule) {
-                                                            return manageAsyncUploadPrimaryFile(
-                                                                repositories,
-                                                                primaryUpload,
-                                                                asyncUpload,
-                                                                currentModule,
-                                                                allCountries,
-                                                                timer
+                                                    const importUpload = (): FutureData<void> => {
+                                                        if (primaryUpload) {
+                                                            consoleLogger.debug(
+                                                                `Found primary upload ${primaryUpload.id}`
                                                             );
+                                                            const currentModule = glassModules.find(
+                                                                module => module.id === primaryUpload.module
+                                                            );
+
+                                                            if (currentModule) {
+                                                                return manageAsyncUploadPrimaryFile(
+                                                                    repositories,
+                                                                    primaryUpload,
+                                                                    asyncUpload,
+                                                                    currentModule,
+                                                                    allCountries,
+                                                                    timer
+                                                                );
+                                                            } else {
+                                                                consoleLogger.error(
+                                                                    `Module ${primaryUpload.module} not found`
+                                                                );
+                                                                return Future.error(
+                                                                    `Module ${primaryUpload.module} not found`
+                                                                );
+                                                            }
+                                                        } else if (secondaryUpload) {
+                                                            consoleLogger.debug(
+                                                                `Found secondary upload ${secondaryUpload.id}`
+                                                            );
+                                                            const currentModule = glassModules.find(
+                                                                module => module.id === secondaryUpload.module
+                                                            );
+
+                                                            if (currentModule) {
+                                                                return manageAsyncUploadSecondaryFile(
+                                                                    repositories,
+                                                                    secondaryUpload,
+                                                                    asyncUpload,
+                                                                    currentModule,
+                                                                    timer
+                                                                );
+                                                            } else {
+                                                                consoleLogger.error(
+                                                                    `Module ${secondaryUpload.module} not found`
+                                                                );
+                                                                return Future.error(
+                                                                    `Module ${secondaryUpload.module} not found`
+                                                                );
+                                                            }
                                                         } else {
                                                             consoleLogger.error(
-                                                                `Module ${primaryUpload.module} not found`
+                                                                `Upload ${asyncUpload.uploadId} not found`
                                                             );
                                                             return Future.error(
-                                                                `Module ${primaryUpload.module} not found`
+                                                                `Upload ${asyncUpload.uploadId} not found`
                                                             );
                                                         }
-                                                    } else if (secondaryUpload) {
-                                                        consoleLogger.debug(
-                                                            `Found secondary upload ${secondaryUpload.id}`
+                                                    };
+                                                    if (!upload) return importUpload();
+                                                    // The submission may have been locked since the file was queued.
+                                                    const secondary = asyncUpload.type === "secondary";
+                                                    return readEditModeForQueuedWork(
+                                                        repositories.glassDataSubmissionRepository,
+                                                        upload
+                                                    ).flatMap((check): FutureData<void | typeof REFUSED_ENTRY> => {
+                                                        const decision = decideQueuedImport(
+                                                            upload,
+                                                            { secondary },
+                                                            check
                                                         );
-                                                        const currentModule = glassModules.find(
-                                                            module => module.id === secondaryUpload.module
-                                                        );
-
-                                                        if (currentModule) {
-                                                            return manageAsyncUploadSecondaryFile(
+                                                        if (decision.kind === "retry")
+                                                            return Future.error(
+                                                                `Upload ${upload.id} was not imported: ${decision.reason}`
+                                                            );
+                                                        if (decision.kind === "refuse") {
+                                                            failRun(
+                                                                `ERROR - Upload ${upload.id} was NOT imported: ${decision.reason}. It was marked as failed and removed from the queue; no data was written.`
+                                                            );
+                                                            return deleteAsyncUploadsAndSetAsyncUploadErrorStatusToUploads(
                                                                 repositories,
-                                                                secondaryUpload,
-                                                                asyncUpload,
-                                                                currentModule,
-                                                                timer
-                                                            );
-                                                        } else {
-                                                            consoleLogger.error(
-                                                                `Module ${secondaryUpload.module} not found`
-                                                            );
-                                                            return Future.error(
-                                                                `Module ${secondaryUpload.module} not found`
-                                                            );
+                                                                [upload.id],
+                                                                secondary ? [upload.id] : []
+                                                            ).map(() => REFUSED_ENTRY);
                                                         }
-                                                    } else {
-                                                        consoleLogger.error(`Upload ${asyncUpload.uploadId} not found`);
-                                                        return Future.error(`Upload ${asyncUpload.uploadId} not found`);
-                                                    }
+                                                        if (decision.warning) failRun(`ERROR - ${decision.warning}`);
+                                                        return importUpload();
+                                                    });
                                                 }
                                             ),
                                         (outcome, jobTimer) =>

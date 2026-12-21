@@ -44,6 +44,7 @@ import { RequestUploadDeletionInEditModeUseCase } from "./domain/usecases/Reques
 import { WithdrawUploadDeletionRequestUseCase } from "./domain/usecases/WithdrawUploadDeletionRequestUseCase";
 import { CompleteUploadInEditModeUseCase } from "./domain/usecases/CompleteUploadInEditModeUseCase";
 import { SetDataSubmissionStatusUseCase } from "./domain/usecases/SetDataSubmissionStatusUseCase";
+import { SubmitDataSubmissionUseCase } from "./domain/usecases/SubmitDataSubmissionUseCase";
 import { DownloadDocumentUseCase } from "./domain/usecases/DownloadDocumentUseCase";
 import { ValidatePrimaryFileUseCase } from "./domain/usecases/data-entry/ValidatePrimaryFileUseCase";
 import { ValidateSampleFileUseCase } from "./domain/usecases/data-entry/ValidateSampleFileUseCase";
@@ -216,6 +217,12 @@ export function getCompositionRoot(instance: Instance) {
             getDataSubmissionsByModuleAndOU: new GetDataSubmissionsByModuleAndOUUseCase(glassDataSubmissionRepository),
             getOpenDataSubmissionsByOU: new GetOpenDataSubmissionsByOUUseCase(glassDataSubmissionRepository),
             setStatus: new SetDataSubmissionStatusUseCase(glassDataSubmissionRepository),
+            submit: new SubmitDataSubmissionUseCase({
+                glassDataSubmissionRepository,
+                glassUploadsRepository,
+                glassAsyncUploadsRepository,
+                glassAsyncDeletionsRepository,
+            }),
             saveDataSubmissions: new SaveDataSubmissionsUseCase(glassDataSubmissionRepository),
         }),
         glassUploads: getExecute({

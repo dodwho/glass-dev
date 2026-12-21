@@ -3,10 +3,7 @@ import { Box, Button, CircularProgress, DialogActions, DialogContent, Typography
 import { glassColors } from "../../pages/app/themes/dhis2.theme";
 import styled from "styled-components";
 import i18n from "@eyeseetea/d2-ui-components/locales";
-import { DataSubmissionStatusTypes, StatusChange } from "../../../domain/entities/GlassDataSubmission";
-
-// The Submission tab is shown only in these statuses (StatusMap isSubmissionStatus).
-const SUBMIT: StatusChange = { from: ["COMPLETE", "UPDATE_REQUEST_ACCEPTED"], to: "PENDING_APPROVAL" };
+import { DataSubmissionStatusTypes } from "../../../domain/entities/GlassDataSubmission";
 import { ConfirmationDialog, useSnackbar } from "@eyeseetea/d2-ui-components";
 import { useAppContext } from "../../contexts/app-context";
 import { useCurrentDataSubmissionId } from "../../hooks/useCurrentDataSubmissionId";
@@ -49,7 +46,12 @@ export const Submission: React.FC<SubmissionProps> = ({ setRefetchStatus, setCur
 
     const updateDataSubmissionStatus = () => {
         setIsLoading(true);
-        compositionRoot.glassDataSubmission.setStatus(dataSubmissionId, SUBMIT, changedBy).run(
+        const key = {
+            module: currentModuleAccess.moduleId,
+            orgUnit: currentOrgUnitAccess.orgUnitId,
+            period: currentPeriod,
+        };
+        compositionRoot.glassDataSubmission.submit(dataSubmissionId, key, changedBy).run(
             () => {
                 //Triggerring reload of status in parent
                 setRefetchStatus("PENDING_APPROVAL");

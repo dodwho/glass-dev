@@ -3,6 +3,7 @@ import { Future } from "../../domain/entities/Future";
 import { GlassAsyncUpload, GlassAsyncUploadStatus } from "../../domain/entities/GlassAsyncUploads";
 import { GlassUploads, GlassUploadsStatus } from "../../domain/entities/GlassUploads";
 import { StoredAsyncUploadProgress } from "../../domain/entities/AsyncUploadProgress";
+import { DataSubmissionStatusTypes } from "../../domain/entities/GlassDataSubmission";
 
 /*
  * The upload server's run (cliAsyncUploads.ts) with queue entries naming uploads in different states. The queue
@@ -34,6 +35,8 @@ const dhis2 = {
 };
 const queue = { entries: [] as GlassAsyncUpload[] };
 const store = { progresses: [] as StoredAsyncUploadProgress[] };
+/** The status of the uploads' data submission (module, FRA, 2024), or a read that fails. */
+const submissions = { status: "COMPLETE" as DataSubmissionStatusTypes, readFails: false, reads: 0 };
 const failRun = vi.fn();
 
 vi.mock("dotenv/config", () => ({}));
@@ -153,6 +156,18 @@ vi.mock("../../data/repositories/GlassAsyncUploadsDefaultRepository", () => ({
     },
 }));
 
+vi.mock("../../data/repositories/GlassDataSubmissionSelectedRepository", () => ({
+    getGlassDataSubmissionRepository: () => ({
+        getSpecificDataSubmission: (module: string, orgUnit: string, period: string) => {
+            submissions.reads++;
+            if (submissions.readFails) return Future.error("Blocked: needs GLASS support");
+            return Future.success([
+                { id: "submission1", module, orgUnit, period, status: submissions.status, statusHistory: [] },
+            ]);
+        },
+    }),
+}));
+
 function record(id: string, status: GlassUploadsStatus, fields: Partial<GlassUploads> = {}): GlassUploads {
     return {
         id,
@@ -229,6 +244,9 @@ describe("upload server run with queue entries that name uploads in different st
         dhis2.failRealSampleImport = false;
         queue.entries = [];
         store.progresses = [];
+        submissions.status = "COMPLETE";
+        submissions.readFails = false;
+        submissions.reads = 0;
         failRun.mockReset();
     });
     afterEach(() => vi.restoreAllMocks());
@@ -319,6 +337,73 @@ describe("upload server run with queue entries that name uploads in different st
         expect(dhis2.writes).toEqual([]);
         expect(queued()).toEqual([]);
     });
+
+    describe("a file queued before its data submission was locked", () => {
+        it.each<DataSubmissionStatusTypes>(["PENDING_APPROVAL", "APPROVED", "PENDING_UPDATE_APPROVAL"])(
+            "is never imported once the submission is %s: marked as failed, entry removed, run reported",
+            async status => {
+                submissions.status = status;
+                queue.entries = [entry(WAITING)];
+
+                const { failMessages, timings } = await runServerOnce();
+
+                expect(dhis2.downloads).toEqual([]);
+                expect(dhis2.writes).toEqual([
+                    ["status", WAITING, "UPLOADED"],
+                    ["flag", WAITING],
+                ]);
+                expect(queued()).toEqual([]);
+                expect(timings).toEqual([]);
+                expect(failMessages.join("\n")).toContain(`Upload ${WAITING} was NOT imported`);
+            }
+        );
+
+        it("is never imported when the submission cannot be read: the entry stays and an attempt is counted", async () => {
+            submissions.readFails = true;
+            queue.entries = [entry(WAITING)];
+
+            await runServerOnce();
+
+            expect(dhis2.downloads).toEqual([]);
+            expect(dhis2.writes).toEqual([]);
+            expect(queue.entries).toEqual([{ ...entry(WAITING), attempts: 1 }]);
+        });
+
+        it("refuses a SAMPLE file that had not started importing", async () => {
+            submissions.status = "APPROVED";
+            queue.entries = [entry(SAMPLE, 0, "secondary")];
+
+            await runServerOnce();
+
+            expect(dhis2.sampleImports).toEqual([]);
+            expect(dhis2.writes).toEqual([
+                ["status", SAMPLE, "UPLOADED"],
+                ["flag", SAMPLE],
+            ]);
+            expect(queued()).toEqual([]);
+        });
+
+        it("finishes a SAMPLE import that had already started, and reports it", async () => {
+            submissions.status = "APPROVED";
+            dhis2.downloadsWork = true;
+            dhis2.records.set(SAMPLE, record(SAMPLE, "IMPORTED", { fileType: "SAMPLE File" }));
+            queue.entries = [entry(SAMPLE, 1, "secondary")];
+
+            const { failMessages } = await runServerOnce();
+
+            expect(dhis2.sampleImports).toEqual([true, false]);
+            expect(failMessages.join("\n")).toContain(`the import of upload ${SAMPLE} had already started`);
+        });
+
+        it("still imports while the submission is editable (control), after one read of it", async () => {
+            queue.entries = [entry(WAITING)];
+
+            await runServerOnce();
+
+            expect(dhis2.downloads).toEqual([`file-${WAITING}`]);
+            expect(submissions.reads).toBe(1);
+        });
+    });
 });
 
 describe("a SAMPLE import that stopped after its record was set to IMPORTED (the real order: IMPORTED first)", () => {
@@ -336,6 +421,9 @@ describe("a SAMPLE import that stopped after its record was set to IMPORTED (the
         dhis2.failRealSampleImport = false;
         queue.entries = [];
         store.progresses = [];
+        submissions.status = "COMPLETE";
+        submissions.readFails = false;
+        submissions.reads = 0;
         failRun.mockReset();
     });
     afterEach(() => vi.restoreAllMocks());
